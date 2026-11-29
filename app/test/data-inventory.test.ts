@@ -61,6 +61,7 @@ const durable = {
   task_fact: { saved: "kind ref detail completes person_decision cause_kind cause_at at", identity: "id task_id cause_key" },
   turn: { chat: "text", identity: "event_key", operational: "seq role at" },
   wakeup: { saved: "key note due_at status repeat repeat_anchor", identity: "id task_id created_by", operational: "kind origin created_at closed_at bookkeeping" },
+  undo_turn: { identity: "id event_key batch_keys cancelled_ids", operational: "created_at undone_at" },
 } satisfies Record<string, Classification>;
 
 const d1 = {

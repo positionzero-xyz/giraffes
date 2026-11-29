@@ -48,6 +48,8 @@ export const eventKey = {
   billing: (what: string): EventKey => `billing:${what}` as EventKey,
   /** A message about the person's model access: a key connected, refused or removed. */
   access: (what: string): EventKey => `access:${what}` as EventKey,
+  /** A message /retry queues again; the id makes each retry its own inbox row. */
+  retry: (id: string): EventKey => `retry:${id}` as EventKey,
   prune: (at: EpochMs): EventKey => `prune:${at}` as EventKey,
 } as const;
 

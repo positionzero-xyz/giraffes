@@ -1434,6 +1434,10 @@ export class Agent extends DurableObject<Env> {
         return this.#keyCommand(command, view, agent);
       case "feedback":
         return this.#feedback(command.submitted, view, a);
+      case "undo":
+        return this.#undo(view, agent);
+      case "retry":
+        return this.#retry(view, agent);
       case "plan":
       case "invite":
       case "join":
@@ -1580,6 +1584,21 @@ export class Agent extends DurableObject<Env> {
       diagnostic("invite_failed");
     }
     return this.#reply(view, agent, t.billingBusy);
+  }
+
+  #undo(view: TurnView, agent: AgentKey): void {
+    const t = NOTICES[view.language];
+    const undone = this.#store.undoLatest(view.now);
+    const text = undone.kind === "none" ? t.undoNone : t.undoReport(undone.cancelled, undone.restored, undone.notes);
+    this.#reply(view, agent, text);
+  }
+
+  #retry(view: TurnView, agent: AgentKey): void {
+    if (this.#store.retryLastMessage(view.now)) {
+      this.#commit(planWithoutModel(view, { kind: "ignored" }), view, agent, { kind: "none" });
+      return;
+    }
+    this.#reply(view, agent, NOTICES[view.language].retryNone);
   }
 
   #reply(view: TurnView, agent: AgentKey, text: string, note: string = text, logs: readonly LogRow[] = []): void {

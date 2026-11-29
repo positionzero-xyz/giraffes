@@ -16,7 +16,9 @@ export type Command =
   | { readonly kind: "status" }
   | { readonly kind: "invite" }
   | { readonly kind: "join"; readonly code: string }
-  | { readonly kind: "leave" };
+  | { readonly kind: "leave" }
+  | { readonly kind: "undo" }
+  | { readonly kind: "retry" };
 
 const EXACT: ReadonlyMap<string, Command> = new Map(
   (["claude", "plan", "invite", "leave"] as const).map((kind): [string, Command] => [`/${kind}`, { kind }]),
@@ -40,7 +42,10 @@ export function commandOf(e: AgentEvent): Command | null {
   if (e.redacted) return { kind: "pasted_key" };
   const text = trimmed.replace(/\s+/g, " ");
   if (/^(?:\/status|status|what's my status|whats my status|my status|สถานะ|เช็คสถานะ)\??$/i.test(text)) return { kind: "status" };
+  const lower = text.toLowerCase();
+  if (lower === "/undo" || lower === "undo" || lower === "undo that" || lower === "ยกเลิกเมื่อกี้") return { kind: "undo" };
+  if (lower === "/retry") return { kind: "retry" };
   const join = text.match(/^\/join ([A-Za-z0-9]{4,16})$/);
   const cap = text.match(/^\/key cap \$?(\d{1,4}(?:\.\d{1,2})?)$/);
-  return EXACT.get(text) ?? KEY.get(text.toLowerCase()) ?? (join ? { kind: "join", code: join[1].toUpperCase() } : cap ? { kind: "key_cap", usd: Number(cap[1]) } : null);
+  return EXACT.get(text) ?? KEY.get(lower) ?? (join ? { kind: "join", code: join[1].toUpperCase() } : cap ? { kind: "key_cap", usd: Number(cap[1]) } : null);
 }

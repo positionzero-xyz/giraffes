@@ -657,6 +657,16 @@ export const MIGRATIONS: readonly string[] = [
     turns  INTEGER NOT NULL DEFAULT 0 CHECK (turns >= 0)
   );
   `,
+  `
+  CREATE TABLE IF NOT EXISTS undo_turn (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_key     TEXT NOT NULL UNIQUE,
+    batch_keys    TEXT NOT NULL,
+    cancelled_ids TEXT NOT NULL,
+    created_at    INTEGER NOT NULL,
+    undone_at     INTEGER
+  );
+  `,
 ];
 
 export function migrate(storage: DurableObjectStorage): void {

@@ -119,6 +119,9 @@ export type Notices = {
   readonly keyCapSet: (capUsd: string) => string;
   readonly keyCapRange: (minUsd: string, maxUsd: string) => string;
   readonly pastedKey: (link: string | null) => string;
+  readonly undoReport: (cancelled: number, restored: number, notes: number) => string;
+  readonly undoNone: string;
+  readonly retryNone: string;
   readonly keyPage: KeyPageText;
 };
 
@@ -353,6 +356,15 @@ const en: Notices = {
       "That looked like an API key, so I removed it from our chat history. Chat apps can read messages, so revoke that key at your provider and make a new one.",
       ...(link ? [`Add the new key on this page instead, never in the chat:\n${link}`] : []),
     ].join("\n"),
+  undoReport: (cancelled, restored, notes) => {
+    const parts: string[] = [];
+    if (cancelled > 0) parts.push(`cancelled ${cancelled} reminder${cancelled === 1 ? "" : "s"}`);
+    if (restored > 0) parts.push(`restored ${restored} reminder${restored === 1 ? "" : "s"}`);
+    if (notes > 0) parts.push(`removed ${notes} memory note${notes === 1 ? "" : "s"}`);
+    return parts.length > 0 ? `Undone: ${parts.join("; ")}.` : "Nothing from that turn is left to undo.";
+  },
+  undoNone: "There's nothing to undo.",
+  retryNone: "There's no recent message to retry.",
   keyPage: {
     title: "Connect your AI",
     intro: "Your key is encrypted and kept only for your assistant. Send /key remove in the chat to delete it at any time.",
@@ -571,6 +583,15 @@ const th: Notices = {
       "ข้อความนั้นดูเหมือน API key เลยลบออกจากประวัติแชตแล้วค่ะ แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ",
       ...(link ? [`แล้วใส่ key ใหม่ที่หน้านี้แทน อย่าส่งในแชตนะคะ\n${link}`] : []),
     ].join("\n"),
+  undoReport: (cancelled, restored, notes) => {
+    const parts: string[] = [];
+    if (cancelled > 0) parts.push(`ยกเลิก ${cancelled} เตือน`);
+    if (restored > 0) parts.push(`กู้คืน ${restored} เตือน`);
+    if (notes > 0) parts.push(`ลบ ${notes} โน้ตความจำ`);
+    return parts.length > 0 ? `ยกเลิกแล้วค่ะ: ${parts.join("; ")}` : "ไม่มีอะไรจากรอบนั้นเหลือให้ยกเลิกแล้วค่ะ";
+  },
+  undoNone: "ไม่มีอะไรให้ยกเลิกค่ะ",
+  retryNone: "ไม่มีข้อความล่าสุดที่จะลองใหม่ได้ค่ะ",
   keyPage: {
     title: "เชื่อมต่อ AI ของคุณ",
     intro: "key ของคุณจะถูกเข้ารหัสและเก็บไว้ใช้กับผู้ช่วยของคุณเท่านั้น ส่ง /key remove ในแชตเพื่อลบได้ทุกเมื่อค่ะ",

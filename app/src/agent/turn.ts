@@ -66,7 +66,7 @@ import {
 } from "./tasks";
 import type { AdmissionCommit } from "./admission";
 import { FORGET_TEXT } from "./forget-text";
-import { checkCorrection, interpolated, joinTracked, tracked, type Correction, type CorrectionSpan, type TrackedText } from "./correct";
+import { checkCorrection, correctText, interpolated, joinTracked, tracked, type Correction, type CorrectionSpan, type TrackedText } from "./correct";
 
 export const TURN = {
   recentNotes: 50,
@@ -666,7 +666,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   const sends: string[] = [];
   const notes: string[] = [];
   const corrections: Correction[] = [];
-  let correctionRefused = false;
+  const refusedCorrections = new Set<string>();
   const saved = [
     view.summary,
     ...view.notes,
@@ -716,6 +716,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
 
   for (const a of out.actions.slice(TURN.maxActions)) {
     reject(actionLabel(a), "too_many_actions", a.type === "cancel_wakeup" || a.type === "set_checkin" || a.type === "set_locale" || (a.type === "schedule_wakeup" && a.asked));
+    if (first.kind === "message" && a.type === "correct") refusedCorrections.add(a.right);
   }
   if (setLocale && zone === null) reject("set_locale", "bad_zone", true);
   const cancelsFirst = [...actions.filter((a) => a.type === "cancel_wakeup"), ...actions.filter((a) => a.type !== "cancel_wakeup")];
@@ -777,7 +778,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
         }
         else {
           reject("correct", checked.why === "malformed" ? "tool_refused" : "not_pending", false);
-          correctionRefused = true;
+          refusedCorrections.add(a.right);
         }
         break;
       }
@@ -790,12 +791,8 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
         assertNever(a);
     }
   }
-  if (overflowingCorrections?.size || (correctionRefused && corrections.length === 0)) {
-    sends.length = 0;
-    options = null;
-    addNotice(overflowingCorrections?.size ? t.correctionRemoved : t.correctionNotMade);
-  }
   for (const { name, input } of out.refusedCalls ?? []) {
+    if (first.kind === "message" && name === "correct") refusedCorrections.add(typeof input.right === "string" ? input.right : "");
     const isSchedule = name === "schedule_wakeup";
     const key = (isSchedule || name === "cancel_wakeup") && typeof input.key === "string" ? parseWakeupKey(input.key) : null;
     const asked = isSchedule && input.asked === true;
@@ -803,6 +800,25 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
     reject(refusedLabel(name, input, key), "tool_refused", asked && !replacement);
     if (asked && replacement) addNotice(t.reminderAttemptFailed);
     if (isSchedule) keepCancelled(key, asked);
+  }
+  if (overflowingCorrections?.size || refusedCorrections.size > 0) {
+    sends.length = 0;
+    options = null;
+    if (overflowingCorrections?.size) addNotice(t.correctionRemoved);
+    if (refusedCorrections.size > 0 && corrections.length === 0) addNotice(t.correctionNotMade);
+    if (corrections.length > 0) {
+      for (const replacement of [...refusedCorrections].slice(0, TURN.maxActions)) {
+        const words = replacement.trim();
+        if (!words || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(words) || clipBytes(words, TURN.maxCorrectionBytes) !== words ||
+          corrections.some((correction) => correctText(words, correction) !== words)) {
+          addNotice(t.correctionIncomplete);
+        } else {
+          const text = t.correctionNotApplied(words);
+          notices.set(text, interpolated(text, words));
+        }
+      }
+      if (refusedCorrections.size > TURN.maxActions) addNotice(t.correctionIncomplete);
+    }
   }
   const fresh = [...adds.keys()].filter((key) => !cancelled.has(key));
   for (const key of fresh.slice(Math.max(0, fresh.length - remindersOverCap(pending.values())))) {

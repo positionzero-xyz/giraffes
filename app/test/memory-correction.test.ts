@@ -305,15 +305,30 @@ describe("a short word", () => {
     expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "Nickname is Joe." }]);
   });
 
-  test("says nothing changed only when no correction in the turn went through", async () => {
+  test("keeps the model's reply when both corrections went through", async () => {
     const model = scripted([
-      turn({ actions: [{ type: "remember", note: "Nickname is Jo." }, send("Noted.")] }),
-      turn({ actions: [correct("Jo", "Joe"), correct("Nickname is Jo", "Nickname is Joe"), send("Got it, Joe.")] }),
+      turn({ actions: [{ type: "remember", note: "Sister is Zanzibar. Dog is Bo." }, send("Noted.")] }),
+      turn({ actions: [correct(WRONG, RIGHT), correct("Dog is Bo", "Dog is Rex"), send("Fixed both.")] }),
     ]);
-    const c = await devChat("correct-short-mixed", { model, at: "2099-11-04T10:00" });
-    await later(c, "Call me Jo.");
-    expect(await later(c, "Sorry, it is Joe, not Jo.")).toEqual(["Got it, Joe."]);
-    expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "Nickname is Joe." }]);
+    const c = await devChat("correct-both", { model, at: "2099-11-04T10:00" });
+    await later(c, "My sister is Zanzibar and my dog is Bo.");
+    expect(await later(c, "Their names are Mombasa and Rex.")).toEqual(["Fixed both."]);
+    expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "Sister is Mombasa. Dog is Rex." }]);
+  });
+
+  test.each([
+    ["en", "Their names are Mombasa and Rex.", "Fixed both.", "I couldn't apply the requested correction to “Rex”."],
+    ["th", "พี่สาวชื่อ Mombasa และหมาชื่อ Rex ค่ะ", "แก้ให้ทั้งสองอย่างแล้วค่ะ", "แก้ข้อมูลเป็น “Rex” ตามที่ขอไม่ได้ค่ะ"],
+  ])("names the refused change in %s when only one correction goes through", async (language, request, reply, notice) => {
+    const model = scripted([
+      turn({ actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language }, { type: "remember", note: "Sister is Zanzibar. Dog is Bo." }, send("Noted.")] }),
+      turn({ actions: [correct(WRONG, RIGHT), correct("Bo", "Rex"), send(reply)], options: [reply, "Try again"] }),
+    ]);
+    const c = await devChat(`correct-mixed-${language}`, { model, at: "2099-11-04T10:00" });
+    await later(c, "My sister is Zanzibar and my dog is Bo.");
+    expect(await later(c, request)).toEqual([notice]);
+    expect((await c.snapshot()).outbox.at(-1)?.options).toBeUndefined();
+    expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "Sister is Mombasa. Dog is Bo." }]);
   });
 
   test("a Thai person hears in Thai that a refused correction changed nothing", async () => {

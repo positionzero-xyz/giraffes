@@ -238,6 +238,20 @@ describe("working on it", () => {
 });
 
 describe("reminders", () => {
+  test("the turn prompts resolve this and next weekdays and ask for the date in the reply", async () => {
+    const model = scripted([turn({ actions: [send("วันศุกร์ที่ 13 พ.ย. นะคะ")] })]);
+    const c = await devChat("next-weekday", { model, at: "2099-11-04T10:00" });
+
+    await c.say("เตือนวันศุกร์หน้า 9 โมง");
+
+    for (const system of [model.calls.at(-1)?.system, AGENT_SYSTEM]) {
+      expect(system).toMatch(/"next Friday" and "วันศุกร์หน้า" mean Friday of next week/);
+      expect(system).toMatch(/"this Friday" and "วันศุกร์นี้" mean the coming Friday, including today if it is Friday/);
+      expect(system).toMatch(/sets or moves a reminder from a weekday word, name the weekday and date/);
+    }
+    model.assertDone();
+  });
+
   test("a reminder or cancel that code rejects is corrected in the same message, and why is logged", async () => {
     const model = scripted([
       turn({

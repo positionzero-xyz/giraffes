@@ -254,7 +254,7 @@ const en: Notices = {
       `Your Claude plan is signed out. Once you sign in, I'll answer requests from the last 24 hours. The link works for 30 minutes.\n${link}`,
     signed_out_backup: (link) =>
       `Your Claude plan is signed out, so your backup key answers for now. Sign in again here. The link works for 30 minutes.\n${link}`,
-    connected: () => "Your Claude plan is connected. Your messages now use your Claude plan.",
+    connected: () => "Your Claude plan is connected. Your messages, reminders and daily check-ins now use your Claude plan.",
     already_connected: () => "Your Claude plan is already connected.",
     setup_failed: () => "I couldn't set up your Claude connection. Send /claude to start over.",
     reclaimed: () => "Nobody signed in to your Claude connection for 2 days, so I removed it. Send /claude to set it up again.",
@@ -481,7 +481,7 @@ const th: Notices = {
       `แพ็กเกจ Claude ออกจากระบบอยู่ค่ะ เมื่อเข้าสู่ระบบแล้ว จะตอบคำขอที่คุณส่งมาในช่วง 24 ชั่วโมงที่ผ่านมานะคะ ลิงก์ใช้ได้ 30 นาที\n${link}`,
     signed_out_backup: (link) =>
       `แพ็กเกจ Claude ออกจากระบบอยู่ ตอนนี้เลยใช้คีย์สำรองของคุณตอบไปก่อนค่ะ เข้าสู่ระบบอีกครั้งได้ที่ลิงก์นี้ ใช้ได้ 30 นาที\n${link}`,
-    connected: () => "เชื่อมแพ็กเกจ Claude แล้วค่ะ จากนี้ข้อความจะใช้แพ็กเกจ Claude ของคุณ",
+    connected: () => "เชื่อมแพ็กเกจ Claude แล้วค่ะ จากนี้ข้อความ การเตือน และการทักทายประจำวันจะใช้แพ็กเกจ Claude ของคุณ",
     already_connected: () => "แพ็กเกจ Claude เชื่อมอยู่แล้วค่ะ",
     setup_failed: () => "ตั้งค่าการเชื่อม Claude ไม่สำเร็จค่ะ ส่ง /claude เพื่อเริ่มใหม่",
     reclaimed: () => "ไม่มีใครเข้าสู่ระบบการเชื่อม Claude มา 2 วันแล้ว เลยลบออกไปค่ะ ส่ง /claude เพื่อตั้งค่าใหม่",

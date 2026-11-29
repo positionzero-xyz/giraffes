@@ -73,7 +73,8 @@ describe("each box setup has its own key", () => {
     expect(await box.signInWith(secondLink, c.clock.now()), "the replacement's own link does").toBe(true);
 
     await c.advanceTo(at("10:06"));
-    expect(await c.received()).toEqual([say("connected")]);
+    expect(await c.received()).toEqual(["Your Claude plan is connected. Your messages, reminders and daily check-ins now use your Claude plan."]);
+    expect(boxMessage("connected", "th", null).text).toBe("เชื่อมแพ็กเกจ Claude แล้วค่ะ จากนี้ข้อความ การเตือน และการทักทายประจำวันจะใช้แพ็กเกจ Claude ของคุณ");
     box.replies.push({ kind: "reply", step: chat("Hello from your own plan.") });
     await c.say("hello");
     expect(await c.received()).toEqual(["Hello from your own plan."]);

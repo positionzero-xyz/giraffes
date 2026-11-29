@@ -15,7 +15,7 @@ import type { BoxHost, FlyBoxRetirement, HostResult } from "../src/box/host";
 import { boxName, signinTicket, type BoxName, type BoxToken } from "../src/box/names";
 import type { ChannelAdapter } from "../src/channels/channel";
 import type { AdmissionMode } from "../src/agent/admission";
-import { eventKey, parseChoice, personAgentKey, type AgentKey, type ChannelEvent, type EpochMs, type Identity, type LocalDateTime, type MicroUsd, type ProviderMessageReference } from "../src/domain";
+import { eventKey, parseChoice, personAgentKey, type AgentKey, type ChannelEvent, type EpochMs, type Identity, type LocalDateTime, type MicroUsd, type OutboundMessage, type ProviderMessageReference } from "../src/domain";
 import { d1Ledger, type Ledger, type LogRow } from "../src/ledger/ledger";
 import { scripted, scriptedConnect, type ScriptStep, type ScriptedModel } from "../src/model/scripted";
 import type { QuotaReading } from "../src/policy/quota";
@@ -192,6 +192,7 @@ export type Delivered = {
   readonly text: string;
   readonly via: "reply" | "push";
   readonly button?: { readonly label: string; readonly data: string };
+  readonly options?: OutboundMessage["options"];
 };
 
 export type ScriptedChannel = ChannelAdapter & { readonly delivered: readonly Delivered[]; readonly shown: readonly Identity[] };
@@ -217,7 +218,7 @@ export function scriptedChannel(steps: readonly DeliveryStep[] = []): ScriptedCh
       switch (step.kind) {
         case "sent": {
           const via = msg.reply !== undefined && now < msg.reply.expiresAt ? "reply" : "push";
-          delivered.push({ at: now, text: msg.texts.join("\n"), via, ...(msg.button ? { button: msg.button } : {}) });
+          delivered.push({ at: now, text: msg.texts.join("\n"), via, ...(msg.button ? { button: msg.button } : {}), ...(msg.options ? { options: msg.options } : {}) });
           return { kind: "sent", via, ...(step.providerMessages ? { providerMessages: step.providerMessages } : {}) };
         }
         case "retry":
@@ -392,12 +393,14 @@ export async function devChat(
 export function turn(o: {
   readonly actions: unknown[];
   readonly lateNotice?: string;
+  readonly options?: readonly string[];
   readonly tasks?: unknown[];
   readonly about?: string;
   readonly usage?: Extract<ScriptStep, { kind: "output" }>["usage"];
 }): ScriptStep {
   const base = { actions: o.actions, tasks: o.tasks ?? [], about: o.about ?? "" };
-  const value = o.lateNotice === undefined ? base : { ...base, lateNotice: o.lateNotice };
+  const withNotice = o.lateNotice === undefined ? base : { ...base, lateNotice: o.lateNotice };
+  const value = o.options === undefined ? withNotice : { ...withNotice, options: o.options };
   return o.usage ? { kind: "output", value, usage: o.usage } : { kind: "output", value };
 }
 export const send = (text: string) => ({ type: "send", text });
@@ -830,6 +833,7 @@ export function rewindForgetCommandSchema(sql: SqlStorage): void {
   sql.exec(`
     ALTER TABLE outbox DROP COLUMN epoch;
     ALTER TABLE outbox DROP COLUMN privacy;
+    ALTER TABLE outbox DROP COLUMN options;
     DROP TABLE forget;
     ALTER TABLE box DROP COLUMN volume;
     ALTER TABLE box DROP COLUMN setup;

@@ -143,6 +143,11 @@ export function intentOf(e: AgentEvent): Intent {
   }
 }
 
+export type ReplyOptions =
+  | readonly [string, string]
+  | readonly [string, string, string]
+  | readonly [string, string, string, string];
+
 /**
  * One row because a LINE reply token is single-use and carries up to 5 messages, so a turn's texts
  * must go out in one call.
@@ -155,6 +160,8 @@ export type OutboundMessage = {
   readonly reply?: ReplyHandle;
   /** One button under the last text, labelled in the person's language. */
   readonly button?: { readonly label: string; readonly data: string };
+  /** Tappable answer options under the last text. A message with an action button shows that button instead. */
+  readonly options?: ReplyOptions;
   /** Never pushed: sent only on the reply token. Set for anyone not admitted, so strangers cost no billed sends. */
   readonly replyOnly?: boolean;
 };
@@ -244,6 +251,53 @@ export function parseButton(data: string): { readonly choice: Choice; readonly e
   const choice = m ? parseChoice(m[1]) : null;
   const epoch = Number(m?.[2] ?? 0);
   return m && choice && Number.isSafeInteger(epoch) ? { choice, epoch: epoch as ForgetEpoch } : null;
+}
+
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function graphemes(text: string): string[] {
+  return [...graphemeSegmenter.segment(text)].map((part) => part.segment);
+}
+
+/** Cuts to at most `max` grapheme clusters, with no marker added. */
+export function cutGraphemes(text: string, max: number): string {
+  const parts = graphemes(text);
+  return parts.length <= max ? text : parts.slice(0, max).join("");
+}
+
+/** Cuts to at most `max` grapheme clusters, ending in an ellipsis when text was dropped. */
+export function clipGraphemes(text: string, max: number): string {
+  const parts = graphemes(text);
+  return parts.length <= max ? text : `${parts.slice(0, max - 1).join("")}…`;
+}
+
+/** The model proposes raw options; this is the list code allows through. */
+export function cleanReplyOptions(given: readonly string[], maxGraphemes: number): ReplyOptions | null {
+  if (given.length < 2 || given.length > 4) return null;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of given) {
+    const option = cutGraphemes(raw.trim(), maxGraphemes);
+    if (option.length === 0 || seen.has(option)) continue;
+    seen.add(option);
+    out.push(option);
+  }
+  return out.length < 2 ? null : (out as unknown as ReplyOptions);
+}
+
+export function parseReplyOptions(raw: unknown, maxGraphemes: number): ReplyOptions | null {
+  return Array.isArray(raw) && raw.every((x) => typeof x === "string") ? cleanReplyOptions(raw, maxGraphemes) : null;
+}
+
+export type OutboundAttachment =
+  | { readonly kind: "button"; readonly button: NonNullable<OutboundMessage["button"]> }
+  | { readonly kind: "options"; readonly options: ReplyOptions };
+
+/** The action button wins because it is code's confirmation of consent, a key backup or a plan. */
+export function outboundAttachment(msg: Pick<OutboundMessage, "button" | "options">): OutboundAttachment | null {
+  if (msg.button) return { kind: "button", button: msg.button };
+  if (msg.options) return { kind: "options", options: msg.options };
+  return null;
 }
 
 export type InviteCode = Brand<string, "InviteCode">;

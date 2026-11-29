@@ -8,6 +8,7 @@ import {
   assertNever,
   clip,
   clipBytes,
+  cleanReplyOptions,
   intentOf,
   mayspend,
   parseTaskRef,
@@ -24,6 +25,7 @@ import {
   type MicroUsd,
   type PersonStatus,
   type ReplyHandle,
+  type ReplyOptions,
   type TimeOfDay,
   type TimeZone,
   type WakeupKey,
@@ -68,6 +70,7 @@ export const TURN = {
   maxBatchMessages: 10,
   maxSendsPerTurn: 3,
   maxTextChars: 600,
+  maxOptionGraphemes: 60,
   maxNoteBytes: 300,
   /** The newest message is always shown whole; the earlier ones in its batch are cut to these. */
   messageBytes: 2_000,
@@ -197,6 +200,10 @@ function refusedLabel(name: string, input: Record<string, unknown>, key: WakeupK
 export const TurnOutputSchema = z.object({
   actions: z.array(ActionSchema).describe(`At most ${TURN.maxActions} actions.`),
   lateNotice: z.string().describe(atMost(TURN.maxLateNoticeChars)).nullish(),
+  options: z
+    .array(z.string())
+    .describe(`Optional: 2 to 4 short tappable answers to a clear either/or question. Each at most ${TURN.maxOptionGraphemes} characters.`)
+    .nullish(),
   tasks: z.array(TaskOpSchema).describe(`At most ${TASKS.maxOps}. Use [] when the turn is chat or a reminder.`),
   about: z.string().describe('The ref of the open task your messages this turn are about, or "".'),
 });
@@ -423,6 +430,7 @@ export type Outbound = Asked & {
   readonly link: TaskTarget | null;
   /** The store binds an accept to the proposal it creates in the same transaction. */
   readonly choice: "accept_pending" | "consent" | null;
+  readonly options: ReplyOptions | null;
   readonly replyOnly: boolean;
 };
 
@@ -508,7 +516,7 @@ function newestReply(view: TurnView): ReplyHandle | undefined {
   return reply;
 }
 
-type OutboundTask = Pick<Outbound, "link" | "choice">;
+type OutboundTask = Pick<Outbound, "link" | "choice" | "options">;
 
 function outbound(texts: readonly string[], asked: Asked, view: TurnView, task: OutboundTask): Outbound | null {
   const ts = nonEmpty(texts);
@@ -596,6 +604,7 @@ function triggerNote(e: AgentEvent, tz: TimeZone): string | null {
 export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   if (out.actions.some((a) => a.type === "forget")) return planWithoutModel(given, { kind: "forget_offer" });
   const actions = out.actions.slice(0, TURN.maxActions);
+  const options = out.options == null ? null : cleanReplyOptions(out.options, TURN.maxOptionGraphemes);
   const setLocale = actions.findLast((a) => a.type === "set_locale");
   const language = setLocale?.language ?? given.language;
   const t = NOTICES[language];
@@ -769,7 +778,7 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
     batchKeys: batchKeys(view),
     outcome: acted ? "acted" : "quiet",
     turns,
-    outbound: outbound(delivered, askedOf(intent, purposeOf(view, tasks, link)), view, { link, choice: plan === null ? null : "accept_pending" }),
+    outbound: outbound(delivered, askedOf(intent, purposeOf(view, tasks, link)), view, { link, choice: plan === null ? null : "accept_pending", options }),
     wakeupsCancel: [...cancelled.keys()],
     wakeupsAdd: [...adds.values()],
     wakeupsRetime,
@@ -901,7 +910,7 @@ export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit
   const turns = keepInHistory && !waitForAccess ? personTurns(view) : [];
   const kept = joined(note ?? text);
   if (keepInHistory && kept !== null) turns.push({ role: "note", text: kept, at: view.now, eventKey: view.batch.items[0].key });
-  const out = outbound(said === null ? [] : [said], askedOf(intentOf(trigger(view)), purposeOf(view, fx.commit, null)), view, { link: null, choice: null });
+  const out = outbound(said === null ? [] : [said], askedOf(intentOf(trigger(view)), purposeOf(view, fx.commit, null)), view, { link: null, choice: null, options: null });
   return {
     batchKeys: batchKeys(view),
     outcome,
@@ -923,7 +932,7 @@ export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit
 }
 
 function planAdmissionTurn(view: TurnView, why: Extract<NoModelReason, { kind: "admission" }>): TurnCommit {
-  const out = outbound(why.text === null ? [] : [why.text], { intent: "reply" }, view, { link: null, choice: why.consent ? "consent" : null });
+  const out = outbound(why.text === null ? [] : [why.text], { intent: "reply" }, view, { link: null, choice: why.consent ? "consent" : null, options: null });
   return {
     batchKeys: batchKeys(view),
     outcome: "not_admitted",

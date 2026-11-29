@@ -1,6 +1,6 @@
 import { diagnostic } from "../diagnostics";
 import { z } from "zod";
-import { eventKey, LANGUAGES, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type Identity, type Language, type OutboundMessage } from "../domain";
+import { eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type Identity, type Language, type OutboundMessage } from "../domain";
 import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, plainText, sameSecret, type ChannelAdapter, type Delivery, type OperatorAlertDelivery, type Received } from "./channel";
 
 const Chat = z.object({ id: z.number().int(), type: z.string() });
@@ -17,6 +17,8 @@ const Message = z.looseObject({
   text: z.string().optional(),
   reply_to_message: QuotedMessage,
 });
+const InlineButton = z.object({ text: z.string(), callback_data: z.string().optional() });
+const InlineMarkup = z.object({ inline_keyboard: z.array(z.array(InlineButton)) });
 const Update = z.object({
   update_id: z.number().int(),
   message: Message.optional(),
@@ -25,7 +27,7 @@ const Update = z.object({
     .object({ date: z.number(), chat: Chat, from: Sender, new_chat_member: z.object({ status: z.string() }) })
     .optional(),
   callback_query: z
-    .object({ id: z.string(), from: Sender, message: z.object({ chat: Chat }).optional(), data: z.string().optional() })
+    .object({ id: z.string(), from: Sender, message: z.object({ chat: Chat, reply_markup: InlineMarkup.optional() }).optional(), data: z.string().optional() })
     .optional(),
 });
 type Update = z.infer<typeof Update>;
@@ -33,12 +35,22 @@ type TelegramEvent = { readonly chatId: number; readonly at: EpochMs; readonly e
 
 const MEDIA = ["photo", "sticker", "voice", "audio", "video", "video_note", "animation", "document", "location", "contact"] as const;
 
+function optionText(data: string, markup: z.infer<typeof InlineMarkup> | undefined): string | null {
+  const m = /^opt:([0-3])$/.exec(data);
+  if (!m || !markup) return null;
+  const index = Number(m[1]);
+  const button = markup.inline_keyboard.flat()[index];
+  return button?.callback_data === data ? button.text : null;
+}
+
 /** A tap carries no time of its own, so `now` stands in for it. */
 function toEvent(u: Update, now: EpochMs): TelegramEvent | null {
   const tap = u.callback_query;
   if (tap?.message?.chat.type === "private") {
     const b = tap.data === undefined ? null : parseButton(tap.data);
-    return b ? { chatId: tap.message.chat.id, at: now, event: { kind: "choice", choice: b.choice, at: now, ...(b.epoch === 0 ? {} : { epoch: b.epoch }) }, languageCode: tap.from?.language_code } : null;
+    if (b) return { chatId: tap.message.chat.id, at: now, event: { kind: "choice", choice: b.choice, at: now, ...(b.epoch === 0 ? {} : { epoch: b.epoch }) }, languageCode: tap.from?.language_code };
+    const text = tap.data === undefined ? null : optionText(tap.data, tap.message.reply_markup);
+    return text === null ? null : { chatId: tap.message.chat.id, at: now, event: { kind: "message", text }, languageCode: tap.from?.language_code };
   }
   const edited = u.edited_message !== undefined;
   const m = u.message ?? u.edited_message;
@@ -121,6 +133,13 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
    * marked sent re-sends it on recovery.
    */
   async function send(msg: OutboundMessage): Promise<OperatorAlertDelivery> {
+    const attachment = outboundAttachment(msg);
+    const keyboard =
+      attachment?.kind === "button"
+        ? [[{ text: attachment.button.label, callback_data: attachment.button.data }]]
+        : attachment?.kind === "options"
+          ? attachment.options.map((text, i) => [{ text, callback_data: `opt:${i}` }])
+          : null;
     try {
       const res = await fetch(`${api}/sendMessage`, {
         method: "POST",
@@ -129,7 +148,7 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
           chat_id: msg.to.channelUserId,
           text: plainText(msg.texts.join("\n\n")),
           link_preview_options: { is_disabled: true },
-          ...(msg.button ? { reply_markup: { inline_keyboard: [[{ text: msg.button.label, callback_data: msg.button.data }]] } } : {}),
+          ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });

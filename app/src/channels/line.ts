@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { boundedRequestBody } from "../body";
 import { diagnostic } from "../diagnostics";
-import { eventKey, parseButton, personAgentKey, type ChannelEvent, type EpochMs, type Identity, type InboundEnvelope, type OutboundMessage } from "../domain";
+import { clipGraphemes, eventKey, outboundAttachment, parseButton, personAgentKey, type ChannelEvent, type EpochMs, type Identity, type InboundEnvelope, type OutboundMessage } from "../domain";
 import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, sameSecret, type ChannelAdapter, type Delivery, type Received } from "./channel";
 
 const API = "https://api.line.me/v2/bot/message";
@@ -208,11 +208,19 @@ const MAX_LABEL = 20;
 
 function toMessages(msg: OutboundMessage): object[] {
   const texts = msg.texts.slice(0, MAX_MESSAGES);
+  const attachment = outboundAttachment(msg);
   return texts.map((text, i) => {
     const message = { type: "text", text: text.slice(0, MAX_TEXT) };
-    if (!msg.button || i !== texts.length - 1) return message;
-    const label = msg.button.label.slice(0, MAX_LABEL);
-    return { ...message, quickReply: { items: [{ type: "action", action: { type: "postback", label, data: msg.button.data, displayText: msg.button.label } }] } };
+    if (!attachment || i !== texts.length - 1) return message;
+    if (attachment.kind === "button") {
+      const label = clipGraphemes(attachment.button.label, MAX_LABEL);
+      return { ...message, quickReply: { items: [{ type: "action", action: { type: "postback", label, data: attachment.button.data, displayText: attachment.button.label } }] } };
+    }
+    const items = attachment.options.map((option) => ({
+      type: "action",
+      action: { type: "message", label: clipGraphemes(option, MAX_LABEL), text: option },
+    }));
+    return { ...message, quickReply: { items } };
   });
 }
 

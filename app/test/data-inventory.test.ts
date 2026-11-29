@@ -43,7 +43,7 @@ const durable = {
     operational: "one kid backup_asked_at revision connected_at fault failures rest_until told_on unreadable_under",
   },
   outbox: {
-    chat: "texts", secret: "reply_token reply_expires", identity: "id event_key task_id saved_snapshot",
+    chat: "texts options", secret: "reply_token reply_expires", identity: "id event_key task_id saved_snapshot",
     operational: "trigger_kind intent ready_at status admitted_day in_doubt attempts via drop_reason created_at closed_at purpose choice reply_only saved_item saved_offset privacy epoch",
   },
   outside_approval: { identity: "id write_id owner_key decided_by", operational: "status expires_at created_at decided_at consumed_at" },

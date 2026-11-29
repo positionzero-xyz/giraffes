@@ -35,6 +35,7 @@ import {
   turn,
   type MemoryLedger,
   ticketOpens,
+  type BoxReplyStep,
   type FakeBox,
 } from "./testkit";
 
@@ -694,6 +695,99 @@ describe("a turn on the person's own Claude Code session", () => {
     return { box, c };
   }
 
+  const quietReply = (): BoxReplyStep => ({ kind: "reply", step: turn({ actions: [quiet()] }) });
+
+  async function planProposed(user: string) {
+    const { box, c } = await signedIn(user, "2099-11-04T08:00");
+    box.replies.push(
+      { kind: "reply", step: turn({ actions: [send("Morning! The long weekend is close, so I sketched a trip.")], tasks: [propose(TRIP, TITLE, PLAN)] }) },
+      quietReply(),
+      quietReply(),
+      quietReply(),
+      quietReply(),
+      quietReply(),
+    );
+    await c.advanceTo("2099-11-04T09:00");
+    expect(c.channel.delivered.at(-1)).toMatchObject({
+      text: `Morning! The long weekend is close, so I sketched a trip.\n${PLAN}`,
+      button: { label: NOTICE.acceptButton, data: "a:1.1" },
+    });
+    await c.received();
+    return c;
+  }
+
+  test("a box notice produced by an alarm waits for quiet hours", async () => {
+    const box = fakeBox({ signedIn: true });
+    box.reachable = false;
+    const c = await devChat("quiet-box", { model: scripted([]), at: "2099-11-04T10:00", box: box.deps });
+    await c.say("/claude");
+    expect(await c.received()).toEqual([say("setting_up")]);
+
+    box.reachable = true;
+    c.clock.set(local("2099-11-04T23:00"));
+    await c.alarm();
+
+    const connected = () => c.channel.delivered.filter((d) => d.text === say("connected")).map((d) => d.at);
+    expect(connected()).toEqual([]);
+    await c.advanceTo("2099-11-05T08:00");
+    expect(connected()).toEqual([local("2099-11-05T08:00")]);
+  });
+
+  test("a notice answering /claude goes out during quiet hours while the alarm's connected notice waits", async () => {
+    const box = fakeBox({ signedIn: true });
+    box.reachable = false;
+    const c = await devChat("quiet-box-answer", { model: scripted([chat("Hi.")]), at: "2099-11-04T10:00", box: box.deps });
+    await c.say("Hi");
+    await c.received();
+    await giveKey(c.agent);
+
+    c.clock.set(local("2099-11-04T23:00"));
+    await c.say("/claude");
+
+    expect(await c.received()).toEqual([say("setting_up"), NOTICE.backupAsk("OpenCode Go")]);
+    box.reachable = true;
+    await c.alarm();
+    const connected = () => c.channel.delivered.filter((d) => d.text === say("connected")).map((d) => d.at);
+    expect(connected()).toEqual([]);
+    await c.advanceTo("2099-11-05T08:00");
+    expect(connected()).toEqual([local("2099-11-05T08:00")]);
+  });
+
+  test("an alarm notice is not dropped or counted when the day's unasked cap is already used", async () => {
+    const box = fakeBox({ signedIn: true });
+    box.reachable = false;
+    const model = scripted([
+      turn({ actions: [
+        schedule("cap-one", "2099-11-04T11:00", "One", false),
+        schedule("cap-two", "2099-11-04T12:00", "Two", false),
+        schedule("cap-three", "2099-11-04T13:00", "Three", false),
+        send("Watching."),
+      ] }),
+      chat("One."),
+      chat("Two."),
+      chat("Three."),
+    ]);
+    const c = await devChat("quiet-box-cap", { model, at: "2099-11-04T10:00", box: box.deps });
+    await c.say("Watch these for me");
+    expect(await c.received()).toEqual(["Watching."]);
+    await c.advanceTo("2099-11-04T15:00");
+    expect(await c.received()).toEqual(["One.", "Two.", "Three."]);
+    expect((await c.snapshot()).unaskedSentToday).toBe(3);
+    const unaskedRows = c.logs("unasked").length;
+
+    c.clock.set(local("2099-11-04T23:00"));
+    await c.say("/claude");
+    await c.received();
+    box.reachable = true;
+    await c.alarm();
+
+    const connected = () => c.channel.delivered.filter((d) => d.text === say("connected")).map((d) => d.at);
+    expect(connected()).toEqual([]);
+    await c.advanceTo("2099-11-05T08:00");
+    expect(connected()).toEqual([local("2099-11-05T08:00")]);
+    expect(c.logs("unasked")).toHaveLength(unaskedRows);
+  });
+
   test("its tool calls are applied like any turn's actions: the reminder is pending, the note kept, and the reply sent", async () => {
     const { box, c } = await signedIn("agt");
     box.replies.push({
@@ -870,6 +964,36 @@ describe("a turn on the person's own Claude Code session", () => {
       ["plan_accepted", "choice"],
     ]);
     expect(c.logs("unasked").map((u) => [u.status, u.purpose])).toEqual([["sent", "task_followup"]]);
+  });
+
+  test("an Accept tap 47 hours after the plan still completes it", async () => {
+    const c = await planProposed("tap-47");
+
+    await c.advanceTo("2099-11-06T08:00");
+    await c.tap("a:1.1");
+
+    expect(await c.received()).toEqual([NOTICE.planAccepted(TITLE)]);
+    expect((await c.snapshot()).tasks[0].status).toBe("completed");
+  });
+
+  test("an Accept tap 49 hours after the plan leaves it open", async () => {
+    const c = await planProposed("tap-49");
+
+    await c.advanceTo("2099-11-06T10:00");
+    await c.tap("a:1.1");
+
+    expect(await c.received()).toEqual([NOTICE.planChanged]);
+    expect((await c.snapshot()).tasks[0].status).toBe("open");
+  });
+
+  test("an Accept tap days later leaves the plan open", async () => {
+    const c = await planProposed("late-plan");
+
+    await c.advanceTo("2099-11-07T10:00");
+    await c.tap("a:1.1");
+
+    expect(await c.received()).toEqual([NOTICE.planChanged]);
+    expect((await c.snapshot()).tasks[0].status).toBe("open");
   });
 
   test("a box check-in that names an open task is a follow-up on it and changes nothing else", async () => {

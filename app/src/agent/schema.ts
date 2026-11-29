@@ -651,6 +651,12 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE box ADD COLUMN setup TEXT;
   `,
+  `
+  CREATE TABLE box_turn_month (
+    month  TEXT PRIMARY KEY,
+    turns  INTEGER NOT NULL DEFAULT 0 CHECK (turns >= 0)
+  );
+  `,
 ];
 
 export function migrate(storage: DurableObjectStorage): void {

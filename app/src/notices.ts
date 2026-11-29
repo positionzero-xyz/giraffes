@@ -1,5 +1,5 @@
 import type { JoinResult } from "./billing/store";
-import type { BoxSay } from "./box/machine";
+import type { BoxSay, BoxState } from "./box/machine";
 import type { Language, WaitlistReason } from "./domain";
 
 /** Every text code writes to a person. Each language must fill every entry, so a missing translation fails the build. */
@@ -94,6 +94,18 @@ export type Notices = {
     readonly backup: boolean | null;
     readonly link: string;
   }) => string;
+  readonly status: (s: {
+    readonly box: { readonly state: BoxState; readonly turns: number } | null;
+    readonly key: {
+      readonly provider: string;
+      readonly model: string;
+      readonly hint: string;
+      readonly spentUsd: string;
+      readonly capUsd: string;
+      readonly approximate: boolean;
+      readonly backup: boolean | null;
+    } | null;
+  }) => string;
   readonly keyResting: string;
   readonly keyConnected: (provider: string, model: string) => string;
   readonly backupAsk: (provider: string) => string;
@@ -150,6 +162,10 @@ export type KeyPageError = (typeof KEY_PAGE_ERRORS)[number];
 export type FixedNotice = { readonly [K in keyof Notices]: Notices[K] extends string ? K : never }[keyof Notices];
 
 const days = (n: number) => (n === 1 ? "1 day" : `${n} days`);
+const keySpendEn = (spentUsd: string, capUsd: string, approximate: boolean) => `This month: ${approximate ? "about " : ""}$${spentUsd} of your $${capUsd} limit.`;
+const keySpendTh = (spentUsd: string, capUsd: string, approximate: boolean) => `เดือนนี้ใช้ไป ${approximate ? "ประมาณ " : ""}$${spentUsd} จากวงเงิน $${capUsd}`;
+const keyBackupEn = (backup: boolean) => (backup ? "It backs up your Claude plan." : "It isn't used while your Claude plan is connected. Send /key backup on to change that.");
+const keyBackupTh = (backup: boolean) => (backup ? "key นี้เป็นตัวสำรองของ Claude ค่ะ" : "ระหว่างที่เชื่อม Claude อยู่ จะไม่ใช้ key นี้ค่ะ ส่ง /key backup on ถ้าอยากให้ใช้เป็นตัวสำรอง");
 
 const en: Notices = {
   dateLocale: "en-GB",
@@ -293,11 +309,32 @@ const en: Notices = {
   keyStatus: (s) =>
     [
       `Your key: ${s.provider}, ${s.model}, ending ${s.hint}.`,
-      `This month: ${s.approximate ? "about " : ""}$${s.spentUsd} of your $${s.capUsd} limit.`,
-      ...(s.backup === null ? [] : [s.backup ? "It backs up your Claude plan." : "It isn't used while your Claude plan is connected. Send /key backup on to change that."]),
+      keySpendEn(s.spentUsd, s.capUsd, s.approximate),
+      ...(s.backup === null ? [] : [keyBackupEn(s.backup)]),
       `To replace it: ${s.link}`,
       "Send /key cap <dollars> to change the limit, or /key remove to remove it.",
     ].join("\n"),
+  status: (s) => {
+    if (!s.box && !s.key) return "Nothing is connected yet. Send /claude to connect your Claude plan, or /key to add an API key.";
+    const lines = ["Your status:"];
+    if (s.box) {
+      const state = {
+        signed_in: "connected and ready",
+        provisioning: "being set up",
+        signed_out: "signed out",
+        reclaiming: "being removed",
+      }[s.box.state];
+      lines.push(`Claude plan: ${state}. Box turns this month (UTC): ${s.box.turns}. Anthropic does not publish your remaining Claude plan allowance, so I can't show it.`);
+    }
+    if (s.key) {
+      lines.push(`API key: ${s.key.provider}, ${s.key.model}, ending ${s.key.hint}.`);
+      lines.push(keySpendEn(s.key.spentUsd, s.key.capUsd, s.key.approximate));
+      if (s.key.backup !== null) {
+        lines.push(keyBackupEn(s.key.backup));
+      }
+    }
+    return lines.join("\n");
+  },
   keyResting: "Your key isn't working right now. I'll try it again later.",
   keyConnected: (p, m) => `Connected: ${p} (${m}). Your messages now use your own key.`,
   backupAsk: (p) => `You've connected your Claude plan and your ${p} key. Use your key as a backup when your Claude plan isn't available? It only spends your key's money when your plan can't answer.`,
@@ -489,11 +526,32 @@ const th: Notices = {
   keyStatus: (s) =>
     [
       `key ของคุณ: ${s.provider}, ${s.model}, ลงท้ายด้วย ${s.hint}`,
-      `เดือนนี้ใช้ไป ${s.approximate ? "ประมาณ " : ""}$${s.spentUsd} จากวงเงิน $${s.capUsd}`,
-      ...(s.backup === null ? [] : [s.backup ? "key นี้เป็นตัวสำรองของ Claude ค่ะ" : "ระหว่างที่เชื่อม Claude อยู่ จะไม่ใช้ key นี้ค่ะ ส่ง /key backup on ถ้าอยากให้ใช้เป็นตัวสำรอง"]),
+      keySpendTh(s.spentUsd, s.capUsd, s.approximate),
+      ...(s.backup === null ? [] : [keyBackupTh(s.backup)]),
       `เปลี่ยน key ได้ที่: ${s.link}`,
       "ส่ง /key cap <จำนวนดอลลาร์> เพื่อเปลี่ยนวงเงิน หรือ /key remove เพื่อลบ key ค่ะ",
     ].join("\n"),
+  status: (s) => {
+    if (!s.box && !s.key) return "ยังไม่ได้เชื่อม AI อะไรไว้เลยค่ะ ส่ง /claude เพื่อเชื่อมแพ็กเกจ Claude หรือ /key เพื่อใส่ API key";
+    const lines = ["สถานะของคุณ:"];
+    if (s.box) {
+      const state = {
+        signed_in: "เชื่อมแล้วและพร้อมใช้งาน",
+        provisioning: "กำลังตั้งค่า",
+        signed_out: "ออกจากระบบอยู่",
+        reclaiming: "กำลังลบการเชื่อม",
+      }[s.box.state];
+      lines.push(`แพ็กเกจ Claude: ${state} เดือนนี้ (UTC) ใช้กล่องไป ${s.box.turns} ครั้ง Anthropic ไม่ได้บอกปริมาณการใช้งานแพ็กเกจ Claude ที่เหลือ เลยแสดงเป็นเปอร์เซ็นต์ไม่ได้ค่ะ`);
+    }
+    if (s.key) {
+      lines.push(`API key: ${s.key.provider}, ${s.key.model}, ลงท้ายด้วย ${s.key.hint}`);
+      lines.push(keySpendTh(s.key.spentUsd, s.key.capUsd, s.key.approximate));
+      if (s.key.backup !== null) {
+        lines.push(keyBackupTh(s.key.backup));
+      }
+    }
+    return lines.join("\n");
+  },
   keyResting: "ตอนนี้ key ของคุณยังใช้ไม่ได้ค่ะ จะลองใหม่ภายหลังนะคะ",
   keyConnected: (p, m) => `เชื่อมต่อแล้วค่ะ: ${p} (${m}) ต่อจากนี้ข้อความของคุณจะใช้ key ของคุณเองนะคะ`,
   backupAsk: (p) => `คุณเชื่อมทั้ง Claude และ key ของ ${p} ไว้แล้ว ให้ใช้ key เป็นตัวสำรองตอนที่ Claude ใช้ไม่ได้ไหมคะ จะเสียเงินจาก key ก็ต่อเมื่อ Claude ตอบไม่ได้เท่านั้นค่ะ`,

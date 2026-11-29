@@ -13,6 +13,7 @@ export type Command =
   | { readonly kind: "feedback"; readonly submitted: boolean }
   | { readonly kind: "memory" }
   | { readonly kind: "memory_next" }
+  | { readonly kind: "status" }
   | { readonly kind: "invite" }
   | { readonly kind: "join"; readonly code: string }
   | { readonly kind: "leave" };
@@ -38,6 +39,7 @@ export function commandOf(e: AgentEvent): Command | null {
   if (feedback) return { kind: "feedback", submitted: feedback[1] !== undefined };
   if (e.redacted) return { kind: "pasted_key" };
   const text = trimmed.replace(/\s+/g, " ");
+  if (/^(?:\/status|status|what's my status|whats my status|my status|สถานะ|เช็คสถานะ)\??$/i.test(text)) return { kind: "status" };
   const join = text.match(/^\/join ([A-Za-z0-9]{4,16})$/);
   const cap = text.match(/^\/key cap \$?(\d{1,4}(?:\.\d{1,2})?)$/);
   return EXACT.get(text) ?? KEY.get(text.toLowerCase()) ?? (join ? { kind: "join", code: join[1].toUpperCase() } : cap ? { kind: "key_cap", usd: Number(cap[1]) } : null);

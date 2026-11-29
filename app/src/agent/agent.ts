@@ -1406,6 +1406,8 @@ export class Agent extends DurableObject<Env> {
     const agent = a.key;
     if (this.#deps.admission === "beta" && (command.kind === "invite" || command.kind === "join")) return this.#betaCommand(command, view, agent);
     switch (command.kind) {
+      case "status":
+        return this.#statusCommand(view, agent);
       case "claude":
         return this.#boxCommand(view, agent);
       case "key":
@@ -1453,6 +1455,29 @@ export class Agent extends DurableObject<Env> {
     ] : [];
     const commit = planWithoutModel(view, { kind: "feedback", text: submitted ? t.feedbackThanks : t.feedbackUsage });
     this.#commit(commit, view, a.key, { kind: "none" }, null, logs);
+  }
+
+  #statusCommand(view: TurnView, agent: AgentKey): void {
+    const t = NOTICES[view.language];
+    const now = this.#deps.clock.now();
+    const box = this.#store.box();
+    const k = this.#store.key();
+    const month = utcMonth(now);
+    const text = t.status({
+      box: box ? { state: box.state, turns: this.#store.boxTurns(month) } : null,
+      key: k
+        ? {
+            provider: PROVIDERS[k.provider].label,
+            model: k.model,
+            hint: k.hint,
+            spentUsd: usd(this.#store.spend("byok", month).spent),
+            capUsd: usd(k.capMicro),
+            approximate: !routeFor({ kind: "key", provider: k.provider, model: k.model }, "turn").priced,
+            backup: this.#store.claudePlan() ? k.backup : null,
+          }
+        : null,
+    });
+    this.#reply(view, agent, text);
   }
 
   async #keyCommand(command: Extract<Command, { kind: "key" | "key_remove" | "key_cap" | "key_backup" | "pasted_key" }>, view: TurnView, agent: AgentKey): Promise<void> {

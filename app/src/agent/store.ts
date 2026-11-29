@@ -1709,6 +1709,18 @@ export class AgentStore {
     return { spent: row?.spent_micro ?? (0 as MicroUsd), reserved };
   }
 
+  recordBoxTurn(month: UtcMonth): void {
+    this.sql.exec(
+      `INSERT INTO box_turn_month (month, turns) VALUES (?, 1)
+       ON CONFLICT (month) DO UPDATE SET turns = turns + 1`,
+      month,
+    );
+  }
+
+  boxTurns(month: UtcMonth): number {
+    return this.sql.exec<{ turns: number }>("SELECT turns FROM box_turn_month WHERE month = ?", month).toArray()[0]?.turns ?? 0;
+  }
+
   reserve(r: Reservation, now: EpochMs): void {
     this.sql.exec(
       "INSERT INTO reservation (id, month, scope, purpose, model, backend, estimate_micro, instance, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

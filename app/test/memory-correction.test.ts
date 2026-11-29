@@ -7,7 +7,7 @@ import { MIGRATIONS, migrate } from "../src/agent/schema";
 import { AgentStore } from "../src/agent/store";
 import type { AgentKey, EpochMs } from "../src/domain";
 import type { ScriptStep } from "../src/model/scripted";
-import { cancel, chat, devChat, fakeBox, hold, holding, local, postTelegramUpdate, propose, rewindQuoteRewrites, schedule, scripted, send, turn, type DevChat } from "./testkit";
+import { advancePastQuietWindow, cancel, chat, devChat, fakeBox, hold, holding, local, postTelegramUpdate, propose, rewindQuoteRewrites, schedule, scripted, send, turn, type DevChat } from "./testkit";
 
 const WRONG = "Zanzibar";
 const RIGHT = "Mombasa";
@@ -112,7 +112,7 @@ describe("a correction", () => {
     expect(model.calls[2].user).toContain('context, not a request): "Nothing else to add."');
   });
 
-  test("refuses the whole correction when a note would exceed its byte cap", async () => {
+  test("removes the wrong words when a rewritten note would exceed its byte cap", async () => {
     const note = "fox ".repeat(75).trimEnd();
     const replacement = "aardvark".repeat(37);
     const model = scripted([
@@ -123,11 +123,9 @@ describe("a correction", () => {
     await later(c, "Remember these fox entries.");
     await sql(c, "UPDATE memory SET summary = 'The person keeps fox entries.'");
 
-    expect(await later(c, "The name has changed.")).toEqual(["Correction received."]);
-
-    expect(await sql(c, "SELECT length(CAST(text AS BLOB)) AS bytes FROM memory_note")).toEqual([{ bytes: 299 }]);
-    expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: note }]);
-    expect(await sql(c, "SELECT summary FROM memory")).toEqual([{ summary: "The person keeps fox entries." }]);
+    expect(await later(c, "The name has changed.")).toEqual(["I removed the incorrect information, but couldn't save the replacement."]);
+    expect(await sql(c, "SELECT text FROM memory_note")).toEqual([]);
+    expect(await holding(c.agent, "fox")).toEqual([]);
     expect(c.logs("rejection")).toEqual(expect.arrayContaining([expect.objectContaining({ reason: "too_long" })]));
   });
 
@@ -138,11 +136,11 @@ describe("a correction", () => {
     await later(c, "Hello.");
     await sql(c, "UPDATE memory SET summary = 'The person keeps fox entries.'");
 
-    expect(await later(c, "The name has changed.")).toEqual(["Okay.\n(I couldn't make that correction, so what I saved is unchanged.)"]);
+    expect(await later(c, "The name has changed.")).toEqual(["(I couldn't make that correction, so what I saved is unchanged.)"]);
     expect(await sql(c, "SELECT summary FROM memory")).toEqual([{ summary: "The person keeps fox entries." }]);
   });
 
-  test("refuses the correction when an outgoing model reply would exceed its cap", async () => {
+  test("replaces an overflowing outgoing reply and removes the wrong words", async () => {
     const reply = "fox ".repeat(150).trimEnd();
     const model = scripted([
       turn({ actions: [{ type: "remember", note: "The label is fox." }, send("Noted.")] }),
@@ -151,8 +149,8 @@ describe("a correction", () => {
     const c = await devChat("correct-reply-cap", { model, at: "2099-11-04T10:00" });
     await later(c, "Remember the label fox.");
 
-    expect(await later(c, "Change the label.")).toEqual([reply]);
-    expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "The label is fox." }]);
+    expect(await later(c, "Change the label.")).toEqual(["I removed the incorrect information, but couldn't save the replacement."]);
+    expect(await holding(c.agent, "fox")).toEqual([]);
   });
 
   test("trims the already sent copies at a word boundary instead of refusing the correction", async () => {
@@ -175,7 +173,7 @@ describe("a correction", () => {
     expect(model.calls.at(-1)?.user).not.toContain("fox");
   });
 
-  test("refuses the correction when a wake-up key would exceed its cap", async () => {
+  test("keeps the reminder when its corrected key would exceed the cap", async () => {
     const key = "old-" + "a".repeat(36);
     const model = scripted([
       turn({ actions: [schedule(key, "2099-11-05T09:00", "Take the old route"), send("Noted.")] }),
@@ -184,8 +182,9 @@ describe("a correction", () => {
     const c = await devChat("correct-key-cap", { model, at: "2099-11-04T10:00" });
     await later(c, "Remind me to take the old route tomorrow at nine.");
 
-    expect(await later(c, "The route name has changed.")).toEqual(["Okay."]);
-    expect(await sql(c, "SELECT key, note FROM wakeup WHERE kind = 'reminder'")).toEqual([{ key, note: "Take the old route" }]);
+    expect(await later(c, "The route name has changed.")).toEqual(["I removed the incorrect information, but couldn't save the replacement."]);
+    expect(await sql(c, "SELECT key FROM wakeup WHERE kind = 'reminder'")).toEqual([{ key: "a".repeat(36) }]);
+    expect(await holding(c.agent, "old")).toEqual([]);
   });
 
   test.each(["region", "region\nReview marker"])("delivers the fixed invalid-zone notice during a correction to %j", async (replacement) => {
@@ -203,7 +202,7 @@ describe("a correction", () => {
     expect(visible.join("\n")).toContain(notice);
     expect(await sql(c, "SELECT text FROM turn WHERE role = 'note'")).toEqual([{ text: notice + refused }]);
     const label = replacement === "region" ? replacement : "time zone";
-    expect(visible).toEqual(["The label was " + label + ".\n" + notice + refused]);
+    expect(visible).toEqual([replacement === "region" ? "The label was region.\n" + notice : notice + refused]);
     expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "My label is " + label + "." }]);
   });
 
@@ -282,7 +281,7 @@ describe("a correction", () => {
     ]);
     const c = await devChat("correct-refused", { model, at: "2099-11-04T10:00" });
     expect(await later(c, `My sister ${WRONG} lives in Hat Yai. Remind me at noon to make tea.`)).toEqual(["Noted."]);
-    expect(await later(c, "Actually that's not right.")).toEqual(["Okay.\n(I couldn't make that correction, so what I saved is unchanged.)"]);
+    expect(await later(c, "Actually that's not right.")).toEqual(["(I couldn't make that correction, so what I saved is unchanged.)"]);
     await c.advanceTo("2099-11-04T12:01");
     expect(await c.received()).toEqual(["Tea time."]);
 
@@ -300,7 +299,7 @@ describe("a short word", () => {
     ]);
     const c = await devChat("correct-short", { model, at: "2099-11-04T10:00" });
     expect(await later(c, "Call me Jo.")).toEqual(["Noted."]);
-    expect(await later(c, "Sorry, it is Joe, not Jo.")).toEqual(["Got it, Joe.\n(I couldn't make that correction, so what I saved is unchanged.)"]);
+    expect(await later(c, "Sorry, it is Joe, not Jo.")).toEqual(["(I couldn't make that correction, so what I saved is unchanged.)"]);
     expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "Nickname is Jo." }]);
     expect(await later(c, "It's Joe.")).toEqual(["Got it, Joe."]);
     expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "Nickname is Joe." }]);
@@ -324,7 +323,7 @@ describe("a short word", () => {
     ]);
     const c = await devChat("correct-short-th", { model, at: "2099-11-04T10:00" });
     expect(await later(c, "ฉันแพ้ปู")).toEqual(["รับทราบค่ะ"]);
-    expect(await later(c, "ไม่ใช่ปู แพ้กุ้งค่ะ")).toEqual(["แก้แล้วค่ะ\n(แก้ข้อมูลนั้นไม่ได้ สิ่งที่บันทึกไว้ยังเหมือนเดิมค่ะ)"]);
+    expect(await later(c, "ไม่ใช่ปู แพ้กุ้งค่ะ")).toEqual(["(แก้ข้อมูลนั้นไม่ได้ สิ่งที่บันทึกไว้ยังเหมือนเดิมค่ะ)"]);
     expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: "แพ้ปู" }]);
   });
 });
@@ -399,13 +398,17 @@ describe("don't remember", () => {
 
     await runInDurableObject(stubOf(c.agent), (_, { storage }) => {
       const { sql } = storage;
+      sql.exec(`INSERT INTO turn (role, text, at, event_key, transient)
+        SELECT 'agent', 'Got it.', created_at - 10, event_key, 1 FROM outbox`);
+      sql.exec(`UPDATE outbox SET texts = '["Got it."]', transient = 1`);
       expect(sql.exec("SELECT o.created_at - t.at AS delay FROM outbox o JOIN turn t USING (event_key) WHERE t.role = 'agent'").one())
         .toEqual({ delay: 10 });
       rewindQuoteRewrites(sql);
       const beforeBackfill = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN quote_rewrites_before"));
       sql.exec("UPDATE meta SET v = ? WHERE k = 'schema_version'", String(beforeBackfill));
       migrate(storage);
-      expect(sql.exec("SELECT transient FROM outbox").one()).toEqual({ transient: 1 });
+      expect(sql.exec("SELECT transient, texts FROM outbox").one()).toEqual({ transient: 1, texts: "[]" });
+      expect(sql.exec("SELECT * FROM turn WHERE transient = 1").toArray()).toEqual([]);
     });
   });
 
@@ -485,6 +488,8 @@ describe("don't remember", () => {
       expect((await postTelegramUpdate({
         update_id: 1, message: { ...original, text: "Don't remember this: my hint is daisy." },
       })).status).toBe(200);
+      advancePastQuietWindow(c.clock, "Private message", c.clock.now());
+      const drain = pending ? c.alarm() : null;
       try {
         if (pending) await expect.poll(() => model.calls.length).toBe(1);
         else await c.settle();
@@ -494,6 +499,7 @@ describe("don't remember", () => {
         })).status).toBe(200);
       } finally {
         model.release();
+        await drain;
       }
       await c.settle();
       expect.soft(await c.received()).toEqual(["Got it."]);
@@ -501,7 +507,7 @@ describe("don't remember", () => {
       expect.soft(await sql(c, "SELECT payload FROM inbox WHERE payload LIKE ?", `%${SECRET}%`)).toEqual([]);
 
       await sql(c, `INSERT INTO turn (role, text, at, event_key)
-        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) SELECT 'person', 'weather chat ' || i, ?, 'dev:filler' FROM n`, c.clock.now());
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 61) SELECT 'person', 'weather chat ' || i, ?, 'dev:filler' FROM n`, c.clock.now());
       await c.alarm();
 
       const compaction = model.calls.find((call) => call.purpose === "compaction");
@@ -579,7 +585,7 @@ describe("don't remember", () => {
     expect.soft(model.calls.at(-1)?.user).not.toContain(editedText);
 
     await sql(c, `INSERT INTO turn (role, text, at, event_key)
-      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) SELECT 'person', 'weather chat ' || i, ?, 'dev:filler' FROM n`, c.clock.now());
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 61) SELECT 'person', 'weather chat ' || i, ?, 'dev:filler' FROM n`, c.clock.now());
     await c.alarm();
     const compaction = model.calls.find((call) => call.purpose === "compaction");
     expect(compaction?.user).toContain("weather chat 1");
@@ -658,7 +664,7 @@ describe("don't remember", () => {
     expect(await sql(c, "SELECT COUNT(*) AS n FROM task")).toEqual([{ n: 0 }]);
 
     await sql(c, `INSERT INTO turn (role, text, at, event_key)
-      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) SELECT 'person', 'weather chat ' || i, ?, 'dev:filler' FROM n`, c.clock.now());
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 61) SELECT 'person', 'weather chat ' || i, ?, 'dev:filler' FROM n`, c.clock.now());
     await c.alarm();
 
     const compaction = model.calls.find((call) => call.purpose === "compaction");
@@ -688,7 +694,7 @@ describe("don't remember", () => {
     expect(await sql(c, "SELECT key, origin FROM wakeup WHERE kind = 'reminder'")).toEqual([{ key: "bank", origin: "person" }]);
   });
 
-  test("through the box, the turn saves no note, and once compaction drops it the box starts a session without it", async () => {
+  test("through the box, the next turn starts a fresh session without the private text", async () => {
     const box = fakeBox({ signedIn: true });
     const c = await devChat("unsaved-box", { model: scripted([]), at: "2099-11-04T10:00", box: box.deps });
     await c.say("/claude");
@@ -698,21 +704,22 @@ describe("don't remember", () => {
     expect(await later(c, `Don't remember this: my PIN hint is ${SECRET}.`)).toEqual(["I won't keep that."]);
     expect(box.parses.at(-1)?.agent?.tools).toContain("dont_remember");
     expect(await sql(c, "SELECT COUNT(*) AS n FROM memory_note")).toEqual([{ n: 0 }]);
-    expect(await sql(c, "SELECT COUNT(*) AS n FROM box_session WHERE id IS NOT NULL")).toEqual([{ n: 1 }]);
-
-    await sql(c, `INSERT INTO turn (role, text, at, event_key)
-      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) SELECT 'person', 'weather chat ' || i, ?, 'dev:filler' FROM n`, c.clock.now());
-    box.replies.push({ kind: "reply", step: { kind: "output", value: { summary: "The person chats about the weather." } } });
-    await c.alarm();
-    const folded = box.parses.at(-1);
-    expect(folded?.agent).toBeNull();
-    expect(folded?.user.toLowerCase()).not.toContain(SECRET);
+    expect(await sql(c, "SELECT COUNT(*) AS n FROM box_session WHERE id IS NOT NULL")).toEqual([{ n: 0 }]);
 
     box.replies.push({ kind: "reply", step: chat("Hello.") });
     expect(await later(c, "hello")).toEqual(["Hello."]);
     const next = box.parses.at(-1);
     expect(next?.agent?.session).toBeNull();
     expect(next?.user.toLowerCase()).not.toContain(SECRET);
+
+    await sql(c, `INSERT INTO turn (role, text, at, event_key)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 61) SELECT 'person', 'weather chat ' || i, ?, 'dev:filler' FROM n`, c.clock.now());
+    box.replies.push({ kind: "reply", step: { kind: "output", value: { summary: "The person chats about the weather." } } });
+    await c.alarm();
+    const folded = box.parses.at(-1);
+    expect(folded?.agent).toBeNull();
+    expect(folded?.user.toLowerCase()).not.toContain(SECRET);
+
   });
 
   test("the box does not resume a session that saw a private Telegram edit", async () => {
@@ -727,6 +734,7 @@ describe("don't remember", () => {
       update_id: 43,
       edited_message: { chat: { id: user, type: "private" }, message_id: 81, date: c.clock.now() / 1000, edit_date: c.clock.now() / 1000, text: editedText },
     })).status).toBe(200);
+    advancePastQuietWindow(c.clock, editedText, c.clock.now());
     await c.settle();
     expect(await c.received()).toEqual(["Got it."]);
     expect(box.parses.at(-1)?.user).toContain(editedText);

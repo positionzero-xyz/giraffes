@@ -673,6 +673,11 @@ export const DROP_PRIVATE_INBOX_QUOTES = `
   END
 `;
 
+export const CLEAR_PRIVATE_OUTBOX = `
+  UPDATE outbox SET texts = '[]', correction_spans = NULL, options = NULL, reply_token = NULL, reply_expires = NULL
+  WHERE transient = 1 AND status IN ('sent', 'dropped')
+`;
+
 const MAIN_MIGRATIONS = [
   ...SHARED_MIGRATIONS,
   ...REPLY_QUOTE_MIGRATIONS,
@@ -777,7 +782,13 @@ const CORRECTION_MIGRATIONS = [
   `,
 ];
 
-export const MIGRATIONS: readonly string[] = [...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS];
+const CLEAR_PRIVATE_HISTORY = `
+  DELETE FROM box_session WHERE EXISTS (SELECT 1 FROM turn WHERE transient = 1);
+  DELETE FROM turn WHERE transient = 1;
+  ${CLEAR_PRIVATE_OUTBOX};
+`;
+
+export const MIGRATIONS: readonly string[] = [...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY];
 
 export function migrate(storage: DurableObjectStorage): void {
   const sql = storage.sql;
@@ -801,6 +812,7 @@ export function migrate(storage: DurableObjectStorage): void {
     storage.transactionSync(() => {
       for (const migration of MAIN_MIGRATIONS.slice(mainVersion)) sql.exec(migration);
       for (const migration of CORRECTION_MIGRATIONS.slice(correctionsApplied)) sql.exec(migration);
+      sql.exec(CLEAR_PRIVATE_HISTORY);
       record(MIGRATIONS.length);
     });
     return;

@@ -57,9 +57,9 @@ test.each(["main", "transient-only", "correction"] as const)("keeps data when up
     migrate(storage);
     migrate(storage);
 
-    expect(sql.exec("SELECT text, transient, correction_spans FROM turn").one()).toEqual({
-      text: "kept", transient: branch === "main" ? 0 : 1, correction_spans: branch === "correction" ? "[]" : null,
-    });
+    expect(sql.exec("SELECT text, transient, correction_spans FROM turn").toArray()).toEqual(
+      branch === "main" ? [{ text: "kept", transient: 0, correction_spans: null }] : [],
+    );
     expect(sql.exec("SELECT id FROM line_message").toArray()).toEqual(branch === "main" ? [{ id: "provider-id" }] : []);
     expect(sql.exec("SELECT completed_at FROM forget").one().completed_at).toEqual(branch === "main" ? 123 : expect.any(Number));
     expect(sql.exec("SELECT correction_spans FROM outbox").toArray()).toEqual([]);

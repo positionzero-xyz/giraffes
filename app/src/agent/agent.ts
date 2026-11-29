@@ -86,6 +86,7 @@ import { checkinWakeup, fireAt, nextAlarm, planFiring, SCHEDULE, type PendingWak
 import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../policy/time";
 import { ADMISSION, inviteIn, planAdmission, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
 import { COMPACTION, compactionCommit, planCompaction } from "./compaction";
+import { CorrectionOverflow } from "./correct";
 import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, redactExportLinks, type ExportFile } from "./export";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
 import {
@@ -1262,10 +1263,20 @@ export class Agent extends DurableObject<Env> {
     const historyTrimmed = shown.historyLeftOut > 0 || ((served.kind === "ok" || served.kind === "failed") && served.trimmed);
     switch (served.kind) {
       case "ok": {
-        const commit = planTurn(served.value, shown);
-        const answered = served.call.box;
-        const seen = answered ? { id: answered.session, sentThrough: answered.sentThrough, memory: memoryHeldAfter(shown, commit) } : null;
-        return this.#commit(commit, shown, a.key, { kind: "served", costMicro: served.call.costMicro, historyTrimmed }, null, [], seen);
+        const turnCall = { kind: "served", costMicro: served.call.costMicro, historyTrimmed } as const;
+        const overflowingCorrections = new Set<number>();
+        for (;;) {
+          const commit = planTurn(served.value, shown, overflowingCorrections);
+          const answered = served.call.box;
+          const seen = answered && overflowingCorrections.size === 0
+            ? { id: answered.session, sentThrough: answered.sentThrough, memory: memoryHeldAfter(shown, commit) } : null;
+          try {
+            return this.#commit(commit, shown, a.key, turnCall, null, [], seen);
+          } catch (err) {
+            if (!(err instanceof CorrectionOverflow) || overflowingCorrections.has(err.index)) throw err;
+            overflowingCorrections.add(err.index);
+          }
+        }
       }
       case "failed":
         return this.#commit(planWithoutModel(shown, { kind: "model_failed" }), shown, a.key, { kind: "served", costMicro: served.call.costMicro, historyTrimmed });

@@ -18,6 +18,7 @@ export type Notices = {
   readonly checkinBadTime: string;
   readonly cancelNotFound: string;
   readonly correctionNotMade: string;
+  readonly correctionRemoved: string;
   readonly badZone: string;
   readonly lateFallback: (dueLocal: string) => string;
   readonly monthlyLimit: string;
@@ -191,6 +192,7 @@ const en: Notices = {
   checkinBadTime: "(I couldn't read that check-in time, so I kept the current daily check-in setting.)",
   cancelNotFound: "(I couldn't find that reminder, so nothing was cancelled.)",
   correctionNotMade: "(I couldn't make that correction, so what I saved is unchanged.)",
+  correctionRemoved: "I removed the incorrect information, but couldn't save the replacement.",
   badZone: "(I couldn't find that time zone, so I kept the one you had.)",
   lateFallback: (dueLocal) => `Sorry, this is late. It was due at ${dueLocal}.`,
   monthlyLimit: "I've reached my usage limit for this month, so I can't help until it resets on the 1st.",
@@ -424,6 +426,7 @@ const th: Notices = {
   checkinBadTime: "(อ่านเวลาสำหรับการทักทายประจำวันนั้นไม่ออก เลยยังใช้การตั้งค่าเดิมอยู่ค่ะ)",
   cancelNotFound: "(ไม่เจอเตือนนั้น เลยไม่ได้ยกเลิกอะไรค่ะ)",
   correctionNotMade: "(แก้ข้อมูลนั้นไม่ได้ สิ่งที่บันทึกไว้ยังเหมือนเดิมค่ะ)",
+  correctionRemoved: "ลบข้อมูลที่ผิดออกแล้ว แต่บันทึกข้อมูลใหม่แทนไม่ได้ค่ะ",
   badZone: "(ไม่รู้จักเขตเวลานั้น เลยยังใช้เขตเวลาเดิมอยู่ค่ะ)",
   lateFallback: (dueLocal) => `ขอโทษที่ช้านะคะ เรื่องนี้ควรถึงตอน ${dueLocal}`,
   monthlyLimit: "เดือนนี้ใช้งานครบโควตาแล้วค่ะ จะช่วยได้อีกครั้งเมื่อขึ้นเดือนใหม่วันที่ 1",

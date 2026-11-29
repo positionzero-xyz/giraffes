@@ -4,6 +4,12 @@ import { NOTICES } from "../notices";
 /** The person says a saved fact is wrong: `wrong` gives way to `right` wherever their words are kept. */
 export type Correction = { readonly wrong: string; readonly right: string };
 
+export class CorrectionOverflow extends Error {
+  constructor(readonly index: number) {
+    super("A saved correction exceeded its size limit");
+  }
+}
+
 export type CorrectionCheck =
   | { readonly ok: true; readonly correction: Correction }
   | { readonly ok: false; readonly why: "malformed" | "not_saved" };
@@ -37,7 +43,7 @@ function wordMatches(text: string, phrase: string): RegExpMatchArray[] {
 export function correctText(text: string, c: Correction): string {
   const wrong = wordMatches(text, c.wrong);
   if (wrong.length === 0) return text;
-  const right = wordMatches(text, c.right);
+  const right = c.right === "" ? [] : wordMatches(text, c.right);
   let out = "";
   let from = 0;
   let i = 0;
@@ -49,7 +55,8 @@ export function correctText(text: string, c: Correction): string {
     out += text.slice(from, start) + c.right;
     from = end;
   }
-  return out + text.slice(from);
+  const revised = out + text.slice(from);
+  return c.right === "" ? revised.trim() : revised;
 }
 
 export function clipCorrectedCopy(text: string, limit: number): string {
@@ -171,14 +178,19 @@ export function correctTracked(
     out += revised;
     from = span.start + span.length;
   }
-  return erase ? null : { text: out + text.slice(from), spans: next };
+  const revised = out + text.slice(from);
+  return erase || revised.trim() === "" ? null : { text: revised, spans: next };
 }
 
 /**
  * Columns a correction can't rewrite in place, so it deletes their rows: the box session, whose transcript lives on the
- * box, and outside writes that mention the wrong words, whose arguments are bound to what the person approved.
+ * box, affected exports, and outside writes whose arguments are bound to what the person approved.
  */
-export const DELETED_ON_CORRECTION = { box_session: ["memory", "reply_backfill"], outside_write: ["args", "receipt"] } as const;
+export const DELETED_ON_CORRECTION = {
+  box_session: ["memory", "reply_backfill"],
+  export_link: ["payload"],
+  outside_write: ["args", "receipt"],
+} as const;
 
 export function jsonStrings(v: string | null): string[] {
   if (v === null) return [];

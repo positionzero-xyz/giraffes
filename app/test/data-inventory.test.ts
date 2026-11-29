@@ -130,14 +130,14 @@ test("a correction rewrites or deletes every chat and saved column that can hold
     "agent.tz", "agent.checkin_local", "agent.language",
     "task.kind", "task.status", "task.opened_at", "task.touched_at", "task.closed_at",
     "task_fact.kind", "task_fact.ref", "task_fact.detail", "task_fact.completes", "task_fact.person_decision", "task_fact.cause_kind", "task_fact.cause_at", "task_fact.at",
-    "wakeup.due_at", "wakeup.status", "wakeup.repeat", "wakeup.repeat_anchor",
+    "wakeup.due_at", "wakeup.status", "wakeup.repeat", "wakeup.repeat_anchor", "wakeup.time_zone",
   ];
   const personal = Object.entries(durable).flatMap(([table, groups]: [string, Classification]) =>
     [groups.chat, groups.saved].flatMap((columns) => columns?.split(" ").map((c) => `${table}.${c}`) ?? []),
   );
   const handled = [
     ...Object.entries(CAPPED_WORD_COLUMNS).flatMap(([table, columns]) => Object.keys(columns).map((c) => `${table}.${c}`)),
-    "inbox.payload", "outbox.texts", "quote_rewrite.text", "turn.text", "task.ref", "wakeup.key",
+    "inbox.payload", "outbox.texts", "outbox.options", "quote_rewrite.text", "turn.text", "task.ref", "wakeup.key",
     ...Object.entries(DELETED_ON_CORRECTION).flatMap(([table, columns]) => columns.map((c) => `${table}.${c}`)),
   ];
   expect([...handled, ...notWords].sort()).toEqual(personal.sort());

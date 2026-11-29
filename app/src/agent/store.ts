@@ -109,8 +109,8 @@ import {
 } from "./tasks";
 import type { AdmissionChange, AdmissionCommit } from "./admission";
 import { coveredByForget, laterCutoff, newForgetCode, providerOrder, quoteAfterForget, type Claim, type ForgetCommand, type ForgetState, type ProviderOrder } from "./forget";
-import { clipCorrectedCopy, correctSlug, correctText, correctTracked, jsonStrings, legacyAgentSpans, legacyNoteSpans, type Correction, type CorrectionSpan } from "./correct";
-import { DROP_PRIVATE_INBOX_QUOTES, privateQuoteMatch, ROUTINE_OUTBOX } from "./schema";
+import { clipCorrectedCopy, CorrectionOverflow, correctSlug, correctText, correctTracked, jsonStrings, legacyAgentSpans, legacyNoteSpans, type Correction, type CorrectionSpan } from "./correct";
+import { CLEAR_PRIVATE_OUTBOX, DROP_PRIVATE_INBOX_QUOTES, privateQuoteMatch, ROUTINE_OUTBOX } from "./schema";
 import { TURN, type Asked, type Batch, type BoxReplyBackfill, type BoxSession, type BoxSessionSeen, type InboxItem, type Outbound, type SeqTurn, type TurnCommit, type TurnRow } from "./turn";
 
 const REMINDER_WORDS = "kind = 'reminder' AND bookkeeping = 0";
@@ -974,6 +974,7 @@ export class AgentStore {
         )
         .toArray();
       this.sql.exec("UPDATE outbox SET status = 'dropped', drop_reason = 'removed', closed_at = ? WHERE status = 'pending' AND privacy IS NULL", now);
+      this.sql.exec(CLEAR_PRIVATE_OUTBOX);
       if (!agent) return;
       this.insertLogs(
         unasked.map(
@@ -1159,19 +1160,12 @@ export class AgentStore {
     const [firstKey] = commit.batchKeys;
     return this.tx(() => {
       if (!this.stillClaimed(commit.batchKeys)) return false;
-      const privateMessages = commit.transient ? this.sql.exec<{ key: EventKey; at: number; id: string | null; edited: number | null }>(
-        `SELECT event_key AS key, received_at AS at, json_extract(payload, '$.messageId') AS id, json_extract(payload, '$.edited') AS edited
+      const privateMessages = commit.transient ? this.sql.exec<{ at: number; id: string | null }>(
+        `SELECT received_at AS at, json_extract(payload, '$.messageId') AS id
          FROM inbox WHERE kind = 'message' AND event_key IN (SELECT value FROM json_each(?))`, JSON.stringify(commit.batchKeys),
       ).toArray() : [];
-      const editedIds = new Set(privateMessages.filter((m) => m.edited === 1).map((m) => m.id));
-      const privateVersions = new Set(privateMessages
-        .filter((m) => m.edited === 1 || (m.id !== null && editedIds.has(m.id)))
-        .map((m) => m.key));
-      const seen = privateVersions.size === 0 ? boxSeen : null;
-      if (privateVersions.size > 0) {
-        // Resuming a box session could carry the edit forward even without a turn row.
-        this.sql.exec("DELETE FROM box_session");
-      }
+      const seen = commit.transient ? null : boxSeen;
+      if (commit.transient) this.sql.exec("DELETE FROM box_session");
       if (box) this.writeBox(box);
       const outboxId = crypto.randomUUID() as OutboxId;
       const tasks = this.applyTasks(commit.tasks, commit.trigger, commit.outbound ? outboxId : null, now);
@@ -1179,12 +1173,11 @@ export class AgentStore {
       let gap = seen !== null && this.sql.exec("SELECT seq FROM turn WHERE seq > ? LIMIT 1", seenSeq).toArray().length > 0;
       const previous = seen ? this.boxSession() : null;
       const replyBackfill: BoxReplyBackfill[] = previous && previous.id === seen?.id ? previous.replyBackfill.filter((r) => r.seq > seenSeq) : [];
-      for (const t of commit.turns) {
-        if (t.role === "person" && privateVersions.has(t.eventKey)) continue;
+      for (const t of commit.transient ? [] : commit.turns) {
         const { seq } = this.sql
           .exec<{ seq: number }>(
-            "INSERT INTO turn (role, text, at, event_key, transient, correction_spans) VALUES (?, ?, ?, ?, ?, ?) RETURNING seq",
-            t.role, t.text, t.at, t.eventKey, commit.transient ? 1 : 0, JSON.stringify(t.spans ?? []),
+            "INSERT INTO turn (role, text, at, event_key, correction_spans) VALUES (?, ?, ?, ?, ?) RETURNING seq",
+            t.role, t.text, t.at, t.eventKey, JSON.stringify(t.spans ?? []),
           )
           .one();
         if (!seen) continue;
@@ -1271,16 +1264,10 @@ export class AgentStore {
         commit.transient ? 1 : 0,
         JSON.stringify(commit.batchKeys),
       );
-      const correctionLogs: LogRow[] = [];
-      const turnLog = logs.find((row) => row.stream === "turn");
       for (const [i, c] of commit.corrections.entries()) {
-        if (!this.correct(c, now) && turnLog) {
-          correctionLogs.push({
-            stream: "rejection", id: `${turnLog.id}|correction:${i}`, agent: turnLog.agent, turnId: turnLog.id, reason: "too_long", at: now,
-          });
-        }
+        if (!this.correct(c, now)) throw new CorrectionOverflow(i);
       }
-      this.insertLogs(logs.concat(correctionLogs), now);
+      this.insertLogs(logs, now);
       return true;
     });
   }
@@ -1301,7 +1288,7 @@ export class AgentStore {
     let fits = true;
     const replace = (text: string, limit: number, size: (text: string) => number = (s) => s.length): string => {
       const next = correctText(text, c);
-      if (next !== text && size(next) > limit) fits = false;
+      if (c.right !== "" && next !== text && size(next) > limit) fits = false;
       return next;
     };
     const spans = {
@@ -1331,6 +1318,11 @@ export class AgentStore {
     }
     column("task", "ref", (v) => refs.get(v) ?? v);
     column("wakeup", "key", (v) => keys.get(v) ?? v, REMINDER_WORDS);
+    for (const { id, options } of this.sql.exec<{ id: OutboxId; options: string }>("SELECT id, options FROM outbox WHERE options IS NOT NULL")) {
+      if (fromJson<string[]>(options).some((text) => correctText(text, c) !== text)) {
+        updates.push(() => this.sql.exec("UPDATE outbox SET options = NULL WHERE id = ?", id));
+      }
+    }
     column("quote_rewrite", "text", (text) => {
       const corrected = replace(text, Infinity);
       rewriteQuote(text, corrected);
@@ -1449,6 +1441,7 @@ export class AgentStore {
     }
     if (!fits) return false;
     for (const update of updates) update();
+    if (c.right === "") this.sql.exec("DELETE FROM memory_note WHERE text = ''");
     for (const [digest, text] of quoteRewrites) {
       this.sql.exec(
         `INSERT INTO quote_rewrite (digest, text, expires_at) VALUES (?, ?, ?)
@@ -1457,6 +1450,12 @@ export class AgentStore {
       );
     }
     this.sql.exec("UPDATE forget SET quote_rewrites_before = MAX(COALESCE(quote_rewrites_before, 0), ?)", now);
+    for (const { token_hash } of this.sql.exec<{ token_hash: string }>("SELECT DISTINCT token_hash FROM export_link WHERE expires_at > ?", now)) {
+      const file = this.readExportLink(token_hash, now);
+      if (file && jsonStrings(file.payload).some((text) => correctText(text, c) !== text)) {
+        this.sql.exec("DELETE FROM export_link WHERE token_hash = ?", token_hash);
+      }
+    }
     const writes = this.sql.exec<{ id: string; args: string; receipt: string | null }>("SELECT id, args, receipt FROM outside_write").toArray();
     for (const w of writes.filter((w) => [...jsonStrings(w.args), ...jsonStrings(w.receipt)].some((s) => correctText(s, c) !== s))) {
       this.sql.exec("DELETE FROM outside_approval WHERE write_id = ?", w.id);
@@ -1471,11 +1470,16 @@ export class AgentStore {
     const values = (query: string) => this.sql.exec<{ v: string }>(query).toArray().map((r) => r.v);
     const taken = new Set(values(used));
     const renames = new Map<string, string>();
+    const unused = (base: string) => {
+      let next = base;
+      for (let n = 2; taken.has(next); n++) next = `${base}-${n}`;
+      return next;
+    };
     for (const old of values(renamable)) {
       const base = correctSlug(old, c) || fallback;
       if (base === old) continue;
-      let next = base;
-      for (let n = 2; taken.has(next); n++) next = `${base}-${n}`;
+      let next = unused(base);
+      if (parseWakeupKey(next) === null && c.right === "") next = unused(fallback);
       if (parseWakeupKey(next) === null) return null;
       taken.add(next);
       renames.set(old, next);
@@ -2138,6 +2142,7 @@ export class AgentStore {
       if (marked?.transient === 1) {
         this.blockQuoteWindow(marked.created_at, Math.max(marked.created_at, now), providerMessages.map((m) => m.id));
         this.sql.exec(DROP_PRIVATE_INBOX_QUOTES);
+        this.sql.exec(`${CLEAR_PRIVATE_OUTBOX} AND id = ?`, id);
       } else if (marked && providerMessages.length > 0) {
         const channel = this.agent()?.identity.channel;
         if (channel === "telegram") {
@@ -2181,6 +2186,7 @@ export class AgentStore {
     this.tx(() => {
       const dropped = this.sql.exec("UPDATE outbox SET status = 'dropped', drop_reason = ?, closed_at = ? WHERE id = ? AND status = ?", reason, now, id, expect).rowsWritten;
       if (dropped === 0) return;
+      this.sql.exec(`${CLEAR_PRIVATE_OUTBOX} AND id = ?`, id);
       this.sql.exec("UPDATE outbox SET reply_token = NULL, reply_expires = NULL WHERE id = ? AND saved_item IS NOT NULL", id);
       this.insertLogs(logs, now);
     });
@@ -2189,6 +2195,7 @@ export class AgentStore {
   recipientGone(id: OutboxId, now: EpochMs, logs: readonly LogRow[]): void {
     this.tx(() => {
       if (this.sql.exec("UPDATE outbox SET status = 'dropped', drop_reason = 'gone', closed_at = ? WHERE id = ? AND status = 'sending'", now, id).rowsWritten === 0) return;
+      this.sql.exec(`${CLEAR_PRIVATE_OUTBOX} AND id = ?`, id);
       this.sql.exec("UPDATE outbox SET reply_token = NULL, reply_expires = NULL WHERE id = ? AND saved_item IS NOT NULL", id);
       this.sql.exec("UPDATE agent SET status = 'blocked'");
       this.insertLogs(logs, now);

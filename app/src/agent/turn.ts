@@ -150,7 +150,7 @@ const AGENT_ACTIONS: Readonly<Partial<Record<z.infer<typeof ActionSchema>["type"
   set_locale: "Set the person's IANA time zone and the language of code-written notices.",
   forget: "The person asked you to forget, delete or stop remembering something. Code then tells them how to choose what goes; nothing else you do this turn is kept.",
   dont_remember:
-    "The person asked you not to remember or save what they say now. Code keeps only your reply, cancels, a locale change and reminders they asked for from this turn, and leaves it out of your long-term memory.",
+    "The person asked you not to remember or save what they say now. You can respond now. Code leaves their message and your reply out of future conversations.",
 };
 
 export type AgentTool = { readonly name: string; readonly description: string; readonly inputSchema: JsonSchema };
@@ -478,7 +478,7 @@ export type TurnCommit = {
   readonly outcome: TurnOutcome;
   readonly waitForAccess?: { readonly kind: "connection" } | { readonly kind: "budget"; readonly budget: string };
   readonly turns: readonly NewTurn[];
-  /** The person asked not to be remembered: compaction drops these turns unread instead of summarizing them. */
+  /** The person asked not to keep this batch in history. */
   readonly transient: boolean;
   readonly outbound: Outbound | null;
   readonly wakeupsCancel: readonly WakeupKey[];
@@ -650,11 +650,11 @@ function triggerNote(e: AgentEvent, tz: TimeZone): TrackedText | null {
   }
 }
 
-export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
+export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrections?: ReadonlySet<number>): TurnCommit {
   if (out.actions.some((a) => a.type === "forget")) return planWithoutModel(given, { kind: "forget_offer" });
   const transient = out.actions.some((a) => a.type === "dont_remember");
   const actions = out.actions.slice(0, TURN.maxActions);
-  const options = out.options == null ? null : cleanReplyOptions(out.options, TURN.maxOptionGraphemes);
+  let options = transient || out.options == null ? null : cleanReplyOptions(out.options, TURN.maxOptionGraphemes);
   const setLocale = actions.findLast((a) => a.type === "set_locale");
   const language = setLocale?.language ?? given.language;
   const t = NOTICES[language];
@@ -770,7 +770,11 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
       case "correct": {
         const checked = checkCorrection(a, saved, TURN.maxCorrectionBytes);
         if (first.kind !== "message") reject("correct", "tool_refused", false);
-        else if (checked.ok) corrections.push(checked.correction);
+        else if (checked.ok) {
+          const overflows = overflowingCorrections?.has(corrections.length);
+          if (overflows) reject("correct", "too_long", false);
+          corrections.push(overflows ? { ...checked.correction, right: "" } : checked.correction);
+        }
         else {
           reject("correct", checked.why === "malformed" ? "tool_refused" : "not_pending", false);
           correctionRefused = true;
@@ -786,7 +790,11 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
         assertNever(a);
     }
   }
-  if (correctionRefused && corrections.length === 0) addNotice(t.correctionNotMade);
+  if (overflowingCorrections?.size || (correctionRefused && corrections.length === 0)) {
+    sends.length = 0;
+    options = null;
+    addNotice(overflowingCorrections?.size ? t.correctionRemoved : t.correctionNotMade);
+  }
   for (const { name, input } of out.refusedCalls ?? []) {
     const isSchedule = name === "schedule_wakeup";
     const key = (isSchedule || name === "cancel_wakeup") && typeof input.key === "string" ? parseWakeupKey(input.key) : null;

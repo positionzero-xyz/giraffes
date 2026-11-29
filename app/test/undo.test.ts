@@ -68,6 +68,25 @@ describe("/undo", () => {
     model.assertDone();
   });
 
+  test("leaves an earlier turn's reminder and note alone when the last turn changed nothing", async () => {
+    const model = scripted([
+      turn({ actions: [schedule("tea", "2099-11-05T09:00", "Drink tea"), remember("Likes tea"), send("Done.")] }),
+      turn({ actions: [send("I'm well, thanks.")] }),
+    ]);
+    const c = await devChat("undo-plain-last", { model, at: "2099-11-04T10:00" });
+    await c.say("remember that I like tea and remind me tomorrow at 9");
+    await c.received();
+    await c.say("How are you today?");
+    expect(await c.received()).toEqual(["I'm well, thanks."]);
+
+    await c.say("undo");
+
+    expect(await c.received()).toEqual(["There's nothing to undo."]);
+    expect((await c.snapshot()).pendingWakeups.filter((w) => w.kind === "reminder").map((w) => w.key)).toEqual(["tea"]);
+    expect((await c.snapshot()).memoryNotes).toEqual(["Likes tea"]);
+    model.assertDone();
+  });
+
   test("restores a future reminder the last turn cancelled", async () => {
     const model = scripted([
       turn({ actions: [schedule("dentist", "2099-11-05T09:00", "Dentist"), send("Set.")] }),

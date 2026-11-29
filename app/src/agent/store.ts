@@ -1504,8 +1504,11 @@ export class AgentStore {
 
   undoLatest(now: EpochMs): UndoResult {
     return this.tx(() => {
+      const message = this.lastPersonMessage();
       const latest = this.latestUndoTurn();
-      if (!latest || latest.undone_at !== null) return { kind: "none" };
+      if (!message || !latest || latest.undone_at !== null || !fromJson<readonly EventKey[]>(latest.batch_keys).includes(message.eventKey)) {
+        return { kind: "none" };
+      }
       const undone = this.applyUndo(latest, now);
       this.sql.exec("UPDATE undo_turn SET undone_at = ? WHERE id = ?", now, latest.id);
       return { kind: "done", ...undone };
@@ -1553,34 +1556,40 @@ export class AgentStore {
   /** Queues the newest retryable person message again. Its own turn's reversible effects are undone first. */
   retryLastMessage(now: EpochMs): boolean {
     return this.tx(() => {
-      const rows = this.sql
-        .exec<{ event_key: EventKey; payload: string }>(
-          "SELECT event_key, payload FROM inbox WHERE kind = 'message' AND status IN ('done', 'failed') ORDER BY seq DESC",
-        )
-        .toArray();
-      for (const row of rows) {
-        let event: AgentEvent;
-        try {
-          event = fromJson<AgentEvent>(row.payload);
-        } catch {
-          continue;
-        }
-        if (
-          event.kind !== "message" ||
-          event.redacted === true ||
-          typeof event.text !== "string" ||
-          event.text.trim().length === 0 ||
-          event.text.trimStart().startsWith("/") ||
-          commandOf(event) !== null
-        ) {
-          continue;
-        }
-        this.undoForRetriedMessage(row.event_key, now);
-        this.insertInbox(eventKey.retry(crypto.randomUUID()), { kind: "message", text: event.text }, now, now);
-        return true;
-      }
-      return false;
+      const message = this.lastPersonMessage();
+      if (!message) return false;
+      this.undoForRetriedMessage(message.eventKey, now);
+      this.insertInbox(eventKey.retry(crypto.randomUUID()), { kind: "message", text: message.text }, now, now);
+      return true;
     });
+  }
+
+  private lastPersonMessage(): { readonly eventKey: EventKey; readonly text: string } | null {
+    const rows = this.sql
+      .exec<{ event_key: EventKey; payload: string }>(
+        "SELECT event_key, payload FROM inbox WHERE kind = 'message' AND status IN ('done', 'failed') ORDER BY seq DESC",
+      )
+      .toArray();
+    for (const row of rows) {
+      let event: AgentEvent;
+      try {
+        event = fromJson<AgentEvent>(row.payload);
+      } catch {
+        continue;
+      }
+      if (
+        event.kind !== "message" ||
+        event.redacted === true ||
+        typeof event.text !== "string" ||
+        event.text.trim().length === 0 ||
+        event.text.trimStart().startsWith("/") ||
+        commandOf(event) !== null
+      ) {
+        continue;
+      }
+      return { eventKey: row.event_key, text: event.text };
+    }
+    return null;
   }
 
   private undoForRetriedMessage(messageKey: EventKey, now: EpochMs): void {

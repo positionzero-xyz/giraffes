@@ -459,7 +459,7 @@ describe("wake-up origin", () => {
     const night = local("2026-11-04T23:00");
     expect(fireAt({ origin: "person", dueAt: night }, BKK)).toBe(night);
     expect(fireAt({ origin: "agent", dueAt: night }, BKK)).toBe(local("2026-11-05T08:00"));
-    expect(fireAt({ origin: "system", dueAt: night }, BKK)).toBe(local("2026-11-05T08:00"));
+    expect(fireAt({ origin: "system", dueAt: night }, BKK)).toBe(night);
 
     const firings = planFiring(night, BKK, "active", "09:00", [reminder("bins", night, "person"), reminder("peek", night, "agent")]);
     expect(firings.map((f) => f.wakeup.key)).toEqual(["bins"]);

@@ -1939,6 +1939,7 @@ export class Agent extends DurableObject<Env> {
         dailyBudget: OUTREACH.dailyUnaskedBudget,
         status: a.status,
         inQuotaReserve: row.to.channel === "line" && inLineReserve(await this.#lineQuota(), now),
+        allowQuiet: row.triggerKind === "checkin",
       });
       switch (verdict.verdict) {
         case "defer":

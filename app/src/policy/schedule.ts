@@ -107,7 +107,7 @@ export function retime(w: NewWakeup, from: TimeZone, to: TimeZone, now: EpochMs,
 }
 
 export function fireAt(w: { readonly origin: PendingWakeup["origin"]; readonly dueAt: EpochMs }, tz: TimeZone): EpochMs {
-  if (w.origin === "person") return w.dueAt;
+  if (w.origin === "person" || w.origin === "system") return w.dueAt;
   return quietUntil(w.dueAt, tz) ?? w.dueAt;
 }
 
@@ -134,8 +134,7 @@ export function planFiring(
       firings.push({ kind: "skip", wakeup: w, reason: "blocked" });
       continue;
     }
-    const readyAt = w.kind === "checkin" ? w.dueAt : fireAt(w, tz);
-    if (readyAt > now) continue;
+    if (fireAt(w, tz) > now) continue;
     switch (w.kind) {
       case "reminder":
         firings.push({

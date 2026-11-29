@@ -13,18 +13,20 @@ async function pendingCheckin(c: Awaited<ReturnType<typeof devChat>>) {
 }
 
 describe("daily check-in control", () => {
-  test("moving the check-in to 07:00 moves every later check-in to 07:00", async () => {
+  test("moving the check-in to 07:00 moves every later check-in to 07:00 and delivers at 07:00", async () => {
     const model = scripted([
       turn({ actions: [setCheckin("07:00"), send("I'll check in at 7.")] }),
-      turn({ actions: [quiet()] }),
+      turn({ actions: [send("Good morning!")] }),
       turn({ actions: [quiet()] }),
     ]);
     const c = await devChat("checkin-move", { model, at: "2099-11-04T10:00" });
 
     await c.say("check in at 7 instead");
+    expect(await c.received()).toEqual(["I'll check in at 7."]);
 
     expect((await pendingCheckin(c))?.dueAt).toBe(local("2099-11-05T07:00"));
     await c.advanceTo("2099-11-05T07:00");
+    expect(await c.received()).toEqual(["Good morning!"]);
     expect((await pendingCheckin(c))?.dueAt).toBe(local("2099-11-06T07:00"));
 
     await c.advanceTo("2099-11-06T07:00");

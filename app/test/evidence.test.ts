@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { EpochMs } from "../src/domain";
 import { NOTICES } from "../src/notices";
-import { chat, devChat, local, openTask, propose, schedule, scripted, send, turn } from "./testkit";
+import { chat, devChat, local, openTask, propose, quiet, schedule, scripted, send, turn } from "./testkit";
 
 const NOTICE = NOTICES.en;
 const DAY = 24 * 60 * 60 * 1000;
@@ -98,6 +98,45 @@ describe("a task completes only on evidence", () => {
     const [task] = (await c.snapshot()).tasks;
     expect(task.status).toBe("completed");
     expect(task.facts.filter((f) => f.kind === "plan_accepted").map((f) => f.ref)).toEqual(["1.2"]);
+    model.assertDone();
+  });
+
+  test.each([
+    {
+      language: "en",
+      user: "late-tap",
+      channel: undefined,
+      notice: "(That plan is more than 2 days old, so I didn't start it. Ask me again if you still want it.)",
+    },
+    {
+      language: "th",
+      user: "U00000000000000000000000000000c01",
+      channel: "line",
+      notice: "(แผนนั้นเก่าเกิน 2 วันแล้ว เลยยังไม่ได้เริ่มค่ะ ถ้ายังอยากได้ บอกอีกครั้งได้เลยนะคะ)",
+    },
+  ] as const)("in $language, an Accept tap 49 hours after the plan says it is too old, on every tap, and leaves it open", async ({ user, channel, notice }) => {
+    const model = scripted([
+      turn({ actions: [send("Here's a plan.")], tasks: [trip()] }),
+      turn({ actions: [quiet()] }),
+      turn({ actions: [quiet()] }),
+      turn({ actions: [quiet()] }),
+      turn({ actions: [quiet()] }),
+    ]);
+    const c = await devChat(user, { model, at: "2099-11-04T10:00", channel });
+    await c.say("plan me a weekend in Chiang Mai");
+    await c.received();
+    await c.advanceTo("2099-11-06T11:00");
+    expect(await c.received()).toEqual([]);
+
+    await c.tap("a:1.1");
+    expect(await c.received()).toEqual([notice]);
+    expect(model.calls.at(-1)?.user).toContain("The person tapped Accept on plan 1.1, but that plan is more than 2 days old, so it was not accepted.");
+
+    await c.tap("a:1.1");
+    expect(await c.received()).toEqual([notice]);
+    const [task] = (await c.snapshot()).tasks;
+    expect(task.status).toBe("open");
+    expect(task.facts.map((f) => f.kind)).toEqual(["opened", "proposed"]);
     model.assertDone();
   });
 

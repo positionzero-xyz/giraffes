@@ -201,7 +201,7 @@ const en: Notices = {
   feedbackUsage: "Use /feedback followed by your message.",
   exportReady: (link) => `Here is one file with your chat and saved data. The link works for 24 hours.
 ${link}`,
-  exportFileReady: "Here is one file with your chat and saved data. The download link works for 24 hours.",
+  exportFileReady: "Here is one file with your chat and saved data.",
   exportUnavailable: "I couldn't make your export just now. Please try /export again in a minute.",
   billingBusy: "I couldn't do that just now. Please try again in a minute.",
   freeBeta: "You're on the free beta, so there's nothing to pay.",
@@ -432,7 +432,7 @@ const th: Notices = {
   feedbackUsage: "พิมพ์ /feedback แล้วตามด้วยข้อความค่ะ",
   exportReady: (link) => `นี่คือไฟล์เดียวที่มีบทสนทนาและข้อมูลที่บันทึกไว้ของคุณ ลิงก์ใช้ได้ 24 ชั่วโมงค่ะ
 ${link}`,
-  exportFileReady: "นี่คือไฟล์เดียวที่มีบทสนทนาและข้อมูลที่บันทึกไว้ของคุณ ลิงก์ดาวน์โหลดใช้ได้ 24 ชั่วโมงค่ะ",
+  exportFileReady: "นี่คือไฟล์เดียวที่มีบทสนทนาและข้อมูลที่บันทึกไว้ของคุณค่ะ",
   exportUnavailable: "ตอนนี้สร้างไฟล์ข้อมูลของคุณไม่ได้ ลองพิมพ์ /export อีกครั้งในอีกสักครู่นะคะ",
   billingBusy: "ตอนนี้ทำรายการนั้นไม่ได้ ลองใหม่อีกครั้งในอีกสักครู่นะคะ",
   freeBeta: "ตอนนี้ใช้รุ่นทดลองฟรีอยู่ ไม่ต้องจ่ายอะไรค่ะ",

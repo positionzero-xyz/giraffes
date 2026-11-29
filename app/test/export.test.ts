@@ -91,7 +91,7 @@ test.each([
     const upload = uploads[1];
     expect(upload.contentType).toMatch(/^multipart\/form-data; boundary=/);
     expect(upload.chatId).toBe("777000111");
-    expect(upload.caption).toBe("Here is one file with your chat and saved data. The download link works for 24 hours.");
+    expect(upload.caption).toBe("Here is one file with your chat and saved data.");
     expect(upload.name).toMatch(/^giraffe-export-.*\.json$/);
     expect(upload.type).toBe("application/json");
     expect(JSON.parse(upload.text)).toMatchObject({

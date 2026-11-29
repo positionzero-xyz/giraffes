@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Fetch } from "../box/host";
 import type { StripeConfig } from "../config";
 import { CHANNEL_IDS, type AgentKey, type Brand, type EpochMs } from "../domain";
-import { PAID_PLANS, SUBSCRIPTION_STATUSES, type CustomerId, type PaidPlan, type PlanRules, type Subscription, type SubscriptionId } from "./plan";
+import { PAID_PLANS, SUBSCRIPTION_STATUSES, TERMINAL, type CustomerId, type PaidPlan, type PlanRules, type Subscription, type SubscriptionId } from "./plan";
 import { formBody, LEGACY_PRICE_KEYS, PRICE_NAMES, priceKey, STRIPE_API, STRIPE_EVENT_TYPES, type Form, type PriceName } from "./wire";
 
 export const DONE_PATH = "/billing/done";
@@ -22,6 +22,10 @@ export interface StripeApi {
   portal(customer: CustomerId): Promise<StripeReply<{ readonly url: string }>>;
   /** The subscription as Stripe holds it now, unparsed, or null when Stripe has no such subscription. */
   subscription(id: SubscriptionId): Promise<StripeReply<unknown>>;
+}
+
+export interface StripeRemoval {
+  cancelAtPeriodEnd(id: SubscriptionId, owner: AgentKey): Promise<StripeReply<Subscription>>;
 }
 
 export interface StripeErasure {
@@ -85,7 +89,7 @@ const ErasingSubscription = z.object({
   metadata: z.object({ agent_key: z.string().optional() }),
 });
 
-export function stripeApi(cfg: StripeConfig, rules: PlanRules, fetch: Fetch): StripeApi & StripeErasure {
+export function stripeApi(cfg: StripeConfig, rules: PlanRules, fetch: Fetch): StripeApi & StripeErasure & StripeRemoval {
   async function call(what: string, method: "GET" | "POST" | "DELETE", path: string, o: { form?: Form; idempotencyKey?: string } = {}): Promise<StripeReply<unknown>> {
     let res: Response;
     let body: unknown;
@@ -188,6 +192,26 @@ export function stripeApi(cfg: StripeConfig, rules: PlanRules, fetch: Fetch): St
     async subscription(id) {
       const r = await call("subscription", "GET", `/subscriptions/${encodeURIComponent(id)}`);
       return !r.ok && r.status === 404 ? { ok: true, value: null } : r;
+    },
+    async cancelAtPeriodEnd(id, owner) {
+      const path = `/subscriptions/${encodeURIComponent(id)}`;
+      const owned = (raw: unknown): Subscription | null => {
+        const read = parseSubscription(raw, rules);
+        return read.kind === "ours" && read.subscription.id === id && read.subscription.owner === owner ? read.subscription : null;
+      };
+      const settled = (s: Subscription) => s.cancelAtPeriodEnd || TERMINAL.includes(s.status);
+      // A previous attempt may have succeeded even if the response was lost.
+      const current = await call("read subscription for removal", "GET", path);
+      if (!current.ok) return current;
+      const subscription = owned(current.value);
+      if (!subscription) return { ok: false, status: 200, detail: "subscription identity unverified" };
+      if (settled(subscription)) return { ok: true, value: subscription };
+      const updated = await call("stop subscription renewal", "POST", path, { form: { cancel_at_period_end: "true" } });
+      if (!updated.ok) return updated;
+      const verified = owned(updated.value);
+      return verified && settled(verified)
+        ? { ok: true, value: verified }
+        : { ok: false, status: 200, detail: "subscription cancellation unverified" };
     },
     async closeCheckout(id, owner) {
       const path = `/checkout/sessions/${encodeURIComponent(id)}`;
@@ -326,6 +350,7 @@ const Item = z.object({ price: Price, quantity: z.number().int().nullish() });
 const StripeSubscription = z.object({
   id: z.string().min(1),
   status: z.enum(SUBSCRIPTION_STATUSES),
+  cancel_at_period_end: z.boolean().default(false),
   customer: z.union([z.string(), z.object({ id: z.string() })]).nullish(),
   metadata: Metadata,
   items: z.object({ data: z.array(Item) }),
@@ -362,6 +387,7 @@ export function parseSubscription(raw: unknown, rules: PlanRules): SubscriptionR
       customer: sub.data.customer ? (idOf(sub.data.customer) as CustomerId) : null,
       plan,
       status: sub.data.status,
+      cancelAtPeriodEnd: sub.data.cancel_at_period_end,
       seats: plan === "plus" ? Math.min(rules.plusSeats + extra, rules.plusMaxSeats) : 1,
     },
   };

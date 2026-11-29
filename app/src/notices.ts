@@ -67,6 +67,7 @@ export type Notices = {
   readonly waitlist: Readonly<Record<WaitlistReason, string>>;
   readonly alreadyIn: string;
   readonly removed: string;
+  readonly removedPlan: string;
   readonly betaInvite: (code: string) => string;
   readonly inviteLimit: (max: number) => string;
   readonly inviteNotEnrolled: string;
@@ -261,6 +262,7 @@ const en: Notices = {
   },
   alreadyIn: "You're already in the beta.",
   removed: "You're no longer in the beta, so I can't answer messages.",
+  removedPlan: "Your access to Giraffe has ended. Your plan won’t renew after this billing period. We haven’t issued a refund.",
   betaInvite: (code) => `Send this to a friend. They add me and send it to me. It works once.
 /join ${code}`,
   inviteLimit: (max) => `You've already made all ${max} of your invites.`,
@@ -457,6 +459,7 @@ const th: Notices = {
   },
   alreadyIn: "ตอนนี้ใช้งานอยู่แล้วค่ะ",
   removed: "ตอนนี้ไม่ได้อยู่ในรุ่นทดลองแล้ว เลยตอบข้อความไม่ได้ค่ะ",
+  removedPlan: "คุณใช้ Giraffe ต่อไม่ได้แล้วค่ะ แพ็กเกจของคุณจะไม่ต่ออายุเมื่อสิ้นสุดรอบบิลนี้ และจะไม่มีการคืนเงินค่ะ",
   betaInvite: (code) => `ส่งข้อความนี้ให้เพื่อนได้เลยค่ะ ให้เพื่อนเพิ่มเราเป็นเพื่อนแล้วส่งข้อความนี้มา ใช้ได้ครั้งเดียว
 /join ${code}`,
   inviteLimit: (max) => `ใช้สิทธิ์เชิญครบ ${max} คนแล้วค่ะ`,

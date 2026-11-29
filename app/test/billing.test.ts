@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, test, vi } from "vitest";
 import { Agent } from "../src/agent/agent";
 import { MIGRATIONS, migrate } from "../src/agent/schema";
@@ -55,6 +55,152 @@ async function pay(kit: BillingKit, c: DevChat, user: string, plan: "standard" |
   expect(res.status).toBe(200);
   await c.settle();
 }
+
+describe("operator removal and billing", () => {
+  const removalNotice = "Your access to Giraffe has ended. Your plan won’t renew after this billing period. We haven’t issued a refund.";
+
+  async function setup(user: string, paid = true) {
+    const kit = billingOn();
+    const sub = `sub_${user}`;
+    const subscription = { ...stripeSubscription({ user, sub, plan: "standard", status: "active" }), cancel_at_period_end: false };
+    const requests: { method: string | undefined; path: string; body: string }[] = [];
+    const stripe = {
+      fail: false,
+      loseConfirmation: false,
+      changes: 0,
+      resume: () => { subscription.cancel_at_period_end = false; },
+    };
+    const api = stripeApi(kit.config.stripe, kit.config.rules, async (url, init) => {
+      const path = new URL(url).pathname;
+      expect(path).toBe(`/v1/subscriptions/${sub}`);
+      if (init?.method === "GET") return Response.json(subscription);
+      requests.push({ method: init?.method, path, body: String(init?.body) });
+      if (stripe.fail) return Response.json({ error: { type: "api_error" } }, { status: 500 });
+      if (!subscription.cancel_at_period_end) stripe.changes++;
+      subscription.cancel_at_period_end = true;
+      if (stripe.loseConfirmation) throw new TypeError("connection closed before the response");
+      return Response.json(subscription);
+    });
+    const model = scripted([chat("Hi.")]);
+    const c = await devChat(user, { at: "2099-11-04T10:00", model, billing: { ...kit.deps, stripe: api } });
+    await c.say("hi");
+    const activate = () => pay(kit, c, user, "standard");
+    if (paid) {
+      await activate();
+      expect((await c.snapshot()).plan).toEqual({ kind: "standard" });
+    }
+    await c.received();
+    const storedCancellation = () => env.LEDGER.prepare(
+      "SELECT status, cancel_at_period_end FROM billing_subscription WHERE id = ?",
+    ).bind(sub).first();
+    return { activate, c, model, requests, stripe, sub, storedCancellation };
+  }
+
+  test("removal schedules the end of a paid plan and sends one notice", async () => {
+    const { c, requests, sub, storedCancellation } = await setup("removed-paying");
+
+    const response = await SELF.fetch("https://agent.test/dev/remove", { method: "POST", body: JSON.stringify({ agent: c.agent }) });
+    expect(response.status).toBe(200);
+    await c.settle();
+
+    expect(requests).toEqual([{ method: "POST", path: `/v1/subscriptions/${sub}`, body: "cancel_at_period_end=true" }]);
+    expect(await storedCancellation()).toEqual({ status: "active", cancel_at_period_end: 1 });
+    expect((await c.snapshot()).admission.state).toBe("removed");
+    expect(await c.received()).toEqual([removalNotice]);
+  });
+
+  test("repeated removal and alarms do not change the plan or send the notice again", async () => {
+    const { c, requests, stripe } = await setup("removed-twice");
+
+    await c.remove();
+    await c.remove();
+    await c.alarm();
+    await c.alarm();
+
+    expect(requests).toHaveLength(1);
+    expect(stripe.changes).toBe(1);
+    expect(await c.received()).toEqual([removalNotice]);
+  });
+
+  test("retries a Stripe failure while access stays stopped and confirms the plan only after success", async () => {
+    const { c, model, requests, stripe, storedCancellation } = await setup("removed-retry");
+    stripe.fail = true;
+
+    await c.remove();
+    await c.say("/plan");
+    await c.say("Can you still answer?");
+
+    expect((await c.snapshot()).admission.state).toBe("removed");
+    expect(model.calls).toHaveLength(1);
+    expect(await c.received()).toEqual([NOTICE.removed, NOTICE.removed]);
+    expect(requests).toHaveLength(1);
+    expect(await storedCancellation()).toEqual({ status: "active", cancel_at_period_end: 0 });
+
+    await c.advanceTo("2099-11-04T10:02");
+    expect(requests.length).toBeGreaterThan(1);
+    expect(await c.received()).toEqual([]);
+
+    stripe.fail = false;
+    await c.advanceTo("2099-11-04T10:05");
+    const settledRequests = requests.length;
+    await c.advanceTo("2099-11-04T10:10");
+    await c.remove();
+
+    expect(requests).toHaveLength(settledRequests);
+    expect(stripe.changes).toBe(1);
+    expect(await storedCancellation()).toEqual({ status: "active", cancel_at_period_end: 1 });
+    expect(await c.received()).toEqual([removalNotice]);
+  });
+
+  test("checks Stripe before repeating a write whose response was lost", async () => {
+    const { c, requests, stripe, storedCancellation } = await setup("removed-lost-confirmation");
+    stripe.loseConfirmation = true;
+
+    await c.remove();
+    expect(requests).toHaveLength(1);
+    expect(await c.received()).toEqual([]);
+    expect(await storedCancellation()).toEqual({ status: "active", cancel_at_period_end: 0 });
+
+    await c.advanceTo("2099-11-04T10:02");
+
+    expect(requests).toHaveLength(1);
+    expect(stripe.changes).toBe(1);
+    expect(await storedCancellation()).toEqual({ status: "active", cancel_at_period_end: 1 });
+    expect(await c.received()).toEqual([removalNotice]);
+  });
+
+  test("a person on a free trial gets the existing removal behavior", async () => {
+    const { c, model, requests } = await setup("removed-trial", false);
+    const { plan } = await c.snapshot();
+
+    await c.remove();
+    await c.say("/plan");
+
+    expect(requests).toEqual([]);
+    expect((await c.snapshot()).plan).toEqual(plan);
+    expect((await c.snapshot()).admission.state).toBe("removed");
+    expect(model.calls).toHaveLength(1);
+    expect(await c.received()).toEqual([NOTICE.removed]);
+  });
+
+  test("stops renewal for a plan Stripe activates or resumes after removal", async () => {
+    const { activate, c, requests, stripe, storedCancellation } = await setup("removed-late-payment", false);
+    await c.remove();
+
+    await activate();
+
+    expect(requests).toHaveLength(1);
+    expect(await storedCancellation()).toEqual({ status: "active", cancel_at_period_end: 1 });
+    expect(await c.received()).toEqual([removalNotice]);
+
+    stripe.resume();
+    await activate();
+
+    expect(requests).toHaveLength(2);
+    expect(await storedCancellation()).toEqual({ status: "active", cancel_at_period_end: 1 });
+    expect(await c.received()).toEqual([]);
+  });
+});
 
 describe("plan rules", () => {
   const rules: PlanRules = { trialDays: 14, plusSeats: 3, plusMaxSeats: 6 };
@@ -357,7 +503,7 @@ describe("stripe boundary", () => {
     const plus = stripeSubscription({ user: "ann", sub: "sub_1", plan: "plus", status: "past_due", extraSeats: 10, customer: "cus_ann" });
     expect(parseSubscription(plus, rules)).toEqual({
       kind: "ours",
-      subscription: { id: "sub_1", owner: "p:dev:ann", customer: "cus_ann", plan: "plus", status: "past_due", seats: 6 },
+      subscription: { id: "sub_1", owner: "p:dev:ann", customer: "cus_ann", plan: "plus", status: "past_due", cancelAtPeriodEnd: false, seats: 6 },
     });
     const byMetadata = { ...stripeSubscription({ user: "ann", sub: "sub_2", plan: "included", status: "active" }), items: { data: [] } };
     expect(parseSubscription(byMetadata, rules)).toMatchObject({ kind: "ours", subscription: { plan: "included", seats: 1 } });
@@ -382,9 +528,10 @@ describe("stripe boundary", () => {
   });
 
   test("an event names the subscription and the owner's agent key, and carries no state", () => {
-    expect(parseEvent(checkoutEvent({ user: "ann", sub: "sub_1", plan: "plus", id: "evt_c" }))).toEqual({
+    const checkout = checkoutEvent({ user: "ann", sub: "sub_1", plan: "plus", id: "evt_c" });
+    expect(parseEvent(checkout)).toEqual({
       kind: "event",
-      event: { id: "evt_c", subscription: "sub_1", owner: "p:dev:ann", checkout: "cs_0" },
+      event: { id: "evt_c", subscription: "sub_1", owner: "p:dev:ann", checkout: checkout.data.object.id },
     });
     expect(parseEvent(subscriptionEvent({ user: "ann", sub: "sub_1", plan: "plus", status: "canceled", id: "evt_s" }))).toEqual({
       kind: "event",
@@ -1388,6 +1535,7 @@ describe("the subscription store", () => {
       customer: null,
       plan: "standard",
       status,
+      cancelAtPeriodEnd: false,
       seats: 1,
     });
     const after = async (sub: Subscription) => {
@@ -1405,7 +1553,7 @@ describe("the subscription store", () => {
   test("past_due keeps paying for 14 days from when it was first seen, then counts as lapsed", async () => {
     const store = d1Billing(env.LEDGER);
     const day = (d: number) => (local("2099-11-04T10:00") + d * 86_400_000) as EpochMs;
-    const due: Subscription = { id: "sub_due" as SubscriptionId, owner: agent("due"), customer: null, plan: "standard", status: "past_due", seats: 1 };
+    const due: Subscription = { id: "sub_due" as SubscriptionId, owner: agent("due"), customer: null, plan: "standard", status: "past_due", cancelAtPeriodEnd: false, seats: 1 };
     const own = async (at: EpochMs) => (await store.standing(agent("due"), at)).own;
 
     await store.applySubscription(due, day(0));
@@ -1429,7 +1577,7 @@ describe("plus seats", () => {
   test("a member pushed out when places are cut holds no seat, so they can join another Plus plan", async () => {
     const store = d1Billing(env.LEDGER);
     const t = (m: number) => (local("2099-11-04T10:00") + m * 60_000) as EpochMs;
-    const plus = (owner: string, seats: number): Subscription => ({ id: `sub_${owner}` as SubscriptionId, owner: agent(owner), customer: null, plan: "plus", status: "active", seats });
+    const plus = (owner: string, seats: number): Subscription => ({ id: `sub_${owner}` as SubscriptionId, owner: agent(owner), customer: null, plan: "plus", status: "active", cancelAtPeriodEnd: false, seats });
     await store.applySubscription(plus("big", 4), t(0));
     for (const [i, m] of ["amy", "bob", "cy"].entries()) {
       await store.invite(agent("big"), `BIG00${i}`, t(i), t(999));
@@ -1449,7 +1597,7 @@ describe("plus seats", () => {
   test("a join repeated by the person who joined is still joined, and an expired code doesn't work", async () => {
     const store = d1Billing(env.LEDGER);
     const now = local("2099-11-04T10:00");
-    const sub: Subscription = { id: "sub_z" as SubscriptionId, owner: agent("zed"), customer: null, plan: "plus", status: "active", seats: 3 };
+    const sub: Subscription = { id: "sub_z" as SubscriptionId, owner: agent("zed"), customer: null, plan: "plus", status: "active", cancelAtPeriodEnd: false, seats: 3 };
     await store.applySubscription(sub, now);
     await store.invite(agent("zed"), "AAAAAA", now, (now + 1000) as EpochMs);
     await store.invite(agent("zed"), "BBBBBB", now, (now + 1000) as EpochMs);
@@ -1624,7 +1772,7 @@ describe("each turn's plan", () => {
     await c.say("/plan");
     await c.received();
 
-    await kit.deps.store.applySubscription({ id: "sub_abe" as SubscriptionId, owner: agent("abe"), customer: null, plan: "standard", status: "active", seats: 1 }, c.clock.now());
+    await kit.deps.store.applySubscription({ id: "sub_abe" as SubscriptionId, owner: agent("abe"), customer: null, plan: "standard", status: "active", cancelAtPeriodEnd: false, seats: 1 }, c.clock.now());
     await c.say("hello");
 
     expect(await c.received()).toEqual(["Hello again."]);

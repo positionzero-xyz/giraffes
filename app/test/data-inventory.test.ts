@@ -70,7 +70,7 @@ const d1 = {
   billing_duplicate: { identity: "owner_key subscription_ids", operational: "found_at" },
   billing_invite: { secret: "code", identity: "subscription_id used_by", operational: "created_at expires_at used_at" },
   billing_seat: { identity: "agent_key subscription_id", operational: "joined_at left_at" },
-  billing_subscription: { identity: "id owner_key customer_id", operational: "plan status seats past_due_since updated_at" },
+  billing_subscription: { identity: "id owner_key customer_id", operational: "plan status seats past_due_since updated_at cancel_at_period_end" },
   boxes: { identity: "agent_key name", operational: "host created_at deleted_at" },
   enrollment: { secret: "code", identity: "agent_key inviter", operational: "cohort half channel seated_at" },
   feedback: { empty: "text", identity: "id agent_key", operational: "channel at cohort" },

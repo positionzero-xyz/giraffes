@@ -17,7 +17,7 @@ import { costOf } from "../src/policy/spend";
 import { fromLocal, toLocal } from "../src/policy/time";
 import type { Env } from "../src/config";
 import worker from "../src/worker";
-import { cancel, chat, devChat, hold, local, memoryLedger, postTelegramUpdate, quiet, rewindForgetCommandSchema, routine, schedule, scripted, send, throws, turn, wall, type DevChat } from "./testkit";
+import { cancel, chat, devChat, hold, local, memoryLedger, postTelegramUpdate, quiet, rewindCorrectionSchema, rewindForgetCommandSchema, routine, schedule, scripted, send, throws, turn, wall, type DevChat } from "./testkit";
 
 const NOTICE = NOTICES.en;
 const inputThatSpendsTheCap = (DEV_CAP_MICRO * 1_000_000) / HAIKU_5_5.inputPerM;
@@ -906,6 +906,7 @@ describe("time zone and language", () => {
       const reminders = () => sql.exec("SELECT key, due_at, repeat_anchor FROM wakeup WHERE kind = 'reminder' ORDER BY key").toArray();
       const oldReminders = reminders();
       const hasZoneColumn = () => sql.exec("SELECT name FROM pragma_table_info('wakeup') WHERE name = 'time_zone'").toArray().length > 0;
+      rewindCorrectionSchema(sql);
       if (hasZoneColumn()) sql.exec("ALTER TABLE wakeup DROP COLUMN time_zone");
       sql.exec("UPDATE meta SET v = ? WHERE k = 'schema_version'", previousVersion);
       sql.exec(`

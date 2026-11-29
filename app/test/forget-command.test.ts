@@ -24,7 +24,7 @@ import {
   memoryLedger,
   postTelegramUpdate,
   propose,
-  rewindQuoteRewrites,
+  rewindCorrectionSchema,
   routine,
   schedule,
   scripted,
@@ -283,16 +283,13 @@ describe("replies after a forget", () => {
     const forgetDate = Math.floor(Date.now() / 1000) - 10;
     const { beforeMigrate, afterMigrate, completedAt } = await runInDurableObject(stubOf(c.agent), (_agent, { storage }) => {
       const completedMigration = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN completed_at"));
-      rewindQuoteRewrites(storage.sql);
+      rewindCorrectionSchema(storage.sql);
       storage.sql.exec(`
         ALTER TABLE forget DROP COLUMN completed_at;
         ALTER TABLE box DROP COLUMN setup;
         ALTER TABLE outbox DROP COLUMN options;
         DROP TABLE box_turn_month;
         ALTER TABLE wakeup DROP COLUMN time_zone;
-        ALTER TABLE outbox DROP COLUMN correction_spans;
-        ALTER TABLE turn DROP COLUMN correction_spans;
-        ALTER TABLE turn DROP COLUMN transient;
       `);
       storage.sql.exec("UPDATE forget SET cutoff_at = ?, cutoff_seq = NULL", forgetDate * 1000);
       storage.sql.exec("UPDATE meta SET v = ? WHERE k = 'schema_version'", String(completedMigration));

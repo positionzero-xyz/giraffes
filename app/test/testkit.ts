@@ -860,13 +860,19 @@ export function rewindQuoteRewrites(sql: SqlStorage): void {
   `);
 }
 
-/** Removes the forget and correction columns so a test can replay migrations from an older schema. */
-export function rewindForgetCommandSchema(sql: SqlStorage): void {
+export function rewindCorrectionSchema(sql: SqlStorage): void {
   rewindQuoteRewrites(sql);
   sql.exec(`
     ALTER TABLE turn DROP COLUMN correction_spans;
     ALTER TABLE outbox DROP COLUMN correction_spans;
     ALTER TABLE turn DROP COLUMN transient;
+  `);
+}
+
+/** Removes the forget and correction columns so a test can replay migrations from an older schema. */
+export function rewindForgetCommandSchema(sql: SqlStorage): void {
+  rewindCorrectionSchema(sql);
+  sql.exec(`
     ALTER TABLE outbox DROP COLUMN epoch;
     ALTER TABLE outbox DROP COLUMN privacy;
     ALTER TABLE outbox DROP COLUMN options;

@@ -28,6 +28,9 @@ export type Notices = {
   readonly billingOff: string;
   readonly feedbackThanks: string;
   readonly feedbackUsage: string;
+  readonly exportReady: (link: string) => string;
+  readonly exportFileReady: string;
+  readonly exportUnavailable: string;
   readonly billingBusy: string;
   readonly freeBeta: string;
   readonly onTrial: (daysLeft: number) => string;
@@ -196,6 +199,10 @@ const en: Notices = {
   billingOff: "Plans aren't available yet.",
   feedbackThanks: "Thanks for the feedback!",
   feedbackUsage: "Use /feedback followed by your message.",
+  exportReady: (link) => `Here is one file with your chat and saved data. The link works for 24 hours.
+${link}`,
+  exportFileReady: "Here is one file with your chat and saved data. The download link works for 24 hours.",
+  exportUnavailable: "I couldn't make your export just now. Please try /export again in a minute.",
   billingBusy: "I couldn't do that just now. Please try again in a minute.",
   freeBeta: "You're on the free beta, so there's nothing to pay.",
   onTrial: (n) => `You're on the free trial, with ${days(n)} left.`,
@@ -423,6 +430,10 @@ const th: Notices = {
   billingOff: "ตอนนี้ยังไม่มีแพ็กเกจให้เลือกค่ะ",
   feedbackThanks: "ขอบคุณที่แจ้งค่ะ",
   feedbackUsage: "พิมพ์ /feedback แล้วตามด้วยข้อความค่ะ",
+  exportReady: (link) => `นี่คือไฟล์เดียวที่มีบทสนทนาและข้อมูลที่บันทึกไว้ของคุณ ลิงก์ใช้ได้ 24 ชั่วโมงค่ะ
+${link}`,
+  exportFileReady: "นี่คือไฟล์เดียวที่มีบทสนทนาและข้อมูลที่บันทึกไว้ของคุณ ลิงก์ดาวน์โหลดใช้ได้ 24 ชั่วโมงค่ะ",
+  exportUnavailable: "ตอนนี้สร้างไฟล์ข้อมูลของคุณไม่ได้ ลองพิมพ์ /export อีกครั้งในอีกสักครู่นะคะ",
   billingBusy: "ตอนนี้ทำรายการนั้นไม่ได้ ลองใหม่อีกครั้งในอีกสักครู่นะคะ",
   freeBeta: "ตอนนี้ใช้รุ่นทดลองฟรีอยู่ ไม่ต้องจ่ายอะไรค่ะ",
   onTrial: (n) => `ตอนนี้อยู่ในช่วงทดลองใช้ฟรี เหลืออีก ${n} วันค่ะ`,

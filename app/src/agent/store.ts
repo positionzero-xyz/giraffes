@@ -23,6 +23,7 @@ import type {
 import type { BoxHostKind } from "../box/host";
 import { dueAt, type Box, type BoxState, type ReclaimReason } from "../box/machine";
 import { commandOf } from "./commands";
+import { buildExport, type ExportFile } from "./export";
 import { REMINDER_ITEM, renderSavedPage, snapshotSavedItems, savedPageNotice, type SavedCursor, type SavedPage } from "./saved-items";
 import { FORGET_TEXT, type Backups, type Deleted, type Receipt } from "./forget-text";
 import type { BoxName, BoxSetup } from "../box/names";
@@ -123,7 +124,7 @@ export type OutboxTriggerKind = AgentEventKind | "background";
 
 type SavedReference = SavedCursor & { readonly snapshot: string | null };
 
-export type OutboxRow = Omit<OutboundMessage, "texts"> & {
+export type OutboxRow = Omit<OutboundMessage, "texts" | "document"> & {
   readonly eventKey: EventKey;
   /** Set on the forget's own messages: its pages, notices and receipt, which may go out during its hold. */
   readonly privacy: Privacy | null;
@@ -135,6 +136,7 @@ export type OutboxRow = Omit<OutboundMessage, "texts"> & {
   readonly attempts: number;
   readonly taskId: TaskId | null;
   readonly purpose: UnaskedPurpose | null;
+  readonly exportRequested: boolean;
 } & (
   | { readonly saved: null; readonly texts: OutboundMessage["texts"] }
   | { readonly saved: SavedReference }
@@ -277,6 +279,7 @@ type OutboxCols = {
   choice: string | null;
   options: string | null;
   reply_only: number;
+  export_requested: number;
   saved_snapshot: string | null;
   saved_item: number | null;
   saved_offset: number | null;
@@ -1020,6 +1023,38 @@ export class AgentStore {
       .reverse();
   }
 
+  exportFile(agent: AgentRow, now: EpochMs): ExportFile {
+    return buildExport(this.sql, agent, now);
+  }
+
+  saveExportLink(hash: string, file: ExportFile, expiresAt: EpochMs): void {
+    // A Durable Object's SQLite row has a 2 MB limit. Split bytes so long exports can still be one file.
+    const bytes = new TextEncoder().encode(file.payload);
+    const chunkSize = 512 * 1024;
+    this.tx(() => {
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        this.sql.exec(
+          "INSERT INTO export_link (token_hash, part, payload, file_name, expires_at) VALUES (?, ?, ?, ?, ?)",
+          hash, offset, bytes.slice(offset, offset + chunkSize).buffer, file.fileName, expiresAt,
+        );
+      }
+    });
+  }
+
+  readExportLink(hash: string, now: EpochMs): ExportFile | null {
+    const parts = this.sql.exec<{ file_name: string; payload: ArrayBuffer }>(
+      "SELECT file_name, payload FROM export_link WHERE token_hash = ? AND expires_at > ? ORDER BY part", hash, now,
+    ).toArray();
+    if (parts.length === 0) return null;
+    const decoder = new TextDecoder();
+    const payload = parts.map((part) => decoder.decode(part.payload, { stream: true })).join("") + decoder.decode();
+    return { payload, fileName: parts[0].file_name };
+  }
+
+  exportExpiresAt(): EpochMs | null {
+    return this.sql.exec<{ at: EpochMs | null }>("SELECT MIN(expires_at) AS at FROM export_link").one().at;
+  }
+
   pendingWakeups(): readonly PendingWakeup[] {
     return this.sql
       .exec<WakeupCols>(`SELECT ${WAKEUP_COLS} FROM wakeup WHERE status = 'pending' ORDER BY due_at, id`)
@@ -1251,7 +1286,7 @@ export class AgentStore {
   private insertOutbox(
     id: OutboxId,
     key: EventKey,
-    out: Asked & Pick<Outbound, "texts" | "reply" | "replyOnly" | "options"> & { readonly triggerKind: OutboxTriggerKind; readonly taskId: TaskId | null; readonly choice: string | null },
+    out: Asked & Pick<Outbound, "texts" | "reply" | "replyOnly" | "options" | "exportRequested"> & { readonly triggerKind: OutboxTriggerKind; readonly taskId: TaskId | null; readonly choice: string | null },
     now: EpochMs,
     readyAt: EpochMs = now,
   ): void {
@@ -1273,6 +1308,7 @@ export class AgentStore {
       out.options === null ? null : JSON.stringify(out.options),
       out.replyOnly ? 1 : 0,
     );
+    if (out.exportRequested) this.sql.exec("INSERT INTO export_request (outbox_id) VALUES (?)", id);
   }
 
   box(): Box | null {
@@ -1682,7 +1718,8 @@ export class AgentStore {
     return this.sql
       .exec<OutboxCols>(
         `SELECT id, event_key, trigger_kind, intent, texts, reply_token, reply_expires, admitted_day, in_doubt, attempts, task_id, purpose, choice, options, reply_only,
-                saved_snapshot, saved_item, saved_offset, privacy, epoch, (${ROUTINE_OUTBOX}) AS routine
+                saved_snapshot, saved_item, saved_offset, privacy, epoch,
+                EXISTS (SELECT 1 FROM export_request WHERE outbox_id = o.id) AS export_requested, (${ROUTINE_OUTBOX}) AS routine
          FROM outbox o WHERE status = 'pending' AND ready_at <= ? AND (? = 0 OR epoch = ?) ORDER BY created_at, rowid LIMIT ?`,
         now,
         op === null ? 0 : 1,
@@ -1704,6 +1741,7 @@ export class AgentStore {
           taskId: r.task_id,
           purpose: r.purpose,
           replyOnly: r.reply_only === 1,
+          exportRequested: r.export_requested === 1,
           privacy: r.privacy,
           epoch: r.epoch,
           inDoubt: r.in_doubt === 1,
@@ -2477,6 +2515,8 @@ export class AgentStore {
     const epoch = (f.epoch + 1) as ForgetEpoch;
     const cutoff = laterCutoff(f.cutoff, trigger);
     this.sql.exec("UPDATE forget SET epoch = ?, op = ?, opened_at = ?, cutoff_at = ?, cutoff_seq = ?", epoch, op, now, cutoff.at, cutoff.seq);
+    this.sql.exec("DELETE FROM export_link");
+    this.sql.exec("DELETE FROM export_request");
     const agent = this.agent();
     const next: ForgetState = { ...f, epoch, op, cutoff };
     const covered = this.sql
@@ -2767,6 +2807,7 @@ export class AgentStore {
         this.recordFact(agent, id, { kind: "expired", ref: "", detail: {}, cause: { key: eventKey.prune(now), kind: "prune", at: now } }, now);
       }
     });
+    this.sql.exec("DELETE FROM export_link WHERE expires_at <= ?", now);
     this.sql.exec("DELETE FROM inbox WHERE status IN ('done', 'failed') AND finished_at < ?", now - DEDUPE_WINDOW_MS);
     this.sql.exec("DELETE FROM outbox WHERE status IN ('sent', 'dropped') AND closed_at < ?", now - OUTBOX_KEEP_MS);
     this.sql.exec("DELETE FROM line_message WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.id = line_message.outbox_id)");

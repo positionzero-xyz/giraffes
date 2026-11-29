@@ -131,7 +131,7 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
   }
 
   /**
-   * Telegram's sendMessage has no idempotency key, so a crash after a send succeeds but before the row is
+   * Telegram sends have no idempotency key, so a crash after a send succeeds but before the row is
    * marked sent re-sends it on recovery.
    */
   async function send(msg: OutboundMessage): Promise<OperatorAlertDelivery> {
@@ -143,17 +143,29 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
           ? attachment.options.map((text, i) => [{ text, callback_data: buttonData(`opt:${i}`, msg.optionEpoch ?? (0 as ForgetEpoch)) }])
           : null;
     try {
-      const res = await fetch(`${api}/sendMessage`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          chat_id: msg.to.channelUserId,
-          text: plainText(msg.texts.join("\n\n")),
-          link_preview_options: { is_disabled: true },
-          ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      const text = plainText(msg.texts.join("\n\n"));
+      const signal = AbortSignal.timeout(timeoutMs);
+      let res: Response;
+      if (msg.document) {
+        const { fileName, mimeType, payload } = msg.document;
+        const form = new FormData();
+        form.set("chat_id", msg.to.channelUserId);
+        form.set("caption", text);
+        form.set("document", new Blob([payload], { type: mimeType }), fileName);
+        res = await fetch(`${api}/sendDocument`, { method: "POST", body: form, signal });
+      } else {
+        res = await fetch(`${api}/sendMessage`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            chat_id: msg.to.channelUserId,
+            text,
+            link_preview_options: { is_disabled: true },
+            ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+          }),
+          signal,
+        });
+      }
       if (res.ok) return { kind: "sent", via: "push" };
       const body: unknown = await res.json().catch(() => null);
       const detail = `${res.status} ${JSON.stringify(body)}`;

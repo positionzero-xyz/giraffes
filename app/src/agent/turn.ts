@@ -62,6 +62,7 @@ import {
 } from "./tasks";
 import type { AdmissionCommit } from "./admission";
 import { FORGET_TEXT } from "./forget-text";
+import { styleReminder } from "./voice";
 
 export const TURN = {
   recentNotes: 50,
@@ -325,6 +326,11 @@ const newSection = (view: TurnView, askForLateNotice: boolean) => {
   }
   return keep("New", lines);
 };
+const voiceSection = (view: TurnView) => {
+  const recent = view.recent.filter((row) => row.role === "person").map((row) => row.text);
+  const current = view.batch.items.flatMap(({ event }) => event.kind === "message" ? [event.text] : []);
+  return keep("Before you reply", [styleReminder([...recent, ...current])]);
+};
 const conversationLines = (rows: readonly TurnRow[], tz: TimeZone): string[] => rows.map((r) => `[${human(r.at, tz)}] ${SPEAKER[r.role]} ${r.text}`);
 const nowSection = (view: TurnView) =>
   keep("Now", [
@@ -348,6 +354,7 @@ export function renderUser(view: TurnView): PromptParts {
       ...lookAhead(view),
       conversation.length ? { title: "Conversation", keep: [], trim: conversation, dropRank: 1, history: true } : keep("Conversation", ["(no earlier messages)"]),
       newSection(view, true),
+      voiceSection(view),
     ],
   };
 }
@@ -393,8 +400,9 @@ export function renderBoxTurn(
     rows.length ? [{ title: "Conversation you haven't seen", keep: [], trim: conversationLines(rows, view.tz), dropRank: 1, history: true, trimNewest: overflow !== undefined }] : [];
   const lines = memoryLines(view.summary, view.notes);
   const update = memory !== (held?.memory ?? "") ? [keep("Memory (replaces the memory you had)", lines.length ? lines : ["(empty)"])] : [];
+  const voice = voiceSection(view);
   const parts = (rows: readonly SeqTurn[], extra: readonly PromptSection[], sentThrough: number): BoxPrompt => ({
-    sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows), newSection(view, false)],
+    sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows), newSection(view, false), voice],
     sentThrough,
     ...(overflow ? { historySeqs: rows.map((r) => r.seq) } : {}),
   });

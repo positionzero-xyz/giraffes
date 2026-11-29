@@ -30,6 +30,27 @@ const until = async (done: () => boolean) => {
 const plusMs = (t: EpochMs, ms: number): EpochMs => (t + ms) as EpochMs;
 
 describe("conversation", () => {
+  test("the turn adapts its writing guidance to the person's messages", async () => {
+    const messages = [
+      "Good morning, could you help me today.",
+      "I would like a reminder this week.",
+      "Please suggest a time this afternoon.",
+      "Thank you for helping me today.",
+      "ขอร่างข้อความให้คุณ Miso 🙂",
+    ];
+    const draft = '"Miso Café opens on Friday."';
+    const model = scripted([...messages.slice(0, -1).map(() => chat("got it")), chat(draft)]);
+    const c = await devChat("voice", { model, at: "2099-11-04T10:00" });
+
+    for (const message of messages) await c.say(message);
+
+    const guidance = model.calls.map((call) => call.user.split("## Before you reply\n")[1]);
+    expect(guidance.slice(0, 3)).toEqual(Array(3).fill(expect.stringContaining("lowercase")));
+    expect(guidance[3]).toContain("normal capitals now");
+    expect(guidance[4]).toContain("emoji are fine");
+    expect((await c.received()).at(-1)).toBe(draft);
+  });
+
   test("a message gets a reply", async () => {
     const model = scripted([chat("Hi! What can I do for you?")]);
     const c = await devChat("ann", { model, at: "2099-11-04T10:00" });

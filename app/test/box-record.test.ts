@@ -31,6 +31,20 @@ const lastBox = (box: FakeBox) => {
 };
 
 describe("the Durable Object is the one record of the chat for the box session", () => {
+  test("fresh and resumed box turns get the person's writing guidance", async () => {
+    const { box, c } = await boxChat("box-voice");
+    box.replies.push({ kind: "reply", step: chat("hey") }, { kind: "reply", step: chat("ได้เลย 🙂") });
+
+    await c.say("hey");
+    const first = lastBox(box);
+    expect(first.user.split("## Before you reply\n")[1]).toContain("use none");
+
+    await c.say("วันนี้ทำอะไรดี 🙂");
+    const next = lastBox(box);
+    expect(next.resumed).toBe(true);
+    expect(next.user.split("## Before you reply\n")[1]).toContain("emoji are fine");
+  });
+
   test("a turn the backup key answered reaches the box session on its next turn", async () => {
     const { box, c } = await boxChat("rec", { keyReplies: [keyReply("From your key.")], backup: true });
     box.replies.push({ kind: "reply", step: chat("Hi from your box.") });

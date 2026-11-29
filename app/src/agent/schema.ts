@@ -667,6 +667,9 @@ export const MIGRATIONS: readonly string[] = [
     undone_at     INTEGER
   );
   `,
+  `
+  ALTER TABLE outbox ADD COLUMN options TEXT;
+  `,
 ];
 
 export function migrate(storage: DurableObjectStorage): void {

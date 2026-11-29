@@ -41,6 +41,7 @@ import {
   type WaitlistReason,
   eventKey,
   parseChoice,
+  parseReplyOptions,
   personDecision,
   proposalId,
   type AgentEvent,
@@ -173,6 +174,7 @@ export type OutboxView = {
   readonly purpose: UnaskedPurpose | null;
   /** The button's data, such as "a:1.1". */
   readonly choice: string | null;
+  readonly options?: readonly string[];
   readonly replyOnly: boolean;
 };
 
@@ -273,6 +275,7 @@ type OutboxCols = {
   task_id: TaskId | null;
   purpose: UnaskedPurpose | null;
   choice: string | null;
+  options: string | null;
   reply_only: number;
   saved_snapshot: string | null;
   saved_item: number | null;
@@ -1114,7 +1117,8 @@ export class AgentStore {
       if (commit.outbound) {
         const o = commit.outbound;
         const choice = o.choice === "accept_pending" ? tasks.proposal : o.choice === "consent" ? choiceToken({ kind: "consent" }) : null;
-        this.insertOutbox(outboxId, firstKey, { ...o, taskId: o.link && tasks.resolve(o.link), choice }, now);
+        const options = choice === null ? o.options : null;
+        this.insertOutbox(outboxId, firstKey, { ...o, taskId: o.link && tasks.resolve(o.link), choice, options }, now);
       }
       this.sql.exec(
         `UPDATE inbox SET status = 'done', outcome = ?, finished_at = ?, catch_up = ?, catch_up_budget = ?,
@@ -1247,13 +1251,13 @@ export class AgentStore {
   private insertOutbox(
     id: OutboxId,
     key: EventKey,
-    out: Asked & Pick<Outbound, "texts" | "reply" | "replyOnly"> & { readonly triggerKind: OutboxTriggerKind; readonly taskId: TaskId | null; readonly choice: string | null },
+    out: Asked & Pick<Outbound, "texts" | "reply" | "replyOnly" | "options"> & { readonly triggerKind: OutboxTriggerKind; readonly taskId: TaskId | null; readonly choice: string | null },
     now: EpochMs,
     readyAt: EpochMs = now,
   ): void {
     this.sql.exec(
-      `INSERT INTO outbox (id, event_key, trigger_kind, intent, texts, reply_token, reply_expires, ready_at, created_at, task_id, purpose, choice, reply_only)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO outbox (id, event_key, trigger_kind, intent, texts, reply_token, reply_expires, ready_at, created_at, task_id, purpose, choice, options, reply_only)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       key,
       out.triggerKind,
@@ -1266,6 +1270,7 @@ export class AgentStore {
       out.taskId,
       out.intent === "unasked" ? out.purpose : null,
       out.choice,
+      out.options === null ? null : JSON.stringify(out.options),
       out.replyOnly ? 1 : 0,
     );
   }
@@ -1356,7 +1361,7 @@ export class AgentStore {
     this.insertOutbox(
       crypto.randomUUID() as OutboxId,
       key,
-      { texts: message.texts, intent: "requested", triggerKind: noticeTrigger === "background" ? "background" : "message", replyOnly: false, taskId: null, choice },
+      { texts: message.texts, intent: "requested", triggerKind: noticeTrigger === "background" ? "background" : "message", replyOnly: false, taskId: null, choice, options: null },
       now,
       readyAt,
     );
@@ -1676,7 +1681,7 @@ export class AgentStore {
     const { epoch, op } = this.forget();
     return this.sql
       .exec<OutboxCols>(
-        `SELECT id, event_key, trigger_kind, intent, texts, reply_token, reply_expires, admitted_day, in_doubt, attempts, task_id, purpose, choice, reply_only,
+        `SELECT id, event_key, trigger_kind, intent, texts, reply_token, reply_expires, admitted_day, in_doubt, attempts, task_id, purpose, choice, options, reply_only,
                 saved_snapshot, saved_item, saved_offset, privacy, epoch, (${ROUTINE_OUTBOX}) AS routine
          FROM outbox o WHERE status = 'pending' AND ready_at <= ? AND (? = 0 OR epoch = ?) ORDER BY created_at, rowid LIMIT ?`,
         now,
@@ -1686,6 +1691,7 @@ export class AgentStore {
       )
       .toArray()
       .map((r): OutboxRow => {
+        const options = r.options === null ? null : parseReplyOptions(fromJson<unknown>(r.options), TURN.maxOptionGraphemes);
         const base = {
           id: r.id,
           to: agent.identity,
@@ -1702,6 +1708,7 @@ export class AgentStore {
           epoch: r.epoch,
           inDoubt: r.in_doubt === 1,
           ...button(r.choice, agent.language, epoch),
+          ...(options ? { options, optionEpoch: epoch } : {}),
           ...(r.in_doubt === 0 && r.reply_token !== null && r.reply_expires !== null
             ? { reply: { token: r.reply_token, expiresAt: r.reply_expires } } : {}),
         };
@@ -1823,11 +1830,15 @@ export class AgentStore {
         task_id: TaskId | null;
         purpose: UnaskedPurpose | null;
         choice: string | null;
+        options: string | null;
         reply_only: number;
-      }>("SELECT id, intent, texts, status, via, task_id, purpose, choice, reply_only FROM outbox ORDER BY rowid DESC LIMIT ?", limit)
+      }>("SELECT id, intent, texts, status, via, task_id, purpose, choice, options, reply_only FROM outbox ORDER BY rowid DESC LIMIT ?", limit)
       .toArray()
       .reverse()
-      .map(({ task_id, reply_only, ...r }) => ({ ...r, taskId: task_id, replyOnly: reply_only === 1, texts: fromJson<string[]>(r.texts) }));
+      .map(({ task_id, reply_only, options, ...r }) => {
+        const parsed = options === null ? null : parseReplyOptions(fromJson<unknown>(options), TURN.maxOptionGraphemes);
+        return { ...r, taskId: task_id, replyOnly: reply_only === 1, texts: fromJson<string[]>(r.texts), ...(parsed ? { options: parsed } : {}) };
+      });
   }
 
   spend(scope: SpendScope, month: UtcMonth): MonthSpend {
@@ -2576,7 +2587,7 @@ export class AgentStore {
     this.sql.exec("UPDATE memory SET summary = '', through_turn_seq = 0, compaction_failures = 0, compaction_retry_at = 0");
     this.sql.exec("DELETE FROM inbox WHERE kind IN ('wakeup', 'checkin')");
     this.sql.exec("UPDATE inbox SET payload = '{}' WHERE status IN ('done', 'failed')");
-    this.sql.exec("UPDATE outbox SET texts = '[]', choice = NULL, reply_token = NULL, reply_expires = NULL, event_key = 'forgotten' WHERE status IN ('sent', 'dropped')");
+    this.sql.exec("UPDATE outbox SET texts = '[]', choice = NULL, options = NULL, reply_token = NULL, reply_expires = NULL, event_key = 'forgotten' WHERE status IN ('sent', 'dropped')");
     this.sql.exec("DELETE FROM line_message WHERE outbox_id IN (SELECT id FROM outbox WHERE status IN ('sent', 'dropped'))");
     this.sql.exec("DELETE FROM wakeup WHERE origin != 'person'");
     this.sql.exec("DELETE FROM proposal");

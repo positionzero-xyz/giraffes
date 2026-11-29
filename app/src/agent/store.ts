@@ -120,7 +120,7 @@ export type RateEventKind = "feedback" | "invite";
 
 /** `answer`: the notice answers the person's own action in this handling. `background`: an alarm or background job produced it. */
 export type NoticeTrigger = "answer" | "background";
-export type OutboxTriggerKind = AgentEventKind | "background";
+export type OutboxTriggerKind = AgentEventKind | "background" | "plan_removal";
 
 type SavedReference = SavedCursor & { readonly snapshot: string | null };
 
@@ -1400,6 +1400,15 @@ export class AgentStore {
       { texts: message.texts, intent: "requested", triggerKind: noticeTrigger === "background" ? "background" : "message", replyOnly: false, taskId: null, choice, options: null },
       now,
       readyAt,
+    );
+  }
+
+  queueRemovalPlanNotice(text: string, now: EpochMs): void {
+    this.insertOutbox(
+      crypto.randomUUID() as OutboxId,
+      eventKey.billing("removal"),
+      { texts: [text], intent: "requested", triggerKind: "plan_removal", replyOnly: false, taskId: null, choice: null, options: null },
+      now,
     );
   }
 

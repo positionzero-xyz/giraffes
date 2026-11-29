@@ -16,6 +16,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** Stripe retries a failed renewal while the subscription is past_due; the plan stays this long from when we first saw it. */
 export const PAST_DUE_GRACE_MS = 14 * DAY_MS;
 export const TERMINAL: readonly SubscriptionStatus[] = ["canceled", "incomplete_expired"];
+export const RENEWING: readonly SubscriptionStatus[] = ["active", "trialing", "past_due"];
 
 export function isPaying(status: SubscriptionStatus, pastDueSince: EpochMs | null, now: EpochMs): boolean {
   switch (status) {
@@ -45,6 +46,7 @@ export type Subscription = {
   readonly customer: CustomerId | null;
   readonly plan: PaidPlan;
   readonly status: SubscriptionStatus;
+  readonly cancelAtPeriodEnd: boolean;
   readonly seats: number;
 };
 

@@ -12,10 +12,10 @@ import {
   type KeysConfig,
   type Served,
 } from "../access/access";
-import { NO_STANDING, planAllowsBox, planOf, trialEnd, type PaidPlan, type Plan, type Standing, type SubscriptionId } from "../billing/plan";
+import { NO_STANDING, RENEWING, planAllowsBox, planOf, trialEnd, type PaidPlan, type Plan, type Standing, type SubscriptionId } from "../billing/plan";
 import { INVITE_FOR_MS, MANAGE_NOTE, planChanged, planChoices, planStatus, type Links } from "../billing/say";
 import { d1Billing, type BillingStore } from "../billing/store";
-import { offeredPlans, parseSubscription, stripeApi, type BillingEvent, type StripeApi, type StripeErasure } from "../billing/stripe";
+import { offeredPlans, parseSubscription, stripeApi, type BillingEvent, type StripeApi, type StripeErasure, type StripeRemoval } from "../billing/stripe";
 import { boxClient, type BoxAt, type BoxClient, type BoxReply } from "../box/client";
 import { flyHost } from "../box/fly";
 import { staticHost, type BoxHost, type BoxHostKind, type Fetch, type FlyBoxRetirement } from "../box/host";
@@ -141,6 +141,12 @@ const KEY_LINK_NOTE = "<key link>";
 const BILLING_ALERT_REFUSED_MS = 300_000;
 const BILLING_ALERT_MAX_BACKOFF_MS = 3_600_000;
 const BILLING_ALERT_UNAVAILABLE_MS = 86_400_000;
+const REMOVAL_BILLING = "billing:removal";
+const REMOVAL_BILLING_RETRY_MS = 60_000;
+
+type RemovalBilling =
+  | { readonly kind: "pending"; readonly nextAt: EpochMs; readonly hadPlan: boolean; readonly notified: boolean }
+  | { readonly kind: "settled"; readonly notified: boolean };
 
 export type Clock = { now(): EpochMs };
 
@@ -173,7 +179,7 @@ export type AgentDeps = {
 export type BillingDeps = {
   readonly config: BillingConfig;
   readonly store: BillingStore;
-  readonly stripe: (StripeApi & Partial<StripeErasure>) | null;
+  readonly stripe: (StripeApi & Partial<StripeErasure & StripeRemoval>) | null;
 };
 
 const STAFF: Seat = { cohort: "staff", half: null, code: null, inviter: null };
@@ -255,6 +261,8 @@ export class Agent extends DurableObject<Env> {
       migrate(ctx.storage);
       const billingAlertAt = this.#billingAlertAt();
       if (billingAlertAt !== null) await this.#armNoLaterThan(billingAlertAt);
+      const removal = this.#removalBilling();
+      if (removal?.kind === "pending" && !this.#erasure()) await this.#armNoLaterThan(removal.nextAt);
     });
   }
 
@@ -331,6 +339,12 @@ export class Agent extends DurableObject<Env> {
     const sub = read.subscription;
     await store.applySubscription(sub, this.#deps.clock.now());
     if (this.#erasure()) return "ignored";
+    if (this.#store.admission().state === "removed" && RENEWING.includes(sub.status) &&
+        (!sub.cancelAtPeriodEnd || !this.#removalBilling()?.notified)) {
+      const now = this.#deps.clock.now();
+      this.#queueRemovalBilling(now);
+      await this.#armNoLaterThan(now);
+    }
     if (e.checkout) this.#store.checkoutClosed(e.checkout);
     if (!(await this.refreshPlan(sub.owner))) throw new Error("owner refresh failed");
     for (const member of await store.members(sub.id)) {
@@ -1075,6 +1089,9 @@ export class Agent extends DurableObject<Env> {
     const now = this.#deps.clock.now();
     this.ctx.storage.transactionSync(() => {
       this.#store.remove(now);
+      if (!this.#removalBilling() && this.#store.agent() && (this.#deps.billing.config.on || this.#store.plan()?.own)) {
+        this.#queueRemovalBilling(now);
+      }
       const box = this.#store.box();
       if (!box) return;
       this.#store.forgetClaudePlan();
@@ -1083,6 +1100,44 @@ export class Agent extends DurableObject<Env> {
       if (retiring !== box) this.#store.applyBox(retiring, null, [], now, "background");
     });
     await this.#armNoLaterThan(now);
+  }
+
+  #removalBilling(): RemovalBilling | undefined {
+    return this.ctx.storage.kv.get<RemovalBilling>(REMOVAL_BILLING);
+  }
+
+  #queueRemovalBilling(now: EpochMs): void {
+    const removal = this.#removalBilling();
+    if (removal?.kind === "pending") return;
+    this.ctx.storage.kv.put<RemovalBilling>(REMOVAL_BILLING, {
+      kind: "pending", nextAt: now, hadPlan: false, notified: removal?.notified ?? false,
+    });
+  }
+
+  async #stepRemovalBilling(): Promise<void> {
+    const job = this.#removalBilling();
+    const person = this.#store.agent();
+    const { clock, billing: { store, stripe } } = this.#deps;
+    if (job?.kind !== "pending" || job.nextAt > clock.now() || !person || this.#erasure()) return;
+
+    const retry = { ...job, nextAt: (clock.now() + REMOVAL_BILLING_RETRY_MS) as EpochMs };
+    this.ctx.storage.kv.put(REMOVAL_BILLING, retry);
+    await this.#armNoLaterThan(retry.nextAt);
+    const plans = await store.renewing(person.key);
+    if (this.#erasure()) return;
+    const hadPlan = job.hadPlan || plans.length > 0;
+    this.ctx.storage.kv.put(REMOVAL_BILLING, { ...retry, hadPlan });
+    const attempts = await Promise.allSettled(plans.filter((plan) => plan.cancel_at_period_end === 0).map(async (plan) => {
+      const result = await stripe?.cancelAtPeriodEnd?.(plan.id, person.key);
+      if (!result?.ok) throw new Error("subscription cancellation unconfirmed");
+      await store.applySubscription(result.value, clock.now());
+    }));
+    if (attempts.some((attempt) => attempt.status === "rejected")) throw new Error("subscription cancellation pending");
+    if (this.#erasure()) return;
+    this.ctx.storage.transactionSync(() => {
+      if (hadPlan && !job.notified) this.#store.queueRemovalPlanNotice(NOTICES[person.language].removedPlan, clock.now());
+      this.ctx.storage.kv.put<RemovalBilling>(REMOVAL_BILLING, { kind: "settled", notified: job.notified || hadPlan });
+    });
   }
 
   /**
@@ -1162,6 +1217,10 @@ export class Agent extends DurableObject<Env> {
       });
       await this.#phase("drain_box_failed", () => this.#stepBox());
       await this.#phase("drain_forget_failed", () => this.#stepForget());
+      const removal = this.#removalBilling();
+      if (removal?.kind === "pending" && removal.nextAt <= clock.now()) {
+        await this.#phase("drain_removal_billing_failed", () => this.#runBilling(() => this.#stepRemovalBilling()));
+      }
       await this.#phase("drain_delivery_failed", () => this.#deliverReady());
       await this.#phase("drain_log_flush_failed", () => this.#flushLogs());
       await this.#phase("drain_compaction_failed", () => this.#compactIfDue());
@@ -2034,12 +2093,14 @@ export class Agent extends DurableObject<Env> {
           ]
         : [];
 
-    if (row.privacy === null && row.saved === null && !row.replyOnly && !mayspend(this.#store.admission())) return this.#store.drop(row.id, "removed", now, unaskedLog("dropped_removed", null), "pending");
+    const removalNotice = row.triggerKind === "plan_removal";
+    if (!removalNotice && row.privacy === null && row.saved === null && !row.replyOnly && !mayspend(this.#store.admission())) return this.#store.drop(row.id, "removed", now, unaskedLog("dropped_removed", null), "pending");
     if (row.attempts >= MAX_DELIVERY_ATTEMPTS) return this.#store.drop(row.id, "failed", now, unaskedLog("failed", row.admittedDay), "pending");
     if (a.status === "blocked") return this.#store.drop(row.id, "blocked", now, unaskedLog("dropped_blocked", null), "pending");
-    if (row.privacy === "receipt" && row.inDoubt && row.to.channel === "telegram") return this.#store.drop(row.id, "failed", now, [], "pending");
+    const telegram = row.to.channel === "telegram";
+    if (telegram && row.inDoubt && (row.privacy === "receipt" || removalNotice)) return this.#store.drop(row.id, "failed", now, [], "pending");
 
-    if (row.triggerKind === "background") {
+    if (row.triggerKind === "background" || removalNotice) {
       const until = quietUntil(now, a.tz);
       if (until !== null) return this.#store.reschedule(row.id, until, "pending");
     }
@@ -2118,7 +2179,8 @@ export class Agent extends DurableObject<Env> {
       case "in_doubt": {
         const at = (after + delivery.afterMs) as EpochMs;
         // A receipt that may have gone out isn't sent twice, since Telegram has no idempotency key; /forget status offers it.
-        if (row.privacy === "receipt" && (delivery.kind === "in_doubt" || row.to.channel === "telegram")) {
+        if ((row.privacy === "receipt" && (delivery.kind === "in_doubt" || telegram)) ||
+            (removalNotice && telegram && delivery.kind === "in_doubt")) {
           return this.#store.drop(row.id, "failed", after, [], "sending");
         }
         if (row.attempts + 1 < MAX_DELIVERY_ATTEMPTS) {
@@ -2288,7 +2350,13 @@ export class Agent extends DurableObject<Env> {
     });
     const challengeTimes = [ERASE_CHALLENGE, START_CHALLENGE]
       .map((key) => this.ctx.storage.kv.get<AccountChallenge>(key)?.expiresAt ?? Infinity);
-    const next = Math.min(t ?? Infinity, this.#store.exportExpiresAt() ?? Infinity, ...challengeTimes);
+    const removal = this.#removalBilling();
+    const next = Math.min(
+      t ?? Infinity,
+      this.#store.exportExpiresAt() ?? Infinity,
+      removal?.kind === "pending" ? removal.nextAt : Infinity,
+      ...challengeTimes,
+    );
     if (next === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
   }

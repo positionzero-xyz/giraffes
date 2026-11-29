@@ -109,7 +109,9 @@ test("cutover erases historical D1 text and blocks an older writer held across t
   await db.batch(legacyWrites.map(([, sql]) => db.prepare(sql).bind(marker)));
   const held = db.prepare("UPDATE feedback SET text = ? WHERE id = 'f1'").bind(marker);
 
-  await db.batch(inject("d1Migrations").flatMap((m) => m.queries.map((sql) => db.prepare(sql))));
+  const cutover = inject("d1Migrations").find((m) => m.name === "0001_initial.sql");
+  if (!cutover) throw new Error("missing diagnostic text cutover migration");
+  await db.batch(cutover.queries.map((sql) => db.prepare(sql)));
 
   await expect(held.run()).rejects.toThrow(/diagnostic/i);
   for (const [table] of legacyWrites) {

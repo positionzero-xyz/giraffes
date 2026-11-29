@@ -1,5 +1,5 @@
 import type { AgentKey, EpochMs } from "../domain";
-import { isPaying, PAST_DUE_GRACE_MS, TERMINAL, type CustomerId, type PaidPlan, type Standing, type Subscription, type SubscriptionId, type SubscriptionStatus } from "./plan";
+import { isPaying, PAST_DUE_GRACE_MS, RENEWING, TERMINAL, type CustomerId, type PaidPlan, type Standing, type Subscription, type SubscriptionId, type SubscriptionStatus } from "./plan";
 
 type InviteResult = { readonly kind: "created" } | { readonly kind: "not_owner" } | { readonly kind: "full"; readonly seats: number };
 export type JoinResult = "joined" | "bad_code" | "own" | "seated" | "ended" | "full";
@@ -11,6 +11,8 @@ export interface BillingStore {
   standing(agent: AgentKey, now: EpochMs): Promise<Standing>;
   /** Every paying subscription the person owns, in id order; more than one is a duplicate. */
   owned(owner: AgentKey, now: EpochMs): Promise<readonly SubscriptionId[]>;
+  /** Plans that could renew, even after a missed payment has already ended access. */
+  renewing(owner: AgentKey): Promise<readonly { readonly id: SubscriptionId; readonly cancel_at_period_end: number }[]>;
   customer(id: SubscriptionId): Promise<CustomerId | null>;
   recordDuplicate(owner: AgentKey, ids: readonly SubscriptionId[], now: EpochMs): Promise<void>;
   duplicateDetectedAt(ownerKey: string, subscriptionIds: string): Promise<EpochMs | null>;
@@ -23,6 +25,7 @@ export interface BillingStore {
 
 const list = (xs: readonly string[]) => xs.map((x) => `'${x}'`).join(", ");
 const TERMINAL_SQL = list(TERMINAL);
+const RENEWING_SQL = list(RENEWING);
 const members = (sub: string) => `(SELECT COUNT(*) FROM billing_seat WHERE subscription_id = ${sub} AND left_at IS NULL)`;
 /** `isPaying` in SQL, for the subscription row `b` at the instant bound to `now`. */
 const paying = (b: string, now: string) =>
@@ -63,14 +66,14 @@ export function d1Billing(db: D1Database): BillingStore {
     async applySubscription(s, now) {
       await db
         .prepare(
-          `INSERT INTO billing_subscription (id, owner_key, customer_id, plan, status, seats, past_due_since, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 = 'past_due' THEN ?7 END, ?7)
+          `INSERT INTO billing_subscription (id, owner_key, customer_id, plan, status, seats, past_due_since, updated_at, cancel_at_period_end)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 = 'past_due' THEN ?7 END, ?7, ?8)
            ON CONFLICT (id) DO UPDATE SET owner_key = excluded.owner_key, customer_id = excluded.customer_id, plan = excluded.plan,
-             status = excluded.status, seats = excluded.seats, updated_at = excluded.updated_at,
+             status = excluded.status, seats = excluded.seats, updated_at = excluded.updated_at, cancel_at_period_end = excluded.cancel_at_period_end,
              past_due_since = CASE WHEN excluded.status = 'past_due' THEN COALESCE(billing_subscription.past_due_since, excluded.past_due_since) END
            WHERE billing_subscription.status NOT IN (${TERMINAL_SQL})`,
         )
-        .bind(s.id, s.owner, s.customer, s.plan, s.status, s.seats, now)
+        .bind(s.id, s.owner, s.customer, s.plan, s.status, s.seats, now, Number(s.cancelAtPeriodEnd))
         .run();
     },
 
@@ -95,6 +98,13 @@ export function d1Billing(db: D1Database): BillingStore {
         .bind(owner, now)
         .all<{ id: SubscriptionId }>();
       return rows.results.map((r) => r.id);
+    },
+
+    async renewing(owner) {
+      const rows = await db.prepare(
+        `SELECT id, cancel_at_period_end FROM billing_subscription WHERE owner_key = ? AND status IN (${RENEWING_SQL}) ORDER BY id`,
+      ).bind(owner).all<{ id: SubscriptionId; cancel_at_period_end: number }>();
+      return rows.results;
     },
 
     async customer(id) {

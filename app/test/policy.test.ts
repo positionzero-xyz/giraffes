@@ -472,10 +472,16 @@ describe("wake-up origin", () => {
     expect(intentOf(message("hi"))).toBe("reply");
   });
 
-  test("a blocked person's wake-ups are skipped, and the check-in gets no successor", () => {
+  test("a blocked person's wake-ups are skipped, and repeating ones get successors", () => {
     const due = local("2026-11-05T09:00");
-    const firings = planFiring(due, BKK, "blocked", "09:00", [checkin(due), reminder("bins", due)]);
-    expect(firings.map((f) => f.kind)).toEqual(["skip", "skip"]);
+    const repeat = { every: "daily", anchor: "2026-11-05T09:00" as LocalDateTime } as const;
+    const repeating = { ...reminder("bins", due), repeat };
+    const firings = planFiring(due, BKK, "blocked", "09:00", [checkin(due), repeating, reminder("once", due)]);
+    expect(firings).toMatchObject([
+      { kind: "skip", next: { key: CHECKIN_KEY, dueAt: local("2026-11-06T09:00") } },
+      { kind: "skip", next: { key: "bins", dueAt: local("2026-11-06T09:00") } },
+      { kind: "skip", next: null },
+    ]);
   });
 
   test("a fired check-in is keyed by its local day and schedules the next one", () => {

@@ -1668,6 +1668,7 @@ export class AgentStore {
           break;
         case "skip":
           this.sql.exec("UPDATE wakeup SET status = 'skipped', closed_at = ? WHERE id = ? AND status = 'pending'", now, firing.wakeup.id);
+          if (firing.next) this.insertWakeup(firing.next, "system", now);
           break;
         default:
           assertNever(firing);

@@ -504,6 +504,46 @@ describe("routines", () => {
     model.assertDone();
   });
 
+  test("a block holds back a routine and the check-in without dropping their schedules", async () => {
+    const model = scripted([
+      turn({ actions: [
+        routine("stretch", "2099-11-04T08:00", "Remind: stretch", "daily"),
+        schedule("clinic-once", "2099-11-04T10:00", "Call the clinic once"),
+        send("Set."),
+      ] }),
+      chat("Welcome back."),
+      chat("Stretch time."),
+      chat("Good morning."),
+    ]);
+    const c = await devChat("routine-blocked", { model, at: "2099-11-04T07:00" });
+
+    await c.say("every morning at 8 remind me to stretch, and at 10 remind me to call the clinic once");
+    expect(await c.received()).toEqual(["Set."]);
+
+    await c.event({ kind: "lifecycle", change: "block", at: c.clock.now() });
+    await c.advanceTo("2099-11-05T09:00");
+
+    expect(await c.received()).toEqual([]);
+    expect((await c.snapshot()).pendingWakeups.map((w) => [w.key, wall(w.dueAt)])).toEqual([
+      ["stretch", "2099-11-06T08:00"],
+      ["daily-checkin", "2099-11-06T09:00"],
+    ]);
+
+    await c.advanceTo("2099-11-05T09:30");
+    await c.event({ kind: "lifecycle", change: "follow", at: c.clock.now() });
+    expect(await c.received()).toEqual(["Welcome back."]);
+
+    await c.advanceTo("2099-11-06T08:00");
+    expect(await c.received()).toEqual(["Stretch time."]);
+    expect(await reminders(c)).toEqual([["stretch", "2099-11-07T08:00", { every: "daily", anchor: "2099-11-04T08:00" }]]);
+
+    await c.advanceTo("2099-11-06T09:00");
+    expect(await c.received()).toEqual(["Good morning."]);
+    expect((await c.snapshot()).pendingWakeups.find((w) => w.kind === "checkin")?.dueAt).toBe(local("2099-11-07T09:00"));
+    expect(c.logs("turn").filter((l) => l.eventKind === "checkin").map((l) => l.id.split("|")[1])).toEqual(["checkin:2099-11-06"]);
+    model.assertDone();
+  });
+
   test("an asked routine stops at six for 24 hours, logs the drop, and lets a one-off through", async () => {
     const model = scripted([
       turn({ actions: [

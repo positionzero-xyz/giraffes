@@ -119,7 +119,7 @@ export type Firing =
       readonly event: Extract<AgentEvent, { kind: "wakeup" } | { kind: "checkin" }>;
       readonly next: NewWakeup | null;
     }
-  | { readonly kind: "skip"; readonly wakeup: PendingWakeup; readonly reason: "blocked" };
+  | { readonly kind: "skip"; readonly wakeup: PendingWakeup; readonly reason: "blocked"; readonly next: NewWakeup | null };
 
 export function planFiring(
   now: EpochMs,
@@ -129,9 +129,21 @@ export function planFiring(
   due: readonly PendingWakeup[],
 ): Firing[] {
   const firings: Firing[] = [];
+  const successor = (w: PendingWakeup): NewWakeup | null => {
+    switch (w.kind) {
+      case "reminder":
+        return w.repeat && {
+          key: w.key, kind: "reminder", origin: w.origin, note: w.note,
+          dueAt: nextOccurrence(w.repeat, now, w.timeZone ?? tz),
+          bookkeeping: false, repeat: w.repeat, ...(w.timeZone && { timeZone: w.timeZone }),
+        };
+      case "checkin":
+        return checkinLocal === null ? null : checkinWakeup(now, tz, checkinLocal);
+    }
+  };
   for (const w of due) {
     if (status === "blocked") {
-      firings.push({ kind: "skip", wakeup: w, reason: "blocked" });
+      firings.push({ kind: "skip", wakeup: w, reason: "blocked", next: successor(w) });
       continue;
     }
     if (fireAt(w, tz) > now) continue;
@@ -154,11 +166,7 @@ export function planFiring(
             repeat: w.repeat,
             ...(w.timeZone && { timeZone: w.timeZone }),
           },
-          next: w.repeat && {
-            key: w.key, kind: "reminder", origin: w.origin, note: w.note,
-            dueAt: nextOccurrence(w.repeat, now, w.timeZone ?? tz),
-            bookkeeping: false, repeat: w.repeat, ...(w.timeZone && { timeZone: w.timeZone }),
-          },
+          next: successor(w),
         });
         break;
       case "checkin": {
@@ -168,7 +176,7 @@ export function planFiring(
           wakeup: w,
           key: eventKey.checkin(day),
           event: { kind: "checkin", day, dueAt: w.dueAt, firedAt: now },
-          next: checkinLocal === null ? null : checkinWakeup(now, tz, checkinLocal),
+          next: successor(w),
         });
         break;
       }

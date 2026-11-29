@@ -15,6 +15,14 @@ export function parseTimeZone(raw: string): TimeZone | null {
 }
 
 const LOCAL_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+const TIME_OF_DAY = /^(\d{2}):(\d{2})$/;
+
+export function parseTimeOfDay(raw: string): TimeOfDay | null {
+  const m = TIME_OF_DAY.exec(raw);
+  if (!m) return null;
+  const [h, mi] = [m[1], m[2]].map(Number);
+  return h <= 23 && mi <= 59 ? (raw as TimeOfDay) : null;
+}
 
 export function parseLocalDateTime(raw: string): LocalDateTime | null {
   const m = LOCAL_DATE_TIME.exec(raw);

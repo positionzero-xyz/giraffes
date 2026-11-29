@@ -180,6 +180,7 @@ describe("agent tools", () => {
     expect(AGENT_TOOLS.map((t) => [t.name, (t.inputSchema as { required: string[] }).required])).toEqual([
       ["schedule_wakeup", ["key", "at", "note", "asked", "task"]],
       ["cancel_wakeup", ["key"]],
+      ["set_checkin", ["time"]],
       ["remember", ["note"]],
       ["set_locale", ["timeZone", "language"]],
       ["forget", []],

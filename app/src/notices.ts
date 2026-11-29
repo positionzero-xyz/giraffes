@@ -15,6 +15,7 @@ export type Notices = {
   readonly reminderAttemptFailed: string;
   readonly tooManyActions: string;
   readonly checkinReserved: string;
+  readonly checkinBadTime: string;
   readonly cancelNotFound: string;
   readonly badZone: string;
   readonly lateFallback: (dueLocal: string) => string;
@@ -163,6 +164,7 @@ const en: Notices = {
   reminderAttemptFailed: "(One attempt to set that reminder failed.)",
   tooManyActions: "(That was more than I can do in one message, so I skipped some of it.)",
   checkinReserved: "(The daily check-in can't be set or cancelled like a reminder.)",
+  checkinBadTime: "(I couldn't read that check-in time, so I kept the current daily check-in setting.)",
   cancelNotFound: "(I couldn't find that reminder, so nothing was cancelled.)",
   badZone: "(I couldn't find that time zone, so I kept the one you had.)",
   lateFallback: (dueLocal) => `Sorry, this is late. It was due at ${dueLocal}.`,
@@ -359,6 +361,7 @@ const th: Notices = {
   reminderAttemptFailed: "(ครั้งหนึ่งที่ลองตั้งเตือนนั้นไม่สำเร็จค่ะ)",
   tooManyActions: "(ทำทั้งหมดในข้อความเดียวไม่ได้ เลยข้ามบางส่วนไปค่ะ)",
   checkinReserved: "(การทักทายประจำวันตั้งหรือยกเลิกแบบเตือนทั่วไปไม่ได้ค่ะ)",
+  checkinBadTime: "(อ่านเวลาสำหรับการทักทายประจำวันนั้นไม่ออก เลยยังใช้การตั้งค่าเดิมอยู่ค่ะ)",
   cancelNotFound: "(ไม่เจอเตือนนั้น เลยไม่ได้ยกเลิกอะไรค่ะ)",
   badZone: "(ไม่รู้จักเขตเวลานั้น เลยยังใช้เขตเวลาเดิมอยู่ค่ะ)",
   lateFallback: (dueLocal) => `ขอโทษที่ช้านะคะ เรื่องนี้ควรถึงตอน ${dueLocal}`,

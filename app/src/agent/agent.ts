@@ -1362,7 +1362,11 @@ export class Agent extends DurableObject<Env> {
   async #admission(view: TurnView, a: AgentRow): Promise<void> {
     if (this.#deps.admission === "open" && view.admission.state !== "removed") {
       const now = this.#deps.clock.now();
-      const admitted = { next: { state: "admitted", seat: STAFF, at: now }, change: "consented", ensureCheckin: checkinWakeup(now, a.tz, a.checkinLocal) } as const;
+      const admitted = {
+        next: { state: "admitted", seat: STAFF, at: now },
+        change: "consented",
+        ensureCheckin: a.checkinLocal === null ? null : checkinWakeup(now, a.tz, a.checkinLocal),
+      } as const;
       this.#commit(planWithoutModel(view, { kind: "admission", commit: admitted, text: null, consent: false }), view, a.key, { kind: "none" });
       return;
     }
@@ -2015,7 +2019,8 @@ export class Agent extends DurableObject<Env> {
       else {
         const a = this.#agent();
         try {
-          if (this.#store.completeForget(f.op, erased.volume, this.#backups(), checkinWakeup(after, a.tz, a.checkinLocal), after)) this.#devSavedPages.clear();
+          const checkin = a.checkinLocal === null ? null : checkinWakeup(after, a.tz, a.checkinLocal);
+          if (this.#store.completeForget(f.op, erased.volume, this.#backups(), checkin, after)) this.#devSavedPages.clear();
         } catch (err) {
           this.#store.erasePending(f.op, after);
           throw err;

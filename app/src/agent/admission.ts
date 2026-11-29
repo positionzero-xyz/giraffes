@@ -40,7 +40,7 @@ export type AdmissionView = {
   readonly now: EpochMs;
   readonly tz: TimeZone;
   readonly language: Language;
-  readonly checkinLocal: TimeOfDay;
+  readonly checkinLocal: TimeOfDay | null;
   readonly admission: Admission;
   readonly batch: Batch;
 };
@@ -77,7 +77,13 @@ export function planAdmission(view: AdmissionView, answer: AdmissionAnswer | nul
     if (answer?.kind !== "claimed") return { kind: "claim", code: a.code };
     const seat = answer.seat;
     if (seat.kind !== "granted") return waitlist(seat.kind);
-    return say({ state: "admitted", seat: seat.seat, at: view.now }, "consented", t.welcome, false, checkinWakeup(view.now, view.tz, view.checkinLocal));
+    return say(
+      { state: "admitted", seat: seat.seat, at: view.now },
+      "consented",
+      t.welcome,
+      false,
+      view.checkinLocal === null ? null : checkinWakeup(view.now, view.tz, view.checkinLocal),
+    );
   }
 
   const code = codeIn(view.batch);

@@ -32,6 +32,7 @@ import {
   CHANNEL_LANGUAGE,
   mayspend,
   choiceToken,
+  CHECKIN_KEY,
   type Admission,
   type Cohort,
   type Half,
@@ -84,7 +85,7 @@ import type { Auth, ModelRef, ProviderId } from "../model/providers";
 import type { CallPurpose } from "../model/routes";
 import { SCHEDULE, type Firing, type NewWakeup, type PendingWakeup } from "../policy/schedule";
 import { quietUntil } from "../policy/outreach";
-import { DEFAULT_TIME_ZONE, fromLocal, toLocal } from "../policy/time";
+import { DEFAULT_TIME_ZONE, fromLocal, parseTimeOfDay, toLocal } from "../policy/time";
 import type { MonthSpend, SpendScope } from "../policy/spend";
 import type { Sealed, StoredKey } from "../access/key";
 import { COMPACTION, compactionDue, type CompactionCommit, type CompactionInput } from "./compaction";
@@ -108,7 +109,7 @@ export type AgentRow = {
   readonly identity: Identity;
   readonly tz: TimeZone;
   readonly language: Language;
-  readonly checkinLocal: TimeOfDay;
+  readonly checkinLocal: TimeOfDay | null;
   readonly status: PersonStatus;
   readonly statusAt: EpochMs;
 };
@@ -197,7 +198,7 @@ type AgentCols = {
   channel_user_id: string;
   tz: TimeZone;
   language: Language;
-  checkin_local: TimeOfDay;
+  checkin_local: string;
   status: PersonStatus;
   status_at: EpochMs;
 };
@@ -481,6 +482,13 @@ export const globalTaskId = (agent: AgentKey, task: TaskId): string => `${agent}
 
 const placeholders = (n: number) => Array.from({ length: n }, () => "?").join(", ");
 
+function checkinFromStored(raw: string): TimeOfDay | null {
+  if (raw === "") return null;
+  const time = parseTimeOfDay(raw);
+  if (time === null) throw new Error("invalid check-in time in durable state");
+  return time;
+}
+
 function toWakeup(r: WakeupCols): PendingWakeup {
   const base = { id: r.id, key: r.key, note: r.note, dueAt: r.due_at };
   if (r.kind === "checkin") return { ...base, kind: "checkin", origin: "system" };
@@ -564,7 +572,7 @@ export class AgentStore {
       identity: { channel: r.channel, channelUserId: r.channel_user_id },
       tz: r.tz,
       language: r.language,
-      checkinLocal: r.checkin_local,
+      checkinLocal: checkinFromStored(r.checkin_local),
       status: r.status,
       statusAt: r.status_at,
     };
@@ -1062,6 +1070,12 @@ export class AgentStore {
           now,
           key,
         );
+      }
+      if (commit.checkin.kind !== "unchanged") {
+        this.sql.exec("UPDATE agent SET checkin_local = ?", commit.checkin.kind === "off" ? "" : commit.checkin.time);
+        if (commit.checkin.kind === "off") {
+          this.sql.exec("UPDATE wakeup SET status = 'cancelled', closed_at = ? WHERE key = ? AND status = 'pending' AND kind = 'checkin'", now, CHECKIN_KEY);
+        }
       }
       if (commit.locale) this.sql.exec("UPDATE agent SET tz = ?, language = ?", commit.locale.tz, commit.locale.language);
       for (const r of commit.wakeupsRetime) {

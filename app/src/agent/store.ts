@@ -225,6 +225,12 @@ export const MESSAGE_WAIT_CEILING_MS = 6_000;
 type WaitingPlainMessage = { readonly receivedAt: EpochMs; readonly readyAt: EpochMs };
 export type PlainMessageStart = { readonly kind: "start" } | { readonly kind: "wait"; readonly at: EpochMs };
 
+export type UndoResult =
+  | { readonly kind: "none" }
+  | { readonly kind: "done"; readonly cancelled: number; readonly restored: number; readonly notes: number };
+
+type UndoTurnCols = { readonly id: number; readonly event_key: EventKey; readonly batch_keys: string; readonly cancelled_ids: string; readonly undone_at: EpochMs | null };
+
 export function plainMessageStart(messages: readonly WaitingPlainMessage[], now: EpochMs, canGrow = true): PlainMessageStart {
   if (messages.length === 0) return { kind: "start" };
   const first = messages[0];
@@ -1064,12 +1070,15 @@ export class AgentStore {
           JSON.stringify(replyBackfill),
         );
       }
+      const cancelledIds: WakeupId[] = [];
       for (const key of commit.wakeupsCancel) {
-        this.sql.exec(
-          "UPDATE wakeup SET status = 'cancelled', closed_at = ? WHERE key = ? AND status = 'pending' AND kind = 'reminder'",
-          now,
-          key,
-        );
+        const rows = this.sql
+          .exec<{ id: WakeupId }>("SELECT id FROM wakeup WHERE key = ? AND status = 'pending' AND kind = 'reminder'", key)
+          .toArray();
+        for (const row of rows) {
+          this.sql.exec("UPDATE wakeup SET status = 'cancelled', closed_at = ? WHERE id = ? AND status = 'pending'", now, row.id);
+          cancelledIds.push(row.id);
+        }
       }
       if (commit.checkin.kind !== "unchanged") {
         this.sql.exec("UPDATE agent SET checkin_local = ?", commit.checkin.kind === "off" ? "" : commit.checkin.time);
@@ -1089,6 +1098,15 @@ export class AgentStore {
       if (commit.admission) this.writeAdmission(commit.admission, now);
       for (const text of commit.notes) {
         this.sql.exec("INSERT INTO memory_note (text, created_at, event_key) VALUES (?, ?, ?)", text, now, firstKey);
+      }
+      if (commit.trigger.kind === "message" && (commit.wakeupsAdd.length > 0 || cancelledIds.length > 0 || commit.notes.length > 0)) {
+        this.sql.exec(
+          "INSERT OR IGNORE INTO undo_turn (event_key, batch_keys, cancelled_ids, created_at) VALUES (?, ?, ?, ?)",
+          firstKey,
+          JSON.stringify(commit.batchKeys),
+          JSON.stringify(cancelledIds),
+          now,
+        );
       }
       if (commit.reachability) {
         this.sql.exec("UPDATE agent SET status = ?, status_at = ?", commit.reachability.status, commit.reachability.at);
@@ -1482,6 +1500,96 @@ export class AgentStore {
       .exec<{ text: string }>("SELECT text FROM memory_note ORDER BY id DESC LIMIT ?", limit)
       .toArray()
       .map((n) => n.text);
+  }
+
+  undoLatest(now: EpochMs): UndoResult {
+    return this.tx(() => {
+      const latest = this.latestUndoTurn();
+      if (!latest || latest.undone_at !== null) return { kind: "none" };
+      const undone = this.applyUndo(latest, now);
+      this.sql.exec("UPDATE undo_turn SET undone_at = ? WHERE id = ?", now, latest.id);
+      return { kind: "done", ...undone };
+    });
+  }
+
+  private latestUndoTurn(): UndoTurnCols | null {
+    return this.sql
+      .exec<UndoTurnCols>("SELECT id, event_key, batch_keys, cancelled_ids, undone_at FROM undo_turn ORDER BY id DESC LIMIT 1")
+      .toArray()[0] ?? null;
+  }
+
+  private applyUndo(turn: UndoTurnCols, now: EpochMs): { readonly cancelled: number; readonly restored: number; readonly notes: number } {
+    const key = turn.event_key;
+    let cancelled = 0;
+    const added = this.sql
+      .exec<{ id: WakeupId }>("SELECT id FROM wakeup WHERE created_by = ? AND kind = 'reminder' AND status = 'pending'", key)
+      .toArray();
+    for (const w of added) {
+      this.sql.exec("UPDATE wakeup SET status = 'cancelled', closed_at = ? WHERE id = ? AND status = 'pending'", now, w.id);
+      cancelled += 1;
+    }
+
+    let restored = 0;
+    for (const id of fromJson<readonly WakeupId[]>(turn.cancelled_ids)) {
+      const w = this.sql
+        .exec<{ id: WakeupId; key: WakeupKey }>(
+          "SELECT id, key FROM wakeup WHERE id = ? AND kind = 'reminder' AND status = 'cancelled' AND due_at > ?",
+          id,
+          now,
+        )
+        .toArray()[0];
+      if (!w) continue;
+      const conflict = this.sql.exec("SELECT 1 FROM wakeup WHERE key = ? AND status = 'pending' LIMIT 1", w.key).toArray().length > 0;
+      if (conflict) continue;
+      this.sql.exec("UPDATE wakeup SET status = 'pending', closed_at = NULL WHERE id = ? AND status = 'cancelled' AND due_at > ?", w.id, now);
+      restored += 1;
+    }
+
+    const notes = this.sql.exec<{ id: number }>("SELECT id FROM memory_note WHERE event_key = ?", key).toArray().length;
+    this.sql.exec("DELETE FROM memory_note WHERE event_key = ?", key);
+    return { cancelled, restored, notes };
+  }
+
+  /** Queues the newest retryable person message again. Its own turn's reversible effects are undone first. */
+  retryLastMessage(now: EpochMs): boolean {
+    return this.tx(() => {
+      const rows = this.sql
+        .exec<{ event_key: EventKey; payload: string }>(
+          "SELECT event_key, payload FROM inbox WHERE kind = 'message' AND status IN ('done', 'failed') ORDER BY seq DESC",
+        )
+        .toArray();
+      for (const row of rows) {
+        let event: AgentEvent;
+        try {
+          event = fromJson<AgentEvent>(row.payload);
+        } catch {
+          continue;
+        }
+        if (
+          event.kind !== "message" ||
+          event.redacted === true ||
+          typeof event.text !== "string" ||
+          event.text.trim().length === 0 ||
+          event.text.trimStart().startsWith("/") ||
+          commandOf(event) !== null
+        ) {
+          continue;
+        }
+        this.undoForRetriedMessage(row.event_key, now);
+        this.insertInbox(eventKey.retry(crypto.randomUUID()), { kind: "message", text: event.text }, now, now);
+        return true;
+      }
+      return false;
+    });
+  }
+
+  private undoForRetriedMessage(messageKey: EventKey, now: EpochMs): void {
+    const latest = this.latestUndoTurn();
+    if (!latest || latest.undone_at !== null) return;
+    const batchKeys = fromJson<readonly EventKey[]>(latest.batch_keys);
+    if (!batchKeys.includes(messageKey)) return;
+    this.applyUndo(latest, now);
+    this.sql.exec("UPDATE undo_turn SET undone_at = ? WHERE id = ?", now, latest.id);
   }
 
   makeDue(key: WakeupKey, now: EpochMs): boolean {
@@ -2454,6 +2562,7 @@ export class AgentStore {
   private clearChat(): void {
     this.sql.exec("DELETE FROM outside_approval");
     this.sql.exec("DELETE FROM outside_write");
+    this.sql.exec("DELETE FROM undo_turn");
     this.sql.exec("DELETE FROM turn");
     this.sql.exec("UPDATE memory SET summary = '', through_turn_seq = 0, compaction_failures = 0, compaction_retry_at = 0");
     this.sql.exec("DELETE FROM inbox WHERE kind IN ('wakeup', 'checkin')");

@@ -86,6 +86,7 @@ import { checkinWakeup, fireAt, nextAlarm, planFiring, SCHEDULE, type PendingWak
 import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../policy/time";
 import { ADMISSION, inviteIn, planAdmission, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
 import { COMPACTION, compactionCommit, planCompaction } from "./compaction";
+import { CorrectionOverflow } from "./correct";
 import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, redactExportLinks, type ExportFile } from "./export";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
 import {
@@ -258,7 +259,7 @@ export class Agent extends DurableObject<Env> {
     });
   }
 
-  /** "stale": the person's last forget already covers this event, so nothing of it was stored. */
+  /** "stale": a privacy rule covers this event, so nothing of it was stored. */
   async enqueue(given: InboundEnvelope): Promise<"queued" | "duplicate" | "stale"> {
     const now = this.#deps.clock.now();
     const control = await this.#accountControl(given, now);
@@ -1262,10 +1263,20 @@ export class Agent extends DurableObject<Env> {
     const historyTrimmed = shown.historyLeftOut > 0 || ((served.kind === "ok" || served.kind === "failed") && served.trimmed);
     switch (served.kind) {
       case "ok": {
-        const commit = planTurn(served.value, shown);
-        const answered = served.call.box;
-        const seen = answered ? { id: answered.session, sentThrough: answered.sentThrough, memory: memoryHeldAfter(shown, commit) } : null;
-        return this.#commit(commit, shown, a.key, { kind: "served", costMicro: served.call.costMicro, historyTrimmed }, null, [], seen);
+        const turnCall = { kind: "served", costMicro: served.call.costMicro, historyTrimmed } as const;
+        const overflowingCorrections = new Set<number>();
+        for (;;) {
+          const commit = planTurn(served.value, shown, overflowingCorrections);
+          const answered = served.call.box;
+          const seen = answered && overflowingCorrections.size === 0
+            ? { id: answered.session, sentThrough: answered.sentThrough, memory: memoryHeldAfter(shown, commit) } : null;
+          try {
+            return this.#commit(commit, shown, a.key, turnCall, null, [], seen);
+          } catch (err) {
+            if (!(err instanceof CorrectionOverflow) || overflowingCorrections.has(err.index)) throw err;
+            overflowingCorrections.add(err.index);
+          }
+        }
       }
       case "failed":
         return this.#commit(planWithoutModel(shown, { kind: "model_failed" }), shown, a.key, { kind: "served", costMicro: served.call.costMicro, historyTrimmed });
@@ -2116,6 +2127,7 @@ export class Agent extends DurableObject<Env> {
         return this.#store.markSent(row.id, delivery.via, after, unaskedLog("sent", day), page?.next, delivery.providerMessages ?? []);
       case "retry":
       case "in_doubt": {
+        this.#store.blockUnconfirmedQuote(row.id, after);
         const at = (after + delivery.afterMs) as EpochMs;
         // A receipt that may have gone out isn't sent twice, since Telegram has no idempotency key; /forget status offers it.
         if (row.privacy === "receipt" && (delivery.kind === "in_doubt" || row.to.channel === "telegram")) {

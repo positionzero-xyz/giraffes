@@ -73,7 +73,7 @@ import {
   type WakeupKey,
 } from "../domain";
 import { erasePersonLedger, prepareLedgerErasure } from "../ledger/erase";
-import { d1Ledger, modelCallRow, type Ledger, type LogRow, type UnaskedStatus } from "../ledger/ledger";
+import { d1Ledger, modelCallRow, type Ledger, type LogRow, type OnboardingRoute, type OnboardingStep, type UnaskedStatus } from "../ledger/ledger";
 import { NOTICES, type KeyPageError } from "../notices";
 import { scripted, scriptedConnect, type ScriptedModel, type ScriptStep } from "../model/scripted";
 import { connect, type Connect } from "../model/client";
@@ -175,6 +175,18 @@ export type BillingDeps = {
 };
 
 const STAFF: Seat = { cohort: "staff", half: null, code: null, inviter: null };
+
+function onboardingRow(input: {
+  readonly id: string;
+  readonly agent: AgentKey;
+  readonly route: OnboardingRoute;
+  readonly step: OnboardingStep;
+  readonly language: Language;
+  readonly outcome: string;
+  readonly at: EpochMs;
+}): LogRow {
+  return { stream: "onboarding", ...input };
+}
 
 export type ConnectResult = { readonly ok: true; readonly provider: string; readonly model: string } | { readonly ok: false; readonly error: KeyPageError };
 
@@ -1011,7 +1023,7 @@ export class Agent extends DurableObject<Env> {
       { provider: d.provider, baseUrl: d.baseUrl, model: d.model, auth: d.auth, mode: probe.mode, sealed, hint: d.key.hint, capMicro, connectedAt: after },
       t.revision,
       { key: eventKey.access(`connected:${after}`), message: { texts: [text], note: text } },
-      [],
+      [onboardingRow({ id: `${a.key}|onboarding:key:saved|${after}`, agent: a.key, route: "key", step: "saved", language: a.language, outcome: "connected", at: after })],
       after,
       "answer",
       nonceHash,
@@ -1467,7 +1479,19 @@ export class Agent extends DurableObject<Env> {
       case "key": {
         const link = await this.#keyLink(view.language);
         if (link === null) return this.#reply(view, agent, t.keysOff);
-        if (!k) return this.#reply(view, agent, t.keyLink(link), t.keyLink(KEY_LINK_NOTE));
+        const item = view.batch.items[0];
+        const logs = [
+          onboardingRow({
+            id: `${agent}|${item.key}|onboarding:key:started`,
+            agent,
+            route: "key",
+            step: "started",
+            language: view.language,
+            outcome: "link",
+            at: item.receivedAt,
+          }),
+        ];
+        if (!k) return this.#reply(view, agent, t.keyLink(link), t.keyLink(KEY_LINK_NOTE), logs);
         const claudePlan = this.#store.claudePlan();
         const status = (l: string) =>
           [
@@ -1483,7 +1507,7 @@ export class Agent extends DurableObject<Env> {
             }),
             ...(k.health.kind === "resting" ? [t.keyResting] : []),
           ].join("\n");
-        return this.#reply(view, agent, status(link), status(KEY_LINK_NOTE));
+        return this.#reply(view, agent, status(link), status(KEY_LINK_NOTE), logs);
       }
       case "key_remove":
         return this.#reply(view, agent, this.#store.removeKey(k?.revision ?? null) ? t.keyRemoved : t.noKey);
@@ -1529,8 +1553,8 @@ export class Agent extends DurableObject<Env> {
     return this.#reply(view, agent, t.billingBusy);
   }
 
-  #reply(view: TurnView, agent: AgentKey, text: string, note: string = text): void {
-    this.#commit(planWithoutModel(view, { kind: "command", text, note }), view, agent, { kind: "none" });
+  #reply(view: TurnView, agent: AgentKey, text: string, note: string = text, logs: readonly LogRow[] = []): void {
+    this.#commit(planWithoutModel(view, { kind: "command", text, note }), view, agent, { kind: "none" }, null, logs);
   }
 
   async #standingNow(agent: AgentKey): Promise<{ readonly plan: Plan; readonly standing: Standing }> {
@@ -1676,8 +1700,26 @@ export class Agent extends DurableObject<Env> {
   async #boxReply(view: TurnView, agent: AgentKey, deps: BoxDeps | null, t: { readonly box: Box | null; readonly say: BoxSay }): Promise<void> {
     const message = deps && t.box ? await this.#boxMessage(deps, t.box, t.say) : boxMessage(t.say, view.language, null);
     const commit = planWithoutModel(view, { kind: "command", text: message.text, note: message.note });
-    this.#commit(commit, view, agent, { kind: "none" }, t.box);
-    this.#askBackupIfDue(this.#deps.clock.now(), "answer");
+    const now = this.#deps.clock.now();
+    const item = view.batch.items[0];
+    const before = this.#store.box();
+    const logs: LogRow[] = [];
+    if (t.box && (t.say === "setting_up" || t.say === "link")) {
+      logs.push(onboardingRow({
+        id: `${agent}|${item.key}|onboarding:claude:started`,
+        agent,
+        route: "claude",
+        step: "started",
+        language: view.language,
+        outcome: t.say,
+        at: item.receivedAt,
+      }));
+    }
+    if (t.box?.state === "signed_in" && before?.state !== "signed_in") {
+      logs.push(onboardingRow({ id: `${agent}|onboarding:claude:saved|${now}`, agent, route: "claude", step: "saved", language: view.language, outcome: "connected", at: now }));
+    }
+    this.#commit(commit, view, agent, { kind: "none" }, t.box, logs);
+    this.#askBackupIfDue(now, "answer");
   }
 
   async #boxMessage(deps: BoxDeps, box: Box, say: BoxSay): Promise<{ readonly text: string; readonly note: string }> {
@@ -1736,13 +1778,18 @@ export class Agent extends DurableObject<Env> {
 
   #saveBoxStep(box: Box, message: NoteMessage | null): void {
     const now = this.#deps.clock.now();
+    const before = this.#store.box();
+    const a = this.#agent();
+    const logs = box.state === "signed_in" && before?.state !== "signed_in"
+      ? [onboardingRow({ id: `${a.key}|onboarding:claude:saved|${now}`, agent: a.key, route: "claude", step: "saved", language: a.language, outcome: "connected", at: now })]
+      : [];
     if (box.state !== "reclaiming" || box.reason !== "failed") {
-      this.#store.applyBox(box, message, [], now, "background");
+      this.#store.applyBox(box, message, logs, now, "background");
       return;
     }
     this.ctx.storage.transactionSync(() => {
       this.#saveNeverServedRetirement(box);
-      this.#store.applyBox(box, message, [], now, "background");
+      this.#store.applyBox(box, message, logs, now, "background");
     });
   }
 

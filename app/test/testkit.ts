@@ -833,6 +833,7 @@ export function rewindForgetCommandSchema(sql: SqlStorage): void {
     DROP TABLE forget;
     ALTER TABLE box DROP COLUMN volume;
     ALTER TABLE box DROP COLUMN setup;
+    DROP TABLE IF EXISTS box_turn_month;
     DROP TABLE IF EXISTS line_message;
   `);
   const foundation = MIGRATIONS.findIndex((migration) => migration.includes("CREATE TABLE forget ("));

@@ -393,6 +393,7 @@ export class ModelAccess {
     const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools: AGENT_TOOLS }, req.claim);
     if (answer.kind === "fenced") return answer;
     if (answer.kind === "moved_on") return { kind: "next", transient: answer.transient, told: answer.told };
+    this.deps.store.recordBoxTurn(utcMonth(this.deps.clock.now()));
     const output = turnFromAgent(jsonOrNull(answer.reply.text));
     const attempt = readAttempt(output === null ? answer.reply : { ...answer.reply, text: JSON.stringify(output) }, BoxTurnOutputSchema);
     this.#log(route, "box", "settled", 0 as MicroUsd, 0 as MicroUsd, attempt);

@@ -23,6 +23,7 @@ const durable = {
   billing_event: { identity: "id", operational: "at" },
   box: { identity: "name url setup volume", operational: "one host state state_at link_sent_at signin_poll_until attempts next_at poll_at reclaim_at reclaim_reason retire_at image ensure_at" },
   box_session: { chat: "memory reply_backfill", identity: "id", operational: "one seen_seq" },
+  box_turn_month: { operational: "month turns" },
   checkout_session: { identity: "id event_key", operational: "created_at closed" },
   forget: {
     secret: "code reply_token reply_expires", identity: "op",

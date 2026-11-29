@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   assertNever,
-  CHANNEL_IDS, COHORTS, FACTS, TASK_KINDS, WAITLIST_REASONS,
+  CHANNEL_IDS, COHORTS, FACTS, LANGUAGES, TASK_KINDS, WAITLIST_REASONS,
   type AgentKey,
   type ChannelId,
   type EpochMs,
@@ -55,6 +55,11 @@ export type ActionRejection = (typeof ACTION_REJECTIONS)[number];
 export const UNASKED_STATUSES = ["sent", "dropped_budget", "dropped_blocked", "dropped_quota", "dropped_removed", "failed"] as const;
 export type UnaskedStatus = (typeof UNASKED_STATUSES)[number];
 
+export const ONBOARDING_ROUTES = ["claude", "key", "mistral"] as const;
+export type OnboardingRoute = (typeof ONBOARDING_ROUTES)[number];
+export const ONBOARDING_STEPS = ["started", "saved"] as const;
+export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
+
 const eventKind = z.enum(["message", "choice", "lifecycle", "wakeup", "checkin"]);
 const causeKind = z.enum([...eventKind.options, "prune"]);
 const identity = { id: z.string(), agent: z.custom<AgentKey>((v) => typeof v === "string") };
@@ -73,6 +78,10 @@ export const logSchema = z.discriminatedUnion("stream", [
     stream: z.literal("model_call"), ...identity, purpose: z.enum([...PURPOSES, "probe", "planning"]),
     backend: z.enum(BACKENDS).default("api"), status: z.enum(MODEL_CALL_STATUSES), estimateMicro: micro, costMicro: micro,
     inputTokens: integer, outputTokens: integer, cacheReadTokens: integer, cacheWriteTokens: integer, at,
+  }),
+  z.object({
+    stream: z.literal("onboarding"), ...identity, route: z.enum(ONBOARDING_ROUTES), step: z.enum(ONBOARDING_STEPS),
+    language: z.enum(LANGUAGES), outcome: z.string(), at,
   }),
   z.object({
     stream: z.literal("unasked"), ...identity, triggerKind: eventKind, status: z.enum(UNASKED_STATUSES),
@@ -209,6 +218,10 @@ function insertFor(db: D1Database, row: LogRow): D1PreparedStatement {
           row.cacheWriteTokens,
           row.at,
         );
+    case "onboarding":
+      return db
+        .prepare("INSERT INTO onboarding_event (id, agent_key, route, step, language, outcome, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING")
+        .bind(row.id, row.agent, row.route, row.step, row.language, row.outcome, row.at);
     case "unasked":
       return db
         .prepare(

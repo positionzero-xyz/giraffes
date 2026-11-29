@@ -2,7 +2,7 @@ import type { AgentKey } from "../domain";
 import type { SubscriptionId } from "../billing/plan";
 
 export const personLedgerTables = [
-  "action_rejection", "admission_log", "agent", "boxes", "feedback", "lifecycle", "model_call",
+  "action_rejection", "admission_log", "agent", "boxes", "feedback", "lifecycle", "model_call", "onboarding_event",
   "safety_incident", "survey_response", "task", "task_fact", "turn_log", "unasked_message",
 ] as const;
 

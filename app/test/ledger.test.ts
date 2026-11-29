@@ -1,9 +1,12 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { describe, expect, inject, test } from "vitest";
-import { COHORTS, HALVES, TASK_KINDS, type AgentKey, type EpochMs, type MicroUsd } from "../src/domain";
+import { COHORTS, HALVES, LANGUAGES, TASK_KINDS, type AgentKey, type EpochMs, type MicroUsd } from "../src/domain";
 import type { BoxName } from "../src/box/names";
 import { BOX_HOST_KINDS } from "../src/box/host";
-import { ACTION_REJECTIONS, BACKENDS, d1Ledger, MODEL_CALL_STATUSES, TURN_OUTCOMES, UNASKED_STATUSES, type LogRow } from "../src/ledger/ledger";
+import {
+  ACTION_REJECTIONS, BACKENDS, d1Ledger, MODEL_CALL_STATUSES, ONBOARDING_ROUTES, ONBOARDING_STEPS, TURN_OUTCOMES, UNASKED_STATUSES,
+  type LogRow,
+} from "../src/ledger/ledger";
 import { PURPOSES } from "../src/model/routes";
 import { UNASKED_PURPOSES } from "../src/agent/tasks";
 import { ADMISSION_CHANGES } from "../src/agent/admission";
@@ -107,6 +110,7 @@ describe("log shipping", () => {
         at,
       },
       { stream: "rejection", id: "p:dev:a|dev:1|0", agent: agent("a"), turnId: "p:dev:a|dev:1", reason: "bad_time", at },
+      { stream: "onboarding", id: "p:dev:a|setup", agent: agent("a"), route: "key", step: "started", language: "en", outcome: "link", at },
     ];
 
     await ledger.append(rows);
@@ -116,9 +120,10 @@ describe("log shipping", () => {
       `SELECT (SELECT COUNT(*) FROM agent) AS agents, (SELECT COUNT(*) FROM turn_log) AS turns,
               (SELECT COUNT(*) FROM unasked_message) AS unasked, (SELECT COUNT(*) FROM lifecycle) AS lifecycle,
               (SELECT COUNT(*) FROM model_call) AS calls, (SELECT COUNT(*) FROM action_rejection) AS rejections,
+              (SELECT COUNT(*) FROM onboarding_event) AS onboarding,
               (SELECT COUNT(*) FROM task) AS tasks, (SELECT COUNT(*) FROM task_fact WHERE completes = 1) AS completions`,
     ).first();
-    expect(counts).toEqual({ agents: 1, turns: 1, unasked: 1, lifecycle: 1, calls: 1, rejections: 1, tasks: 1, completions: 1 });
+    expect(counts).toEqual({ agents: 1, turns: 1, unasked: 1, lifecycle: 1, calls: 1, rejections: 1, onboarding: 1, tasks: 1, completions: 1 });
   });
 
   test("a row the ledger refuses fails the flush instead of vanishing", async () => {
@@ -199,6 +204,9 @@ describe("schema", () => {
       "model_call.purpose": [...PURPOSES, "probe", "planning"],
       "model_call.status": MODEL_CALL_STATUSES,
       "model_call.backend": BACKENDS,
+      "onboarding_event.route": ONBOARDING_ROUTES,
+      "onboarding_event.step": ONBOARDING_STEPS,
+      "onboarding_event.language": LANGUAGES,
       "boxes.host": BOX_HOST_KINDS,
       "unasked_message.status": UNASKED_STATUSES,
       "action_rejection.reason": ACTION_REJECTIONS,

@@ -213,7 +213,7 @@ describe("auth", () => {
   it("tells people how to check a sign-in if confirmation does not arrive", async () => {
     const page = await call("GET", "/signin");
     assert.ok(page.text.includes("If it doesn't arrive, send /claude in chat to check your sign-in. If Giraffe can't confirm it, you may get a new sign-in link."));
-    assert.ok(page.text.includes("ถ้ายังไม่ได้รับ ให้ส่ง /claude ในแชทเพื่อตรวจสอบการลงชื่อเข้าใช้ หาก Giraffe ยืนยันไม่ได้ อาจส่งลิงก์ลงชื่อเข้าใช้ใหม่"));
+    assert.ok(page.text.includes("ถ้ายังไม่ได้รับ ให้ส่ง /claude ในแชทเพื่อตรวจสอบการเข้าสู่ระบบ หาก Giraffe ยืนยันไม่ได้ อาจส่งลิงก์เข้าสู่ระบบใหม่"));
   });
 
   it("refuses to start without BOX_TOKEN", () => {

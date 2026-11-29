@@ -684,6 +684,9 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX IF NOT EXISTS export_link_expires ON export_link (expires_at);
   `,
+  `
+  ALTER TABLE wakeup ADD COLUMN time_zone TEXT;
+  `,
 ];
 
 export function migrate(storage: DurableObjectStorage): void {

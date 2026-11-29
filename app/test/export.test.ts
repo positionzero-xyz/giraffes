@@ -17,12 +17,16 @@ async function exportLink(c: DevChat): Promise<URL> {
 test("/export delivers one JSON file with the person's chat and saved data", async () => {
   const model = scripted([
     turn({
-      actions: [send("I saved it."), { type: "remember", note: "Tea without sugar" }, schedule("call-mom", "2099-11-04T18:00", "Call mom")],
+      actions: [
+        send("I saved it."),
+        { type: "remember", note: "Tea without sugar" },
+        { ...schedule("call-mom", "2099-11-04T18:00", "Call mom"), timeZone: "Europe/London" },
+      ],
       tasks: [propose("tea-trip", "A tea trip", "Visit the tea garden")],
     }),
   ]);
   const c = await devChat("export-contents", { model, at });
-  await c.say("Remember my tea and remind me to call at six.");
+  await c.say("Remember my tea and remind me to call at six London time.");
   await c.received();
   const link = await exportLink(c);
 
@@ -37,11 +41,13 @@ test("/export delivers one JSON file with the person's chat and saved data", asy
     version: 1,
     person: { channel: "dev", channelUserId: "export-contents" },
     chat: expect.arrayContaining([
-      expect.objectContaining({ role: "person", text: "Remember my tea and remind me to call at six." }),
+      expect.objectContaining({ role: "person", text: "Remember my tea and remind me to call at six London time." }),
       expect.objectContaining({ role: "agent", text: "I saved it." }),
     ]),
     notes: [expect.objectContaining({ text: "Tea without sugar" })],
-    reminders: expect.arrayContaining([expect.objectContaining({ key: "call-mom", note: "Call mom" })]),
+    reminders: expect.arrayContaining([
+      expect.objectContaining({ key: "call-mom", note: "Call mom", dueAt: "2099-11-04T18:00:00.000Z", timeZone: "Europe/London" }),
+    ]),
     tasks: [expect.objectContaining({ ref: "tea-trip", title: "A tea trip" })],
     settings: { language: "en", timeZone: "Asia/Bangkok", dailyCheckin: "09:00" },
     memory: { summary: "", throughTurnSeq: 0, updatedAt: null },

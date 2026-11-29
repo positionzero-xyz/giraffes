@@ -78,13 +78,32 @@ export type TaskCommit = {
 
 export const NO_TASKS: TaskCommit = { open: [], propose: null, facts: [] };
 
-export type AcceptReply = { readonly kind: "accepted"; readonly title: string } | { readonly kind: "plan_changed" };
+type TapRefusal = "plan_changed" | "plan_expired";
+
+export type AcceptReply = { readonly kind: "accepted"; readonly title: string } | { readonly kind: TapRefusal };
 
 export type TaskEffects = { readonly commit: TaskCommit; readonly replies: readonly AcceptReply[] };
 
 function withinAcceptWindow(sentAt: EpochMs | null, acceptedAt: EpochMs): boolean {
   const second = (t: EpochMs) => Math.floor(t / 1000);
   return sentAt !== null && second(sentAt) <= second(acceptedAt) && acceptedAt - sentAt <= TASKS.acceptWithinMs;
+}
+
+/** `at` is when the person tapped, which can be long before the turn that reads the tap runs. */
+export function tapOutcome(p: TappedProposal, at: EpochMs): "accept" | TapRefusal | "none" {
+  switch (p.status) {
+    case "accepted":
+      return "none";
+    case "superseded":
+      return "plan_changed";
+    case "closed":
+      return withinAcceptWindow(p.sentAt, at) ? "accept" : "none";
+    case "open":
+      if (withinAcceptWindow(p.sentAt, at)) return "accept";
+      return p.sentAt !== null && at - p.sentAt > TASKS.acceptWithinMs ? "plan_expired" : "plan_changed";
+    default:
+      return assertNever(p.status);
+  }
 }
 
 export const TASK_REJECTIONS = [
@@ -121,29 +140,13 @@ export function taskEffects(view: TaskView): TaskEffects {
     const named = e.choice.proposal;
     const p = view.tapped.find((x) => x.id === named);
     if (!p || decided.has(p.id)) continue;
-    const cause: FactCause = { key: item.key, kind: "choice", at: e.at };
-    const tapInWindow = withinAcceptWindow(p.sentAt, e.at);
-    if ((p.status === "open" || p.status === "closed") && !tapInWindow) {
-      decided.add(p.id);
-      if (p.status === "open") replies.push({ kind: "plan_changed" });
-      continue;
-    }
-    switch (p.status) {
-      case "open":
-        accept(p, "tap", cause);
-        replies.push({ kind: "accepted", title: titleOf(p.task) });
-        break;
-      case "closed":
-        accept(p, "tap", cause);
-        break;
-      case "superseded":
-        decided.add(p.id);
-        replies.push({ kind: "plan_changed" });
-        break;
-      case "accepted":
-        break;
-      default:
-        assertNever(p.status);
+    decided.add(p.id);
+    const outcome = tapOutcome(p, e.at);
+    if (outcome === "accept") {
+      accept(p, "tap", { key: item.key, kind: "choice", at: e.at });
+      if (p.status === "open") replies.push({ kind: "accepted", title: titleOf(p.task) });
+    } else if (outcome !== "none") {
+      replies.push({ kind: outcome });
     }
   }
 

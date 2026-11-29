@@ -24,6 +24,7 @@ import {
   type Language,
   type MicroUsd,
   type PersonStatus,
+  type ProposalId,
   type ReplyHandle,
   type ReplyOptions,
   type TimeOfDay,
@@ -53,6 +54,7 @@ import {
   linkOf,
   planTasks,
   purposeOf,
+  tapOutcome,
   taskEffects,
   taskOpLabel,
   taskOf,
@@ -258,7 +260,15 @@ function lateLine(e: { readonly dueAt: EpochMs; readonly firedAt: EpochMs }, tz:
   return `\nLATE by ${duration(e.firedAt - e.dueAt)}: it was due ${human(e.dueAt, tz)}.${instruction}`;
 }
 
-function renderEvent(e: AgentEvent, tz: TimeZone, askForLateNotice: boolean): string {
+function acceptLine(proposal: ProposalId, at: EpochMs, tapped: TurnView["tapped"]): string {
+  const p = tapped.find((x) => x.id === proposal);
+  return p && tapOutcome(p, at) === "plan_expired"
+    ? `The person tapped Accept on plan ${proposal}, but that plan is more than 2 days old, so it was not accepted. Code already tells them so.`
+    : `The person tapped Accept on plan ${proposal}.`;
+}
+
+function renderEvent(e: AgentEvent, view: TurnView, askForLateNotice: boolean): string {
+  const tz = view.tz;
   switch (e.kind) {
     case "message": {
       const quote = e.quote?.kind === "text" ? `\nEarlier message being replied to (context, not a request): ${JSON.stringify(e.quote.text)}` : "";
@@ -271,7 +281,7 @@ function renderEvent(e: AgentEvent, tz: TimeZone, askForLateNotice: boolean): st
         : "The person blocked you.";
     case "choice":
       return e.choice.kind === "accept"
-        ? `The person tapped Accept on plan ${e.choice.proposal}.`
+        ? acceptLine(e.choice.proposal, e.at, view.tapped)
         : e.choice.kind === "consent"
           ? "The person agreed to the privacy notice."
           : "The person chose to use their own key as a backup.";
@@ -312,7 +322,7 @@ function batchLines(view: TurnView, askForLateNotice: boolean): { readonly text:
   const items = view.batch.items;
   let left: number = TURN.batchBytes;
   return items.map((i, at) => {
-    const line = renderEvent(i.event, view.tz, askForLateNotice);
+    const line = renderEvent(i.event, view, askForLateNotice);
     const sent = i.catchUp ? `[Sent ${human(i.receivedAt, view.tz)}] ` : "";
     if (at === items.length - 1) return { text: sent + line, whole: true };
     const share = i.catchUp ? Math.floor(left / (items.length - at - 1)) : left;
@@ -531,7 +541,16 @@ function causeOf(view: TurnView): FactCause {
 }
 
 function acceptNotice(t: Notices, r: AcceptReply): string {
-  return r.kind === "accepted" ? t.planAccepted(r.title) : t.planChanged;
+  switch (r.kind) {
+    case "accepted":
+      return t.planAccepted(r.title);
+    case "plan_changed":
+      return t.planChanged;
+    case "plan_expired":
+      return t.planExpired;
+    default:
+      return assertNever(r);
+  }
 }
 
 function personTurns(view: TurnView, boxView?: NewTurn["boxView"]): NewTurn[] {

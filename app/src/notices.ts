@@ -61,6 +61,7 @@ export type Notices = {
 
   readonly planAccepted: (title: string) => string;
   readonly planChanged: string;
+  readonly planExpired: string;
   readonly acceptButton: string;
   readonly consentButton: string;
   readonly privacy: string;
@@ -269,6 +270,7 @@ const en: Notices = {
 
   planAccepted: (title) => `(Plan accepted: ${title}.)`,
   planChanged: "(That plan has changed since, so I didn't accept it. Tap Accept on the newest one.)",
+  planExpired: "(That plan is more than 2 days old, so I didn't start it. Ask me again if you still want it.)",
   acceptButton: "Accept plan",
   consentButton: "I'm 18+ and agree",
   privacy:
@@ -496,6 +498,7 @@ const th: Notices = {
 
   planAccepted: (title) => `(รับแผนแล้วค่ะ: ${title})`,
   planChanged: "(แผนนั้นเปลี่ยนไปแล้ว เลยยังไม่ได้รับไว้ค่ะ กดยอมรับที่แผนล่าสุดได้เลยนะคะ)",
+  planExpired: "(แผนนั้นเก่าเกิน 2 วันแล้ว เลยยังไม่ได้เริ่มค่ะ ถ้ายังอยากได้ บอกอีกครั้งได้เลยนะคะ)",
   acceptButton: "ยอมรับแผนนี้",
   consentButton: "อายุ 18+ และยอมรับ",
   privacy:

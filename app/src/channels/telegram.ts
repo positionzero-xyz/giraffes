@@ -1,6 +1,6 @@
 import { diagnostic } from "../diagnostics";
 import { z } from "zod";
-import { eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type Identity, type Language, type OutboundMessage } from "../domain";
+import { buttonData, eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type ForgetEpoch, type Identity, type Language, type OutboundMessage } from "../domain";
 import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, plainText, sameSecret, type ChannelAdapter, type Delivery, type OperatorAlertDelivery, type Received } from "./channel";
 
 const Chat = z.object({ id: z.number().int(), type: z.string() });
@@ -35,12 +35,14 @@ type TelegramEvent = { readonly chatId: number; readonly at: EpochMs; readonly e
 
 const MEDIA = ["photo", "sticker", "voice", "audio", "video", "video_note", "animation", "document", "location", "contact"] as const;
 
-function optionText(data: string, markup: z.infer<typeof InlineMarkup> | undefined): string | null {
-  const m = /^opt:([0-3])$/.exec(data);
+function optionReply(data: string, markup: z.infer<typeof InlineMarkup> | undefined): ChannelEvent | null {
+  const m = /^opt:([0-3])(?:@([1-9]\d{0,15}))?$/.exec(data);
   if (!m || !markup) return null;
   const index = Number(m[1]);
+  const epoch = Number(m[2] ?? 0);
+  if (!Number.isSafeInteger(epoch)) return null;
   const button = markup.inline_keyboard.flat()[index];
-  return button?.callback_data === data ? button.text : null;
+  return button?.callback_data === data ? { kind: "message", text: button.text, optionEpoch: epoch as ForgetEpoch } : null;
 }
 
 /** A tap carries no time of its own, so `now` stands in for it. */
@@ -49,8 +51,8 @@ function toEvent(u: Update, now: EpochMs): TelegramEvent | null {
   if (tap?.message?.chat.type === "private") {
     const b = tap.data === undefined ? null : parseButton(tap.data);
     if (b) return { chatId: tap.message.chat.id, at: now, event: { kind: "choice", choice: b.choice, at: now, ...(b.epoch === 0 ? {} : { epoch: b.epoch }) }, languageCode: tap.from?.language_code };
-    const text = tap.data === undefined ? null : optionText(tap.data, tap.message.reply_markup);
-    return text === null ? null : { chatId: tap.message.chat.id, at: now, event: { kind: "message", text }, languageCode: tap.from?.language_code };
+    const event = tap.data === undefined ? null : optionReply(tap.data, tap.message.reply_markup);
+    return event === null ? null : { chatId: tap.message.chat.id, at: now, event, languageCode: tap.from?.language_code };
   }
   const edited = u.edited_message !== undefined;
   const m = u.message ?? u.edited_message;
@@ -138,7 +140,7 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
       attachment?.kind === "button"
         ? [[{ text: attachment.button.label, callback_data: attachment.button.data }]]
         : attachment?.kind === "options"
-          ? attachment.options.map((text, i) => [{ text, callback_data: `opt:${i}` }])
+          ? attachment.options.map((text, i) => [{ text, callback_data: buttonData(`opt:${i}`, msg.optionEpoch ?? (0 as ForgetEpoch)) }])
           : null;
     try {
       const res = await fetch(`${api}/sendMessage`, {

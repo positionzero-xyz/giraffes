@@ -84,6 +84,8 @@ export type ChannelEvent =
       readonly redacted?: true;
       readonly edited?: true;
       readonly quote?: MessageQuote;
+      /** Set on Telegram option taps to the forget epoch of the button they came from. */
+      readonly optionEpoch?: ForgetEpoch;
     }
   | {
       readonly kind: "lifecycle";
@@ -162,6 +164,7 @@ export type OutboundMessage = {
   readonly button?: { readonly label: string; readonly data: string };
   /** Tappable answer options under the last text. A message with an action button shows that button instead. */
   readonly options?: ReplyOptions;
+  readonly optionEpoch?: ForgetEpoch;
   /** Never pushed: sent only on the reply token. Set for anyone not admitted, so strangers cost no billed sends. */
   readonly replyOnly?: boolean;
 };

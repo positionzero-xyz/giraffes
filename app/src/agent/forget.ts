@@ -19,7 +19,7 @@ export type ForgetState = {
 
 /**
  * The provider's own place for an event, read from the fields each channel fills in: LINE's signed event time, Telegram's
- * message date with its update_id, the dev channel's time. A Telegram tap carries no time of its own, so it has none and
+ * message date with its update_id, the dev channel's time. A Telegram action tap carries no time of its own, so it has none and
  * only the epoch its button names can let it through.
  */
 export function providerOrder(e: InboundEnvelope): ProviderOrder | null {
@@ -38,6 +38,7 @@ export function atOrBefore(o: ProviderOrder, cutoff: ProviderOrder): boolean {
 /** An event the person's last forget already covers, refused before its body is stored. */
 export function coveredByForget(e: InboundEnvelope, state: ForgetState): boolean {
   if (e.event.kind === "choice" && (e.event.epoch ?? 0) !== state.epoch) return true;
+  if (e.event.kind === "message" && e.event.optionEpoch !== undefined && e.event.optionEpoch !== state.epoch) return true;
   const order = providerOrder(e);
   return order !== null && state.cutoff !== null && atOrBefore(order, state.cutoff);
 }

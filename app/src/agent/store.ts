@@ -1708,7 +1708,7 @@ export class AgentStore {
           epoch: r.epoch,
           inDoubt: r.in_doubt === 1,
           ...button(r.choice, agent.language, epoch),
-          ...(options ? { options } : {}),
+          ...(options ? { options, optionEpoch: epoch } : {}),
           ...(r.in_doubt === 0 && r.reply_token !== null && r.reply_expires !== null
             ? { reply: { token: r.reply_token, expiresAt: r.reply_expires } } : {}),
         };

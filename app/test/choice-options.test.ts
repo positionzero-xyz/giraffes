@@ -1,9 +1,10 @@
+import { env, runInDurableObject } from "cloudflare:test";
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { lineChannel } from "../src/channels/line";
 import { telegramChannel } from "../src/channels/telegram";
 import type { EpochMs, Identity, OutboundMessage, OutboxId } from "../src/domain";
-import { chat, devChat, postTelegramUpdate, scripted, send, turn } from "./testkit";
+import { advancePastQuietWindow, chat, devChat, postTelegramUpdate, scripted, send, turn } from "./testkit";
 
 type Seen = { url: string; headers: Headers; body: unknown };
 
@@ -175,6 +176,30 @@ describe("choice options on Telegram", () => {
     }
   });
 
+  test("a Telegram option token in the wrong button position is ignored", async () => {
+    stubFetch(() => Response.json({ ok: true, result: true }));
+    const received = await telegram().receive(
+      tgWebhook({
+        update_id: 44,
+        callback_query: {
+          id: "cb44",
+          from,
+          message: {
+            message_id: 9,
+            date,
+            chat: privateChat,
+            reply_markup: {
+              inline_keyboard: [[{ text: "Sunday", callback_data: "opt:1" }], [{ text: "Saturday", callback_data: "opt:0" }]],
+            },
+          },
+          data: "opt:1",
+        },
+      }),
+    );
+
+    expect(received).toEqual({ kind: "accepted", envelopes: [], ignored: 1 });
+  });
+
   test("an action button wins when a message also has options", async () => {
     const seen = stubFetch(() => Response.json({ ok: true, result: {} }));
 
@@ -254,4 +279,68 @@ describe("choice options from the model", () => {
     expect(await c.received()).toEqual(["Booked."]);
     model.assertDone();
   });
+});
+
+test("a Telegram tap after /forget ignores erased options and accepts new ones", async () => {
+  const user = 777000335;
+  const oldOption = "Private option from old chat";
+  const newOption = "New appointment";
+  const model = scripted([
+    turn({ actions: [send("Choose an old option.")], options: ["Saturday", oldOption] }),
+    turn({ actions: [send("Choose a new option.")], options: ["Sunday", newOption] }),
+    chat("Booked."),
+  ]);
+  const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+  const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
+  const seen = stubFetch(() => Response.json({ ok: true, result: true }));
+  const adapter = telegram();
+  await runInDurableObject(stub, (agent) => agent.withDeps({
+    channels: { line: c.channel, dev: c.channel, telegram: { receive: adapter.receive, deliver: adapter.deliver } },
+  }));
+  vi.spyOn(Date, "now").mockImplementation(c.clock.now);
+
+  await c.say("What are my options?");
+  const oldDate = Math.floor(c.clock.now() / 1000);
+  const oldKeyboard = keyboard();
+  c.clock.set((c.clock.now() + 2000) as EpochMs);
+  await c.say("/forget all");
+  expect((await c.snapshot()).outbox.every((row) => row.options === undefined)).toBe(true);
+
+  await tap(21051, oldDate, oldKeyboard);
+  const rows = await runInDurableObject(stub, (_, state) =>
+    state.storage.sql.exec("SELECT event_key FROM inbox WHERE event_key = ?", "tg:21051").toArray());
+  expect({
+    modelCalls: model.calls.length,
+    inboxRows: rows.length,
+    restoredText: (await c.snapshot()).turns.some((item) => item.text === oldOption),
+  }).toEqual({ modelCalls: 1, inboxRows: 0, restoredText: false });
+
+  await c.say("What are my new options?");
+  await tap(21052, Math.floor(c.clock.now() / 1000), keyboard());
+  expect(model.calls[2]?.user).toContain(`Person: ${newOption}`);
+  model.assertDone();
+
+  type Keyboard = { inline_keyboard: { text: string; callback_data: string }[][] };
+
+  function keyboard(): Keyboard {
+    const sent = seen.findLast(({ url }) => url.endsWith("/sendMessage"));
+    return (sent?.body as { reply_markup: Keyboard }).reply_markup;
+  }
+
+  async function tap(updateId: number, date: number, replyMarkup: Keyboard) {
+    const button = replyMarkup.inline_keyboard[1][0];
+    const at = c.clock.now();
+    const response = await postTelegramUpdate({
+      update_id: updateId,
+      callback_query: {
+        id: `cb${updateId}`,
+        from: { id: user, is_bot: false, first_name: "Pim" },
+        message: { message_id: updateId, date, chat: { id: user, type: "private" }, reply_markup: replyMarkup },
+        data: button.callback_data,
+      },
+    });
+    expect(response.status).toBe(200);
+    advancePastQuietWindow(c.clock, button.text, at);
+    await c.settle();
+  }
 });

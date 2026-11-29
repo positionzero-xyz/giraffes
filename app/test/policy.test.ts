@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, test } from "vitest";
 import { COMPACTION, CompactionOutputSchema, planCompaction } from "../src/agent/compaction";
-import { COMPACTION_SYSTEM, TURN_SYSTEM } from "../src/agent/prompt";
+import { AGENT_SYSTEM, COMPACTION_SYSTEM, TURN_SYSTEM } from "../src/agent/prompt";
 import { TASKS } from "../src/agent/tasks";
 import { AGENT_TOOLS, planTurn, planWithoutModel, TURN, TurnOutputSchema, type Batch, type InboxItem, type TurnOutput, type TurnView } from "../src/agent/turn";
 import {
@@ -160,6 +160,7 @@ function output(actions: TurnOutput["actions"], lateNotice?: string): TurnOutput
 const schedule = (key: string, when: string, asked = true) =>
   ({ type: "schedule_wakeup", key, at: when, note: `note ${key}`, asked, task: "" }) as const;
 const send = (text: string) => ({ type: "send", text }) as const;
+const sendDraft = (text: string) => ({ type: "send_draft", text }) as const;
 
 let nextId = 1;
 function reminder(key: string, dueAt: EpochMs, origin: "person" | "agent" = "person"): PendingWakeup {
@@ -178,6 +179,7 @@ describe("agent tools", () => {
     expect(schedule.required).toEqual(["key", "at", "note", "asked", "task"]);
     expect(Object.keys(schedule.properties)).toEqual(["key", "at", "note", "asked", "task", "repeat"]);
     expect(AGENT_TOOLS.map((t) => [t.name, (t.inputSchema as { required: string[] }).required])).toEqual([
+      ["send_draft", ["text"]],
       ["schedule_wakeup", ["key", "at", "note", "asked", "task"]],
       ["cancel_wakeup", ["key"]],
       ["set_checkin", ["time"]],
@@ -409,6 +411,34 @@ describe("caps", () => {
   });
 });
 
+describe("drafts", () => {
+  test("a draft send keeps its full text in its own outbound text, with chat separate", () => {
+    const draft = "d".repeat(2_000);
+    const commit = planTurn(output([sendDraft(draft), send("Want it shorter?")]), view());
+    expect(commit.outbound?.texts).toEqual([draft, "Want it shorter?"]);
+  });
+
+  test("an ordinary send of 2,000 characters is still clipped to 600 next to a draft", () => {
+    const commit = planTurn(output([sendDraft("draft"), send("x".repeat(2_000))]), view());
+    expect(commit.outbound?.texts[0]).toBe("draft");
+    expect(commit.outbound?.texts[1]).toHaveLength(TURN.maxTextChars);
+    expect(commit.outbound?.texts[1].endsWith("…")).toBe(true);
+  });
+
+  test("a draft of 4,000 characters is clipped to 3,500 and logged too_long", () => {
+    const commit = planTurn(output([sendDraft("d".repeat(4_000))]), view());
+    expect(commit.outbound?.texts[0]).toHaveLength(3_500);
+    expect(commit.outbound?.texts[0].endsWith("…")).toBe(true);
+    expect(commit.rejected).toEqual([{ action: "send_draft", reason: "too_long" }]);
+  });
+
+  test("a draft send counts toward the send cap", () => {
+    const commit = planTurn(output([sendDraft("draft"), send("one"), send("two"), send("three")]), view());
+    expect(commit.outbound?.texts).toEqual(["draft", "one", "two"]);
+    expect(commit.rejected).toEqual([{ action: "send", reason: "too_many_sends" }]);
+  });
+});
+
 describe("lateness", () => {
   test("exactly one hour is on time; a minute more is late", () => {
     expect(isLate({ dueAt: at("2026-11-04T09:00Z"), firedAt: at("2026-11-04T10:00Z") })).toBe(false);
@@ -631,6 +661,13 @@ describe("alarm and compaction", () => {
   test("the turn prompt says a pending key can't be scheduled again", () => {
     expect(TURN_SYSTEM).not.toContain("is ignored");
     expect(TURN_SYSTEM).toContain("Scheduling a key that is still pending is rejected.");
+  });
+
+  test("the prompts tell the model to keep copyable drafts alone in one draft send", () => {
+    for (const prompt of [TURN_SYSTEM, AGENT_SYSTEM]) {
+      expect(prompt).toContain("put only that text in one send_draft");
+      expect(prompt).toContain("no greeting, no quotes around it and no follow-up question inside it");
+    }
   });
 
   test("system prompts are byte-stable constants", () => {

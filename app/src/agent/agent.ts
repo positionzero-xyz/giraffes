@@ -2075,7 +2075,9 @@ export class Agent extends DurableObject<Env> {
           return this.#store.drop(row.id, "failed", after, [], "sending");
         }
         if (row.attempts + 1 < MAX_DELIVERY_ATTEMPTS) {
-          return delivery.kind === "in_doubt" ? this.#store.rescheduleInDoubt(row.id, at) : this.#store.reschedule(row.id, at, "sending");
+          const rest = delivery.sentTexts === undefined ? undefined : texts.slice(delivery.sentTexts);
+          const remaining = rest !== undefined && rest.length > 0 ? rest : undefined;
+          return delivery.kind === "in_doubt" ? this.#store.rescheduleInDoubt(row.id, at, remaining) : this.#store.reschedule(row.id, at, "sending", remaining);
         }
         diagnostic("delivery_exhausted");
         return this.#store.drop(row.id, "failed", after, unaskedLog("failed", day), "sending");

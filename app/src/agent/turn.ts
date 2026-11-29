@@ -68,6 +68,7 @@ export const TURN = {
   maxBatchMessages: 10,
   maxSendsPerTurn: 3,
   maxTextChars: 600,
+  maxDraftChars: 3_500,
   maxNoteBytes: 300,
   /** The newest message is always shown whole; the earlier ones in its batch are cut to these. */
   messageBytes: 2_000,
@@ -88,6 +89,7 @@ const atMostBytes = (n: number) => `At most ${n} bytes of UTF-8: about ${n} Engl
 
 const ActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("send"), text: z.string().min(1).describe(atMost(TURN.maxTextChars)) }),
+  z.object({ type: z.literal("send_draft"), text: z.string().min(1).describe(atMost(TURN.maxDraftChars)) }),
   z.object({
     type: z.literal("schedule_wakeup"),
     key: Slug,
@@ -124,6 +126,7 @@ const TaskOpSchema = z.object({
 });
 
 const AGENT_ACTIONS: Readonly<Partial<Record<z.infer<typeof ActionSchema>["type"], string>>> = {
+  send_draft: "Send one draft the person will copy elsewhere, with no chat around it.",
   schedule_wakeup: "Schedule a reminder, or a routine the person asked for, in their local time.",
   cancel_wakeup: "Cancel a pending wake-up by its key. Cancelling a routine's key ends the routine.",
   set_checkin: "Move the daily check-in to HH:MM in the person's local time, or turn it off with null.",
@@ -604,7 +607,7 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   const first = trigger(view);
   const intent = intentOf(first);
   const pending = new Map<WakeupKey, NewWakeup>(view.pending.map((w) => [w.key, w]));
-  const sends: string[] = [];
+  const sends: { text: string; draft: boolean }[] = [];
   const notes: string[] = [];
   const cancelled = new Map<WakeupKey, NewWakeup>();
   const adds = new Map<WakeupKey, ReminderAdd>();
@@ -651,9 +654,13 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   for (const a of cancelsFirst) {
     switch (a.type) {
       case "send":
-        if (sends.length < sendCap) sends.push(fit(a.text, TURN.maxTextChars, "send"));
-        else reject("send", "too_many_sends", false);
+      case "send_draft": {
+        const draft = a.type === "send_draft";
+        const max = draft ? TURN.maxDraftChars : TURN.maxTextChars;
+        if (sends.length < sendCap) sends.push({ text: fit(a.text, max, a.type), draft });
+        else reject(a.type, "too_many_sends", false);
         break;
+      }
       case "schedule_wakeup": {
         const origin = wakeupOrigin(first.kind, a.asked);
         const note = fitBytes(a.note, TURN.maxNoteBytes, actionLabel(a));
@@ -730,22 +737,32 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   const agentTexts = [...sends];
   const late = lateTrigger(view);
   let lateNotice: string | null = null;
+  let lateNeedsOwnText = false;
   if (late && agentTexts.length > 0) {
     const written = out.lateNotice?.trim();
     lateNotice = written ? fit(written, TURN.maxLateNoticeChars, "late_notice") : t.lateFallback(human(late.dueAt, view.tz));
-    agentTexts[0] = `${lateNotice}\n${agentTexts[0]}`;
+    if (agentTexts[0].draft) lateNeedsOwnText = true;
+    else agentTexts[0] = { ...agentTexts[0], text: `${lateNotice}\n${agentTexts[0].text}` };
   }
   const noticeText = (agentTexts.length > 0 || intent === "reply") && notices.size > 0 ? [...notices].join("\n") : null;
   if (noticeText !== null && agentTexts.length >= sendCap) {
-    agentTexts.pop();
-    rejected.push({ action: "send", reason: "too_many_sends" });
+    const dropped = agentTexts.pop();
+    rejected.push({ action: dropped?.draft ? "send_draft" : "send", reason: "too_many_sends" });
   }
   const plan = tasks.propose?.text ?? null;
-  const said = [...agentTexts, ...(noticeText === null ? [] : [noticeText]), ...(plan === null ? [] : [plan])];
+  const said = [
+    ...agentTexts,
+    ...(noticeText === null ? [] : [{ text: noticeText, draft: false }]),
+    ...(plan === null ? [] : [{ text: plan, draft: false }]),
+  ];
   const requestedReminder = said.length === 0 ? textWithoutModel(view, null) : null;
-  const texts = requestedReminder === null ? said : [requestedReminder];
-  const [lead, ...rest] = texts;
-  const delivered = view.batch.items[0].catchUp && lead !== undefined ? [`${t.catchUp}\n${lead}`, ...rest] : texts;
+  const texts = requestedReminder === null ? said : [{ text: requestedReminder, draft: false }];
+  const catchUp = view.batch.items[0].catchUp ? t.catchUp : null;
+  const lead = texts[0];
+  const prefix = lead?.draft ? [...(catchUp === null ? [] : [catchUp]), ...(lateNeedsOwnText && lateNotice !== null ? [lateNotice] : [])] : [];
+  const withCatchUp = catchUp !== null && lead !== undefined && !lead.draft ? [{ ...lead, text: `${catchUp}\n${lead.text}` }, ...texts.slice(1)] : texts;
+  const parts = prefix.length > 0 ? [{ text: prefix.join("\n"), draft: false }, ...withCatchUp] : withCatchUp;
+  const delivered = parts.map((part) => part.text);
 
   const effects = lifecycleEffects(view);
   const ensureCheckin = checkin.kind === "set" ? checkinNext : checkinSetting === null ? null : effects.ensureCheckin;
@@ -753,8 +770,8 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   const turns = personTurns(view, input);
   const note = said.length > 0 ? triggerNote(first, view.tz) : null;
   if (note !== null) turns.push({ role: "note", text: note, at: view.now, eventKey: view.batch.items[0].key, boxView: batchWhole(view)[0] === true ? input : undefined });
-  for (const [i, text] of agentTexts.entries()) {
-    turns.push({ role: "agent", text, at: view.now, eventKey: view.batch.items[0].key, boxView: { kind: "reply", notice: i === 0 ? lateNotice : null } });
+  for (const [i, part] of agentTexts.entries()) {
+    turns.push({ role: "agent", text: part.text, at: view.now, eventKey: view.batch.items[0].key, boxView: { kind: "reply", notice: i === 0 ? lateNotice : null } });
   }
   if (noticeText !== null) turns.push({ role: "note", text: noticeText, at: view.now, eventKey: view.batch.items[0].key });
   if (plan !== null) turns.push({ role: "agent", text: plan, at: view.now, eventKey: view.batch.items[0].key, boxView: { kind: "reply", notice: null } });

@@ -116,20 +116,16 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
     }
   }
 
-  /**
-   * Telegram's sendMessage has no idempotency key, so a crash after a send succeeds but before the row is
-   * marked sent re-sends it on recovery.
-   */
-  async function send(msg: OutboundMessage): Promise<OperatorAlertDelivery> {
+  async function sendOne(msg: OutboundMessage, text: string, button: OutboundMessage["button"]): Promise<OperatorAlertDelivery> {
     try {
       const res = await fetch(`${api}/sendMessage`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           chat_id: msg.to.channelUserId,
-          text: plainText(msg.texts.join("\n\n")),
+          text: plainText(text),
           link_preview_options: { is_disabled: true },
-          ...(msg.button ? { reply_markup: { inline_keyboard: [[{ text: msg.button.label, callback_data: msg.button.data }]] } } : {}),
+          ...(button ? { reply_markup: { inline_keyboard: [[{ text: button.label, callback_data: button.data }]] } } : {}),
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -154,6 +150,20 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
     } catch (err) {
       return { kind: "retry", afterMs: CHANNEL_RETRY_MS, detail: String(err) };
     }
+  }
+
+  /**
+   * Telegram's sendMessage has no idempotency key, so a crash after a send succeeds but before the row is
+   * marked sent re-sends it on recovery. A refusal after earlier texts names their count, so the queue retries only the rest.
+   */
+  async function send(msg: OutboundMessage): Promise<OperatorAlertDelivery> {
+    for (const [i, text] of msg.texts.entries()) {
+      const result = await sendOne(msg, text, i === msg.texts.length - 1 ? msg.button : undefined);
+      if (result.kind === "sent") continue;
+      if ((result.kind === "retry" || result.kind === "in_doubt") && i > 0) return { ...result, sentTexts: i };
+      return result;
+    }
+    return { kind: "sent", via: "push" };
   }
 
   return {

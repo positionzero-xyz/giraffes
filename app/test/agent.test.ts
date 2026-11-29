@@ -1182,6 +1182,38 @@ describe("delivery", () => {
     expect(c.channel.delivered.map((d) => [d.text, d.via])).toEqual([["Hi!", "push"]]);
   });
 
+  test("a Telegram retry after a later bubble sends only the undelivered rest", async () => {
+    const model = scripted([turn({ actions: [send("first bubble"), send("second bubble")] })]);
+    const c = await devChat("tg-partial-retry", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    const real = telegramChannel({ botToken: "123:abc", webhookSecret: "tg-webhook-secret" });
+    const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
+    await runInDurableObject(stub, (agent) => agent.withDeps({ channels: { line: c.channel, telegram: real, dev: c.channel } }));
+
+    const texts: string[] = [];
+    let calls = 0;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { text?: string };
+      if (body.text === undefined) return Response.json({ ok: true, result: {} });
+      calls += 1;
+      texts.push(body.text);
+      return calls === 2
+        ? Response.json({ ok: false, error_code: 429, parameters: { retry_after: 1 } }, { status: 429 })
+        : Response.json({ ok: true, result: {} });
+    });
+    try {
+      await c.say("hello");
+      expect(texts).toEqual(["first bubble", "second bubble"]);
+
+      await c.advanceTo("2099-11-04T10:01");
+
+      expect(texts).toEqual(["first bubble", "second bubble", "second bubble"]);
+      expect((await c.snapshot()).outbox.map((row) => row.status)).toEqual(["sent"]);
+      model.assertDone();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   test.each([
     { channel: "line", user: "U00000000000000000000000000000003", key: (n: number) => eventKey.line(`timeout-${n}`) },
     { channel: "telegram", user: "777000111", key: (n: number) => eventKey.telegram(900000 + n) },

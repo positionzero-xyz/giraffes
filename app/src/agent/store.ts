@@ -1786,12 +1786,20 @@ export class AgentStore {
    * Each delivery write names the state it expects the row in: `pending` before a send, `sending` after one. A row a forget
    * dropped meanwhile is in neither, so a late result can't put it back in the queue or block the channel.
    */
-  reschedule(id: OutboxId, readyAt: EpochMs, expect: "pending" | "sending"): void {
-    this.sql.exec("UPDATE outbox SET status = 'pending', ready_at = ? WHERE id = ? AND status = ?", readyAt, id, expect);
+  reschedule(id: OutboxId, readyAt: EpochMs, expect: "pending" | "sending", remainingTexts?: readonly string[]): void {
+    if (remainingTexts === undefined) {
+      this.sql.exec("UPDATE outbox SET status = 'pending', ready_at = ? WHERE id = ? AND status = ?", readyAt, id, expect);
+    } else {
+      this.sql.exec("UPDATE outbox SET status = 'pending', ready_at = ?, texts = ? WHERE id = ? AND status = ?", readyAt, JSON.stringify(remainingTexts), id, expect);
+    }
   }
 
-  rescheduleInDoubt(id: OutboxId, readyAt: EpochMs): void {
-    this.sql.exec("UPDATE outbox SET status = 'pending', ready_at = ?, in_doubt = 1 WHERE id = ? AND status = 'sending'", readyAt, id);
+  rescheduleInDoubt(id: OutboxId, readyAt: EpochMs, remainingTexts?: readonly string[]): void {
+    if (remainingTexts === undefined) {
+      this.sql.exec("UPDATE outbox SET status = 'pending', ready_at = ?, in_doubt = 1 WHERE id = ? AND status = 'sending'", readyAt, id);
+    } else {
+      this.sql.exec("UPDATE outbox SET status = 'pending', ready_at = ?, in_doubt = 1, texts = ? WHERE id = ? AND status = 'sending'", readyAt, JSON.stringify(remainingTexts), id);
+    }
   }
 
   drop(id: OutboxId, reason: "budget" | "blocked" | "quota" | "failed" | "removed", now: EpochMs, logs: readonly LogRow[], expect: "pending" | "sending"): void {

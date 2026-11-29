@@ -490,26 +490,30 @@ describe("Telegram typing", () => {
 describe("Telegram delivery", () => {
   const msg = outbound({ to: { channel: "telegram", channelUserId: "777000111" } });
 
-  test("a row's texts go out as one message, so a retry after flood control repeats nothing", async () => {
-    let limited = false;
-    const accepted: Seen[] = [];
-    stubFetch((s) => {
-      if (!limited && JSON.stringify(s.body).includes("(note)")) {
-        limited = true;
-        return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 1 } }, { status: 429 });
-      }
-      accepted.push(s);
-      return Response.json({ ok: true, result: {} });
+  test("a row's texts go out as separate messages in order, so a draft can stand alone", async () => {
+    const seen = stubFetch(() => Response.json({ ok: true, result: {} }));
+
+    expect(await telegram().deliver(msg, NOW)).toEqual({ kind: "sent", via: "push" });
+
+    expect(seen.map((s) => [s.url, s.body])).toEqual([
+      ["https://api.telegram.org/bot123:abc/sendMessage", { chat_id: "777000111", text: "Done.", link_preview_options: { is_disabled: true } }],
+      ["https://api.telegram.org/bot123:abc/sendMessage", { chat_id: "777000111", text: "(note)", link_preview_options: { is_disabled: true } }],
+    ]);
+  });
+
+  test("flood control after an earlier text reports how many texts went out", async () => {
+    let calls = 0;
+    const seen = stubFetch(() => {
+      calls += 1;
+      return calls === 1
+        ? Response.json({ ok: true, result: {} })
+        : Response.json({ ok: false, error_code: 429, parameters: { retry_after: 1 } }, { status: 429 });
     });
 
-    let delivery = await telegram().deliver(msg, NOW);
-    expect(delivery).toMatchObject({ kind: "retry", afterMs: 1000 });
-    delivery = await telegram().deliver(msg, NOW);
+    const delivery = await telegram().deliver(msg, NOW);
 
-    expect(delivery).toEqual({ kind: "sent", via: "push" });
-    expect(accepted.map((s) => [s.url, s.body])).toEqual([["https://api.telegram.org/bot123:abc/sendMessage", {
-      chat_id: "777000111", text: "Done.\n\n(note)", link_preview_options: { is_disabled: true },
-    }]]);
+    expect(delivery).toMatchObject({ kind: "retry", afterMs: 1000, sentTexts: 1 });
+    expect(seen.map((s) => (s.body as { text: string }).text)).toEqual(["Done.", "(note)"]);
   });
 
   test.each(LANGUAGES)("the longest row a turn can produce fits one Telegram message, in %s", (lang) => {
@@ -539,15 +543,15 @@ describe("Telegram delivery", () => {
   test("Markdown in a reply reaches Telegram as plain text, with no literal asterisks or link syntax", async () => {
     const seen = stubFetch(() => Response.json({ ok: true, result: {} }));
     await telegram().deliver({ ...msg, texts: ["It's **x** today.", "See [t](https://example.com) or [https://example.org](https://example.org)."] }, NOW);
-    expect(seen[0].body).toMatchObject({ text: "It's x today.\n\nSee t (https://example.com) or https://example.org." });
+    expect(seen.map((s) => (s.body as { text: string }).text)).toEqual(["It's x today.", "See t (https://example.com) or https://example.org."]);
   });
 
-  test("a button goes out as one inline button under the message", async () => {
+  test("a button goes out as one inline button under the last message", async () => {
     const seen = stubFetch(() => Response.json({ ok: true, result: {} }));
     await telegram().deliver({ ...msg, button: { label: "Accept plan", data: "a:7.1" } }, NOW);
-    expect(seen[0].body).toEqual({
+    expect(seen[1].body).toEqual({
       chat_id: "777000111",
-      text: "Done.\n\n(note)",
+      text: "(note)",
       link_preview_options: { is_disabled: true },
       reply_markup: { inline_keyboard: [[{ text: "Accept plan", callback_data: "a:7.1" }]] },
     });

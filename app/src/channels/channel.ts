@@ -13,8 +13,8 @@ export type Received =
 
 export type Delivery =
   | { readonly kind: "sent"; readonly via: "reply" | "push"; readonly providerMessages?: readonly ProviderMessageReference[] }
-  | { readonly kind: "retry"; readonly afterMs: number; readonly detail: string }
-  | { readonly kind: "in_doubt"; readonly afterMs: number; readonly detail: string }
+  | { readonly kind: "retry"; readonly afterMs: number; readonly detail: string; readonly sentTexts?: number }
+  | { readonly kind: "in_doubt"; readonly afterMs: number; readonly detail: string; readonly sentTexts?: number }
   | { readonly kind: "failed"; readonly detail: string }
   | { readonly kind: "recipient_gone" }
   /** `live` turned false before a later request of this delivery, which was then not sent. */

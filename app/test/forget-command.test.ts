@@ -95,6 +95,31 @@ const codeOf = (page: string): string => {
 };
 
 describe("replies after a forget", () => {
+  test.each([false, true])("a held dev message is answered once after confirmation (list reopened: %s)", async (reopen) => {
+    const model = scripted([chat("Tomorrow looks sunny.")]);
+    const c = await devChat(`held-weather-${reopen}`, { model, at: "2099-11-04T10:00" });
+    const [page] = await say(c, "/forget");
+    const weather = "What's the weather today?";
+    c.clock.set((c.clock.now() + 1000) as EpochMs);
+    const held = { id: "weather", at: c.clock.now() };
+    await c.say(weather, held);
+    expect(await c.received()).toEqual([en.reviewOpen(codeOf(page))]);
+
+    let code = codeOf(page);
+    if (reopen) {
+      const [replacement] = await say(c, "/forget");
+      code = codeOf(replacement);
+    }
+    expect(model.calls).toHaveLength(0);
+    expect(await say(c, `/forget ${code} done`)).toEqual([receipt({ deleted: [[]] }), "Tomorrow looks sunny."]);
+    expect(model.calls[0]?.user).toContain(`Person: ${weather}`);
+
+    await c.say(weather, held);
+    expect(await c.received()).toEqual([]);
+    expect(model.calls).toHaveLength(1);
+    model.assertDone();
+  });
+
   test("a Telegram reply cannot bring a forgotten message into the prompt", async () => {
     const user = 10502;
     const oldText = `I saved ${MARKER}.`;
@@ -172,7 +197,7 @@ describe("replies after a forget", () => {
     model.assertDone();
   });
 
-  test("a reply held while a forget is open loses its stored quote text when the forget finishes, while still being answered and deduplicated", async () => {
+  test.each([false, true])("a held reply is answered without its forgotten quote and deduplicated (list reopened: %s)", async (reopen) => {
     const user = 10503;
     const model = scripted([
       turn({ actions: [{ type: "remember", note: MARKER }, send(`I saved ${MARKER}.`)] }),
@@ -196,7 +221,7 @@ describe("replies after a forget", () => {
     };
     expect((await postTelegramUpdate(heldUpdate)).status).toBe(200);
     await c.settle();
-    expect(await c.received()).toEqual([en.held]);
+    expect(await c.received()).toEqual([en.reviewOpen(codeOf(page))]);
     expect(await sql(c, "SELECT status FROM inbox WHERE event_key = 'tg:10521'")).toEqual([{ status: "pending" }]);
     await sql(
       c,
@@ -209,7 +234,8 @@ describe("replies after a forget", () => {
     );
 
     await c.advanceTo("2099-11-04T10:01");
-    expect(await say(c, `/forget ${codeOf(page)} 1`)).toEqual([receipt({ deleted: [[1]] }), "That list is gone now."]);
+    const currentPage = reopen ? (await say(c, "/forget"))[0] : page;
+    expect(await say(c, `/forget ${codeOf(currentPage)} 1`)).toEqual([receipt({ deleted: [[1]] }), "That list is gone now."]);
 
     expect(model.calls).toHaveLength(2);
     expect(model.calls[1].user).toContain("Person: What is this list?");
@@ -217,7 +243,7 @@ describe("replies after a forget", () => {
     expect(model.calls[1].user).not.toContain("Earlier message being replied to");
     expect(await holding(c, MARKER)).toEqual([]);
     expect(await sql(c, "SELECT event_key, status, payload FROM inbox WHERE event_key IN ('tg:10520', 'tg:10521') ORDER BY event_key")).toEqual([
-      { event_key: "tg:10520", status: "done", payload: JSON.stringify({ kind: "message", text: "Earlier done reply" }) },
+      { event_key: "tg:10520", status: "done", payload: reopen ? "{}" : JSON.stringify({ kind: "message", text: "Earlier done reply" }) },
       { event_key: "tg:10521", status: "done", payload: JSON.stringify({ kind: "message", text: "What is this list?" }) },
     ]);
 
@@ -228,7 +254,7 @@ describe("replies after a forget", () => {
     model.assertDone();
   });
 
-  test("if stripping stored inbox quotes fails when a forget finishes, no receipt is sent until it succeeds", async () => {
+  test("if stripping a held quote fails after reopening the list, the receipt and reply wait for the retry", async () => {
     const user = 10504;
     const model = scripted([
       turn({ actions: [{ type: "remember", note: MARKER }, send(`I saved ${MARKER}.`)] }),
@@ -251,13 +277,14 @@ describe("replies after a forget", () => {
       },
     })).status).toBe(200);
     await c.settle();
-    expect(await c.received()).toEqual([en.held]);
+    expect(await c.received()).toEqual([en.reviewOpen(codeOf(page))]);
 
+    const [replacement] = await say(c, "/forget");
     await sql(c, "CREATE TRIGGER fail_strip_inbox_quote BEFORE UPDATE OF payload ON inbox BEGIN SELECT RAISE(ABORT, 'cannot strip inbox quote'); END");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await c.advanceTo("2099-11-04T10:01");
-      const first = await say(c, `/forget ${codeOf(page)} 1`);
+      const first = await say(c, `/forget ${codeOf(replacement)} 1`);
       await c.advanceTo("2099-11-04T10:05");
       const whileFailing = [...first, ...(await c.received())];
       expect(whileFailing).toEqual([en.erasing]);
@@ -843,8 +870,8 @@ describe("delivery of the forget's own messages", () => {
 describe("a forget left open", () => {
   test("reminds the person a few times, answers /forget status, and keeps ordinary chat held", async () => {
     const { c } = await seeded("open-review");
-    await say(c, "/forget");
-    expect(await say(c, "what's the weather?")).toEqual([en.held]);
+    const [page] = await say(c, "/forget");
+    expect(await say(c, "what's the weather?")).toEqual([en.reviewOpen(codeOf(page))]);
     await c.advanceTo("2099-11-09T10:00");
     const reminders = await c.received();
     expect(reminders.length).toBeGreaterThanOrEqual(1);

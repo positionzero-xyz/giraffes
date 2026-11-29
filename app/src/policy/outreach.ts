@@ -27,10 +27,13 @@ export function admitUnasked(input: {
   readonly dailyBudget: number;
   readonly status: PersonStatus;
   readonly inQuotaReserve: boolean;
+  readonly allowQuiet?: boolean;
 }): UnaskedVerdict {
   if (input.status === "blocked") return { verdict: "drop", reason: "blocked" };
-  const until = quietUntil(input.now, input.tz);
-  if (until !== null) return { verdict: "defer", until };
+  if (!input.allowQuiet) {
+    const until = quietUntil(input.now, input.tz);
+    if (until !== null) return { verdict: "defer", until };
+  }
   if (input.inQuotaReserve) return { verdict: "drop", reason: "quota" };
   const today = localDate(input.now, input.tz);
   if (input.admittedDay === today) return { verdict: "send", day: today };

@@ -95,7 +95,7 @@ function itemText(sql: SqlStorage, item: SavedItem, a: AgentRow): string {
       return lines.join("\n");
     }
     case "setting":
-      return item.id === 1 ? `${t.language}: ${a.language}` : item.id === 2 ? `${t.zone}: ${a.tz}` : `${t.checkin}: ${a.checkinLocal}`;
+      return item.id === 1 ? `${t.language}: ${a.language}` : item.id === 2 ? `${t.zone}: ${a.tz}` : `${t.checkin}: ${a.checkinLocal ?? "off"}`;
   }
 }
 

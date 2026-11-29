@@ -44,7 +44,7 @@ import {
   type NewWakeup,
   type PendingWakeup,
 } from "../policy/schedule";
-import { parseTimeZone, toLocal, weekday } from "../policy/time";
+import { parseTimeOfDay, parseTimeZone, toLocal, weekday } from "../policy/time";
 import {
   NO_TASKS,
   TASKS,
@@ -101,6 +101,10 @@ const ActionSchema = z.discriminatedUnion("type", [
       .describe("Only for a routine the person asked for: daily, weekdays (Monday to Friday) or weekly (the weekday of at). Omit for a one-off."),
   }),
   z.object({ type: z.literal("cancel_wakeup"), key: Slug }),
+  z.object({
+    type: z.literal("set_checkin"),
+    time: z.string().nullable().describe('The daily check-in time as HH:MM in the person\'s local time, or null to turn daily check-ins off'),
+  }),
   z.object({ type: z.literal("remember"), note: z.string().min(1).describe(atMostBytes(TURN.maxNoteBytes)) }),
   z.object({ type: z.literal("quiet") }),
   z.object({
@@ -122,6 +126,7 @@ const TaskOpSchema = z.object({
 const AGENT_ACTIONS: Readonly<Partial<Record<z.infer<typeof ActionSchema>["type"], string>>> = {
   schedule_wakeup: "Schedule a reminder, or a routine the person asked for, in their local time.",
   cancel_wakeup: "Cancel a pending wake-up by its key. Cancelling a routine's key ends the routine.",
+  set_checkin: "Move the daily check-in to HH:MM in the person's local time, or turn it off with null.",
   remember: "Keep a durable note about the person that will matter in a week.",
   set_locale: "Set the person's IANA time zone and the language of code-written notices.",
   forget: "The person asked you to forget, delete or stop remembering something. Code then tells them how to choose what goes; nothing else you do this turn is kept.",
@@ -222,7 +227,7 @@ export type TurnView = TaskView & {
   readonly language: Language;
   readonly status: PersonStatus;
   readonly statusAt: EpochMs;
-  readonly checkinLocal: TimeOfDay;
+  readonly checkinLocal: TimeOfDay | null;
   readonly summary: string;
   readonly notes: readonly string[];
   /** The newest turns not yet in the summary. */
@@ -321,7 +326,12 @@ const newSection = (view: TurnView, askForLateNotice: boolean) => {
   return keep("New", lines);
 };
 const conversationLines = (rows: readonly TurnRow[], tz: TimeZone): string[] => rows.map((r) => `[${human(r.at, tz)}] ${SPEAKER[r.role]} ${r.text}`);
-const nowSection = (view: TurnView) => keep("Now", [`${human(view.now, view.tz)} (${weekday(view.now, view.tz)}), ${view.tz}`, `Language for notices: ${view.language}`]);
+const nowSection = (view: TurnView) =>
+  keep("Now", [
+    `${human(view.now, view.tz)} (${weekday(view.now, view.tz)}), ${view.tz}`,
+    `Language for notices: ${view.language}`,
+    `Current daily check-in setting: ${view.checkinLocal ?? "off"}`,
+  ]);
 const lookAhead = (view: TurnView): PromptSection[] => [
   keep("Pending wake-ups", view.pending.length ? view.pending.map((w) => renderPending(w, view.tz)) : ["(none)"]),
   keep("Open tasks", view.openTasks.length ? view.openTasks.map(renderTask) : ["(none)"]),
@@ -423,6 +433,8 @@ export type ReminderAdd = NewReminder & { readonly task: TaskTarget | null };
 
 export type Reachability = { readonly status: PersonStatus; readonly at: EpochMs };
 
+export type CheckinChange = { readonly kind: "unchanged" } | { readonly kind: "off" } | { readonly kind: "set"; readonly time: TimeOfDay };
+
 export type TurnCommit = {
   readonly batchKeys: readonly [EventKey, ...EventKey[]];
   readonly outcome: TurnOutcome;
@@ -433,6 +445,7 @@ export type TurnCommit = {
   readonly wakeupsAdd: readonly ReminderAdd[];
   readonly wakeupsRetime: readonly { readonly key: WakeupKey; readonly dueAt: EpochMs }[];
   readonly locale: { readonly tz: TimeZone; readonly language: Language } | null;
+  readonly checkin: CheckinChange;
   readonly notes: readonly string[];
   readonly tasks: TaskCommit;
   /** The event that caused this turn, which the store records as the cause of the facts it adds. */
@@ -538,7 +551,7 @@ function lifecycleEffects(view: TurnView): Pick<TurnCommit, "reachability" | "en
   const none = { reachability: null, ensureCheckin: null };
   const reachable = (at: EpochMs) => ({
     reachability: { status: "active" as const, at },
-    ensureCheckin: mayspend(view.admission) ? checkinWakeup(view.now, view.tz, view.checkinLocal) : null,
+    ensureCheckin: mayspend(view.admission) && view.checkinLocal !== null ? checkinWakeup(view.now, view.tz, view.checkinLocal) : null,
   });
   switch (e.kind) {
     case "message":
@@ -597,6 +610,7 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   const adds = new Map<WakeupKey, ReminderAdd>();
   const askedFor = new Set<WakeupKey>();
   const rejected: { action: string; reason: ActionRejection }[] = [];
+  let checkin: CheckinChange = { kind: "unchanged" };
   const notices = new Set<string>();
   const reject = (action: string, reason: ActionRejection, tellPerson: boolean) => {
     rejected.push({ action, reason });
@@ -630,7 +644,7 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   const sendCap = TURN.maxSendsPerTurn - (tasks.propose ? 1 : 0);
 
   for (const a of out.actions.slice(TURN.maxActions)) {
-    reject(actionLabel(a), "too_many_actions", a.type === "cancel_wakeup" || a.type === "set_locale" || (a.type === "schedule_wakeup" && a.asked));
+    reject(actionLabel(a), "too_many_actions", a.type === "cancel_wakeup" || a.type === "set_checkin" || a.type === "set_locale" || (a.type === "schedule_wakeup" && a.asked));
   }
   if (setLocale && zone === null) reject("set_locale", "bad_zone", true);
   const cancelsFirst = [...actions.filter((a) => a.type === "cancel_wakeup"), ...actions.filter((a) => a.type !== "cancel_wakeup")];
@@ -665,6 +679,16 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
         cancelled.set(key, current);
         break;
       }
+      case "set_checkin": {
+        const time = a.time === null ? null : parseTimeOfDay(a.time);
+        if (a.time !== null && time === null) {
+          rejected.push({ action: "set_checkin", reason: "bad_time" });
+          notices.add(t.checkinBadTime);
+        } else {
+          checkin = time === null ? { kind: "off" } : { kind: "set", time };
+        }
+        break;
+      }
       case "remember":
         notes.push(fitBytes(a.note, TURN.maxNoteBytes, "remember"));
         break;
@@ -691,12 +715,17 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
     pending.delete(key);
     reject(`schedule_wakeup:${key}`, "limit", askedFor.has(key));
   }
-  const wakeupsRetime =
-    view.tz === given.tz
-      ? []
-      : [...pending.values()]
-          .filter((w) => !adds.has(w.key))
-          .map((w) => ({ key: w.key, dueAt: retime(w, given.tz, view.tz, view.now, view.checkinLocal) }));
+  const checkinSetting = checkin.kind === "set" ? checkin.time : checkin.kind === "off" ? null : view.checkinLocal;
+  const checkinNext = checkin.kind === "set" ? checkinWakeup(view.now, view.tz, checkin.time) : null;
+  const wakeupsRetime: { key: WakeupKey; dueAt: EpochMs }[] = [];
+  if (view.tz !== given.tz) {
+    for (const w of pending.values()) {
+      if (adds.has(w.key) || (w.kind === "checkin" && checkin.kind !== "unchanged")) continue;
+      const dueAt = retime(w, given.tz, view.tz, view.now, checkinSetting);
+      if (dueAt !== null) wakeupsRetime.push({ key: w.key, dueAt });
+    }
+  }
+  if (checkinNext !== null) wakeupsRetime.push({ key: CHECKIN_KEY, dueAt: checkinNext.dueAt });
 
   const agentTexts = [...sends];
   const late = lateTrigger(view);
@@ -719,6 +748,7 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   const delivered = view.batch.items[0].catchUp && lead !== undefined ? [`${t.catchUp}\n${lead}`, ...rest] : texts;
 
   const effects = lifecycleEffects(view);
+  const ensureCheckin = checkin.kind === "set" ? checkinNext : checkinSetting === null ? null : effects.ensureCheckin;
   const input = { kind: "input" } as const;
   const turns = personTurns(view, input);
   const note = said.length > 0 ? triggerNote(first, view.tz) : null;
@@ -733,7 +763,7 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
   const locale = setLocale ? { tz: view.tz, language } : null;
   const changedTasks = tasks.open.length > 0 || tasks.facts.length > 0;
   const acted =
-    texts.length > 0 || adds.size > 0 || cancelled.size > 0 || notes.length > 0 || effects.reachability !== null || locale !== null || changedTasks;
+    texts.length > 0 || adds.size > 0 || cancelled.size > 0 || notes.length > 0 || effects.reachability !== null || locale !== null || checkin.kind !== "unchanged" || changedTasks;
   const link = linkOf(view, tasks, out.about);
   return {
     batchKeys: batchKeys(view),
@@ -744,10 +774,12 @@ export function planTurn(out: TurnOutput, given: TurnView): TurnCommit {
     wakeupsAdd: [...adds.values()],
     wakeupsRetime,
     locale,
+    checkin,
     notes,
     tasks,
     trigger: causeOf(view),
-    ...effects,
+    reachability: effects.reachability,
+    ensureCheckin,
     admission: null,
     rejected,
   };
@@ -880,6 +912,7 @@ export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit
     wakeupsAdd: [],
     wakeupsRetime: [],
     locale: null,
+    checkin: { kind: "unchanged" },
     notes: [],
     tasks: fx.commit,
     trigger: causeOf(view),
@@ -900,6 +933,7 @@ function planAdmissionTurn(view: TurnView, why: Extract<NoModelReason, { kind: "
     wakeupsAdd: [],
     wakeupsRetime: [],
     locale: null,
+    checkin: { kind: "unchanged" },
     notes: [],
     tasks: NO_TASKS,
     trigger: causeOf(view),

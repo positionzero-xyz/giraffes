@@ -101,12 +101,13 @@ export function checkinWakeup(after: EpochMs, tz: TimeZone, checkinLocal: TimeOf
 }
 
 /** A reminder keeps its local wall time in the new zone; the check-in moves to its next local time there. */
-export function retime(w: NewWakeup, from: TimeZone, to: TimeZone, now: EpochMs, checkinLocal: TimeOfDay): EpochMs {
-  return w.kind === "checkin" ? checkinWakeup(now, to, checkinLocal).dueAt : fromLocal(toLocal(w.dueAt, from), to);
+export function retime(w: NewWakeup, from: TimeZone, to: TimeZone, now: EpochMs, checkinLocal: TimeOfDay | null): EpochMs | null {
+  if (w.kind !== "checkin") return fromLocal(toLocal(w.dueAt, from), to);
+  return checkinLocal === null ? null : checkinWakeup(now, to, checkinLocal).dueAt;
 }
 
 export function fireAt(w: { readonly origin: PendingWakeup["origin"]; readonly dueAt: EpochMs }, tz: TimeZone): EpochMs {
-  if (w.origin === "person") return w.dueAt;
+  if (w.origin === "person" || w.origin === "system") return w.dueAt;
   return quietUntil(w.dueAt, tz) ?? w.dueAt;
 }
 
@@ -124,7 +125,7 @@ export function planFiring(
   now: EpochMs,
   tz: TimeZone,
   status: PersonStatus,
-  checkinLocal: TimeOfDay,
+  checkinLocal: TimeOfDay | null,
   due: readonly PendingWakeup[],
 ): Firing[] {
   const firings: Firing[] = [];
@@ -162,7 +163,7 @@ export function planFiring(
           wakeup: w,
           key: eventKey.checkin(day),
           event: { kind: "checkin", day, dueAt: w.dueAt, firedAt: now },
-          next: checkinWakeup(now, tz, checkinLocal),
+          next: checkinLocal === null ? null : checkinWakeup(now, tz, checkinLocal),
         });
         break;
       }

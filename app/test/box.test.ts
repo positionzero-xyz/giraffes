@@ -976,23 +976,23 @@ describe("a turn on the person's own Claude Code session", () => {
     expect((await c.snapshot()).tasks[0].status).toBe("completed");
   });
 
-  test("an Accept tap 49 hours after the plan leaves it open", async () => {
+  test("an Accept tap 49 hours after the plan says it is too old and leaves it open", async () => {
     const c = await planProposed("tap-49");
 
     await c.advanceTo("2099-11-06T10:00");
     await c.tap("a:1.1");
 
-    expect(await c.received()).toEqual([NOTICE.planChanged]);
+    expect(await c.received()).toEqual([NOTICE.planExpired]);
     expect((await c.snapshot()).tasks[0].status).toBe("open");
   });
 
-  test("an Accept tap days later leaves the plan open", async () => {
+  test("an Accept tap days later says the plan is too old and leaves it open", async () => {
     const c = await planProposed("late-plan");
 
     await c.advanceTo("2099-11-07T10:00");
     await c.tap("a:1.1");
 
-    expect(await c.received()).toEqual([NOTICE.planChanged]);
+    expect(await c.received()).toEqual([NOTICE.planExpired]);
     expect((await c.snapshot()).tasks[0].status).toBe("open");
   });
 

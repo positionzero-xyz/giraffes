@@ -79,6 +79,20 @@ describe("accepting a plan", () => {
     expect(fx).toEqual({ commit: NO_TASKS, replies: [{ kind: "plan_changed" }] });
   });
 
+  test("a tap more than 48 hours after the plan was sent records nothing and says the plan is too old", () => {
+    const old = { ...tapped("open"), sentAt: (NOW - TASKS.acceptWithinMs - 1) as EpochMs };
+    expect(taskEffects(view({ event: tap("7.1"), tapped: [old] }))).toEqual({ commit: NO_TASKS, replies: [{ kind: "plan_expired" }] });
+    const superseded = { ...old, status: "superseded" as const };
+    expect(taskEffects(view({ event: tap("7.1"), tapped: [superseded] })).replies).toEqual([{ kind: "plan_changed" }]);
+  });
+
+  test("a tap on a plan with no send time, or stamped before it was sent, records nothing and isn't called too old", () => {
+    const unsent = { ...tapped("open"), sentAt: null };
+    expect(taskEffects(view({ event: tap("7.1"), tapped: [unsent] }))).toEqual({ commit: NO_TASKS, replies: [{ kind: "plan_changed" }] });
+    const early = { ...tapped("open"), sentAt: (NOW + 1_000) as EpochMs };
+    expect(taskEffects(view({ event: tap("7.1"), tapped: [early] }))).toEqual({ commit: NO_TASKS, replies: [{ kind: "plan_changed" }] });
+  });
+
   test("a tap on a closed task's proposal is recorded, and the task's final status keeps it from completing", () => {
     const fx = taskEffects(view({ event: tap("7.1"), openTasks: [], tapped: [tapped("closed", "closed")] }));
     expect(fx.commit.facts.map((f) => [f.target, f.fact.kind])).toEqual([[{ id: 7 }, "plan_accepted"]]);

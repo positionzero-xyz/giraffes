@@ -124,6 +124,7 @@ describe("the onboarding funnel", () => {
 
   test("a setup that is never saved counts only its start", async () => {
     await onboardingEvent("open-start", "p:dev:open", "claude", "started", "th", START);
+    await turnCall("open-other-turn", "p:dev:open", START + 2 * MINUTE);
 
     expect(await gate("claude", "th")).toMatchObject({ started: 1, saved: 0, replied_10m: 0, replied_10m_rate: 0 });
   });

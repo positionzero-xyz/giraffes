@@ -19,13 +19,19 @@ WITH routes(route) AS (VALUES ('claude'), ('key'), ('mistral')),
        WHERE step = 'started'
        GROUP BY agent_key, route, language
      ),
-     funnel AS (
+     saved AS (
        SELECT s.agent_key, s.route, s.language, s.started_at,
               (SELECT MIN(e.at) FROM onboarding_event e
-                WHERE e.agent_key = s.agent_key AND e.route = s.route AND e.step = 'saved' AND e.at >= s.started_at) AS saved_at,
-              (SELECT MIN(m.at) FROM model_call m
-                WHERE m.agent_key = s.agent_key AND m.purpose = 'turn' AND m.status IN ('settled', 'usage_missing') AND m.at >= s.started_at) AS replied_at
+                WHERE e.agent_key = s.agent_key AND e.route = s.route AND e.step = 'saved' AND e.at >= s.started_at) AS saved_at
        FROM starts s
+     ),
+     funnel AS (
+       SELECT s.agent_key, s.route, s.language, s.started_at, s.saved_at,
+              CASE WHEN s.saved_at IS NULL THEN NULL ELSE
+                (SELECT MIN(m.at) FROM model_call m
+                  WHERE m.agent_key = s.agent_key AND m.purpose = 'turn' AND m.status IN ('settled', 'usage_missing') AND m.at >= s.saved_at)
+              END AS replied_at
+       FROM saved s
      ),
      counted AS (
        SELECT r.route, l.language,

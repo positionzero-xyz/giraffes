@@ -42,6 +42,7 @@ describe("/undo", () => {
       turn({ actions: [schedule("tea", "2099-11-05T09:00", "Drink tea"), remember("Likes tea"), send("Done.")] }),
     ]);
     const thai = await devChat("undo-plain-th", { model: thaiModel, at: "2099-11-04T10:00", channel: "line" });
+    await thai.consent();
     await thai.say("remember tea");
     await thai.received();
     await thai.say("ยกเลิกเมื่อกี้");

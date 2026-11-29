@@ -17,7 +17,7 @@ import { costOf } from "../src/policy/spend";
 import { fromLocal, toLocal } from "../src/policy/time";
 import type { Env } from "../src/config";
 import worker from "../src/worker";
-import { cancel, chat, devChat, hold, local, memoryLedger, postTelegramUpdate, quiet, rewindCorrectionSchema, rewindForgetCommandSchema, routine, schedule, scripted, send, throws, turn, wall, type DevChat } from "./testkit";
+import { cancel, chat, devChat, hold, local, memoryLedger, NOTICE_URL, postTelegramUpdate, quiet, rewindCorrectionSchema, rewindForgetCommandSchema, routine, schedule, scripted, send, throws, turn, wall, type DevChat } from "./testkit";
 
 const NOTICE = NOTICES.en;
 const inputThatSpendsTheCap = (DEV_CAP_MICRO * 1_000_000) / HAIKU_5_5.inputPerM;
@@ -143,6 +143,7 @@ describe("conversation", () => {
   test("a reply quote reaches the model as context, not as the person's new words", async () => {
     const model = scripted([chat("Moved it to 5.")]);
     const c = await devChat("quote-telegram", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
 
     await c.event({ kind: "message", text: "move this to 5", quote: { kind: "text", text: "I'll remind you at 4.", at: local("2099-11-04T09:59") } });
 
@@ -154,6 +155,7 @@ describe("conversation", () => {
   test("an edited message reaches the model marked as a correction", async () => {
     const model = scripted([chat("Changed to 5.")]);
     const c = await devChat("edit-telegram", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
 
     await c.event({ kind: "message", text: "actually, make it 5", edited: true });
 
@@ -164,6 +166,7 @@ describe("conversation", () => {
   test("an edited command word still reaches the model as a correction", async () => {
     const model = scripted([chat("What would you like me to forget?")]);
     const c = await devChat("edit-command", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
 
     await c.event({ kind: "message", text: "/forget", edited: true });
 
@@ -177,8 +180,9 @@ describe("conversation", () => {
       model,
       at: "2099-11-04T10:00",
       channel: "line",
-      deliveries: [{ kind: "sent", providerMessages: [{ id: "461230966842064897", position: 0 }] }],
+      deliveries: [{ kind: "sent" }, { kind: "sent", providerMessages: [{ id: "461230966842064897", position: 0 }] }],
     });
+    await c.consent();
 
     await c.say("remind me at 4");
     expect(await c.received()).toEqual(["I'll remind you at 4."]);
@@ -191,6 +195,7 @@ describe("conversation", () => {
   test("an unknown LINE quote id reaches the turn with no quoted text", async () => {
     const model = scripted([chat("I need a little more context.")]);
     const c = await devChat("quote-line-unknown", { model, at: "2099-11-04T10:00", channel: "line" });
+    await c.consent();
 
     await c.event({ kind: "message", text: "move this to 5", quote: { kind: "reference", id: "461230966842064897" } });
 
@@ -204,6 +209,7 @@ describe("working on it", () => {
   test.each(["telegram", "line"] as const)("on %s, the person sees a reply being made until it is sent, refreshed for a long turn", async (channel) => {
     const model = scripted([hold(chat("Here's your day."))]);
     const c = await devChat("ida", { model, at: "2099-11-04T10:00", channel });
+    await c.consent();
 
     await c.post("what's on today?");
     c.clock.set(plusMs(c.clock.now(), MESSAGE_QUIET_WINDOW_MS));
@@ -225,6 +231,7 @@ describe("working on it", () => {
   test("a check-in nobody asked for shows nothing", async () => {
     const model = scripted([chat("Hi!"), chat("Morning! Anything on today?")]);
     const c = await devChat("jon", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     await c.say("hi");
     const shownByReply = c.channel.shown.length;
     expect(shownByReply).toBeGreaterThan(0);
@@ -652,6 +659,7 @@ describe("routines", () => {
       ...texts.map(chat),
     ]);
     const c = await devChat("routine-outage", { model, at: "2099-11-04T09:30", channel });
+    await c.consent();
     await c.say("Set up my routines.");
     const adapter = channel === "line"
       ? lineChannel({ channelSecret: "test", accessToken: "test" })
@@ -668,7 +676,7 @@ describe("routines", () => {
     try {
       await c.advanceTo("2099-11-04T20:00");
       const outbox = (await c.snapshot()).outbox;
-      expect(outbox.map((row) => [row.texts[0], row.status])).toEqual(texts.map((text) => [text, "sent"]));
+      expect(outbox.slice(1).map((row) => [row.texts[0], row.status])).toEqual(texts.map((text) => [text, "sent"]));
       expect(requests).toBe(12);
       model.assertDone();
     } finally {
@@ -1054,9 +1062,10 @@ describe("time zone and language", () => {
     expect(await c.received()).toEqual(["ตั้งให้แล้วค่ะ\n(อ่านเวลานั้นไม่ออก เลยยังไม่ได้ตั้งเตือนให้ค่ะ)"]);
   });
 
-  test("a LINE person's fixed notices are in Thai from the first message", async () => {
+  test("a LINE person's fixed notices are in Thai from their first message after consent", async () => {
     const model = scripted([throws(), throws(), throws()]);
     const c = await devChat("U0123456789abcdef0123456789abcdef", { model, at: "2099-11-04T10:00", channel: "line" });
+    await c.consent();
 
     await c.say("สวัสดี");
 
@@ -1082,27 +1091,29 @@ describe("time zone and language", () => {
   }
 
   test.each([
-    { text: "/start", code: "th", notice: /^ต้องมี AI/ },
-    { text: "สวัสดี", code: "TH-th", notice: /^ต้องมี AI/ },
-    { text: "/key", code: "th", notice: /^ใส่ API key/ },
-    { text: "/key", code: "en-US", notice: /^Add your API key/ },
-    { text: "/key", code: "ja", notice: /^Add your API key/ },
-    { text: "/key", code: undefined, notice: /^Add your API key/ },
-    { text: "/key", code: 123, notice: /^Add your API key/ },
-  ])("a new Telegram person's $text notice uses their $code language before a model call", async ({ text, code, notice }) => {
+    { text: "/start", code: "th", lang: "th", notice: /^ต้องมี AI/ },
+    { text: "สวัสดี", code: "TH-th", lang: "th", notice: /^ต้องมี AI/ },
+    { text: "/key", code: "th", lang: "th", notice: /^ใส่ API key/ },
+    { text: "/key", code: "en-US", lang: "en", notice: /^Add your API key/ },
+    { text: "/key", code: "ja", lang: "en", notice: /^Add your API key/ },
+    { text: "/key", code: undefined, lang: "en", notice: /^Add your API key/ },
+    { text: "/key", code: 123, lang: "en", notice: /^Add your API key/ },
+  ] as const)("a new Telegram person's consent message and $text notice use their $code language before a model call", async ({ text, code, lang, notice }) => {
     const c = await devChat("777000111", { model: null, at: "2099-11-04T10:00", channel: "telegram" });
 
     await telegramMessage(c, 777000111, 1, text, code);
+    await c.settle();
+    expect(await c.received()).toEqual([NOTICES[lang].privacy(NOTICE_URL)]);
+
+    await c.consent();
+    await telegramMessage(c, 777000111, 2, text, code);
     await c.settle();
 
     expect(await c.received()).toEqual([expect.stringMatching(notice)]);
     expect(c.logs("model_call")).toEqual([]);
   });
 
-  test.each([
-    { code: "th", notice: /^ต้องมี AI/ },
-    { code: "en", notice: /^I need an AI/ },
-  ])("a new Telegram person's first member update uses their $code language before a model call", async ({ code, notice }) => {
+  test.each(["th", "en"] as const)("a new Telegram person's first member update asks for consent in %s", async (code) => {
     const c = await devChat("777000111", { model: null, at: "2099-11-04T10:00", channel: "telegram" });
 
     const response = await postTelegramUpdate({
@@ -1117,14 +1128,11 @@ describe("time zone and language", () => {
     expect(response.status).toBe(200);
     await c.settle();
 
-    expect(await c.received()).toEqual([expect.stringMatching(notice)]);
+    expect(await c.received()).toEqual([NOTICES[code].privacy(NOTICE_URL)]);
     expect(c.logs("model_call")).toEqual([]);
   });
 
-  test.each([
-    { code: "th", notice: NOTICES.th.noKey },
-    { code: "en", notice: NOTICES.en.noKey },
-  ])("a new Telegram person's first button tap uses their $code language before a model call", async ({ code, notice }) => {
+  test.each(["th", "en"] as const)("a new Telegram person's backup tap asks for consent in %s", async (code) => {
     const c = await devChat("777000111", { model: null, at: "2099-11-04T10:00", channel: "telegram" });
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ ok: true, result: true }));
     try {
@@ -1140,7 +1148,7 @@ describe("time zone and language", () => {
       expect(response.status).toBe(200);
       await c.settle();
 
-      expect(await c.received()).toEqual([notice]);
+      expect(await c.received()).toEqual([NOTICES[code].privacy(NOTICE_URL)]);
       expect(c.logs("model_call")).toEqual([]);
     } finally {
       fetchMock.mockRestore();
@@ -1151,11 +1159,15 @@ describe("time zone and language", () => {
     const model = scripted([turn({ actions: [locale("Asia/Bangkok", "en"), send("English from now on.")] })]);
     const c = await devChat("777000111", { model, at: "2099-11-04T10:00", channel: "telegram" });
 
-    await telegramMessage(c, 777000111, 1, "คุยภาษาอังกฤษนะ", "th");
+    await telegramMessage(c, 777000111, 1, "สวัสดี", "th");
+    await c.settle();
+    await c.consent();
+
+    await telegramMessage(c, 777000111, 2, "คุยภาษาอังกฤษนะ", "th");
     await c.settle();
     expect(await c.received()).toEqual(["English from now on."]);
 
-    await telegramMessage(c, 777000111, 2, "/key", "th");
+    await telegramMessage(c, 777000111, 3, "/key", "th");
     await c.settle();
     expect(await c.received()).toEqual([expect.stringMatching(/^Add your API key/)]);
     model.assertDone();
@@ -1287,6 +1299,7 @@ describe("delivery", () => {
     const ledger = memoryLedger();
     ledger.lineQuotaReading = { at: local("2099-11-04T09:00"), month: "2099-11", limit: 1000, used: 950 };
     const c = await devChat("U00000000000000000000000000000001", { model, at: "2099-11-04T10:00", ledger, channel: "line" });
+    await c.consent();
 
     await c.say("remind me at 11:30 to take my pills");
     await c.advanceTo("2099-11-04T12:00");
@@ -1304,6 +1317,7 @@ describe("delivery", () => {
     const ledger = memoryLedger();
     ledger.lineQuotaReading = { at: local("2099-10-31T23:00"), month: "2099-10", limit: 1000, used: 990 };
     const c = await devChat("U00000000000000000000000000000002", { model, at: "2099-11-01T10:00", ledger, channel: "line" });
+    await c.consent();
 
     await c.say("I'm planning a trip");
     await c.advanceTo("2099-11-01T12:00");
@@ -1330,6 +1344,7 @@ describe("delivery", () => {
   ] as const)("a hung $channel send ends within its time limit and the next queued message goes out", async ({ channel, user, key }) => {
     const model = scripted([chat("Hi!")]);
     const c = await devChat(user, { model, at: "2099-11-04T10:00", channel });
+    await c.consent();
     await c.say("hello");
     expect(await c.received()).toEqual(["Hi!"]);
 
@@ -1506,6 +1521,7 @@ describe("reachability", () => {
     const user = 10509;
     const model = scripted([chat("Hi!"), chat("Welcome back!")]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     const originalDate = c.clock.now() / 1000;
     const privateChat = { id: user, type: "private" };
     await c.say("Hi");

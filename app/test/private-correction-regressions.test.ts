@@ -84,6 +84,7 @@ test("Telegram does not give a private message's later edit to the model", async
     chat("An ordinary reply."),
   ]);
   const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+  await c.consent();
   const message = { chat: { id: user, type: "private" }, message_id: 91, date: c.clock.now() / 1000 };
   expect((await postTelegramUpdate({ update_id: 61, message: { ...message, text: "Don't remember this: my hint is orchid." } })).status).toBe(200);
   await c.advanceTo("2099-11-04T10:01");

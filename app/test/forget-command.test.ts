@@ -88,6 +88,7 @@ describe("replies after a forget", () => {
       chat("Can you clarify?"), chat("I need more context."), chat("I remember the new message."),
     ]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     expect(await say(c, `Remember this: ${MARKER}`)).toEqual([oldText]);
     const originalDate = c.clock.now() / 1000;
     const [page] = await say(c, "/forget");
@@ -128,8 +129,9 @@ describe("replies after a forget", () => {
     const model = scripted([chat(MARKER), chat("Can you clarify?")]);
     const c = await devChat("forget-line-quote", {
       model, at: "2099-11-04T10:00", channel: "line",
-      deliveries: [{ kind: "sent", providerMessages: [{ id, position: 0 }] }],
+      deliveries: [{ kind: "sent" }, { kind: "sent", providerMessages: [{ id, position: 0 }] }],
     });
+    await c.consent();
     expect(await say(c, "What should I remember?")).toEqual([MARKER]);
     expect(await sql(c, "SELECT id FROM line_message")).toEqual([{ id }]);
 
@@ -164,6 +166,7 @@ describe("replies after a forget", () => {
       chat("That list is gone now."),
     ]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     expect(await say(c, `Remember this: ${MARKER}`)).toEqual([`I saved ${MARKER}.`]);
 
     const [page] = await say(c, "/forget");
@@ -220,6 +223,7 @@ describe("replies after a forget", () => {
       chat("That list is gone now."),
     ]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     expect(await say(c, `Remember this: ${MARKER}`)).toEqual([`I saved ${MARKER}.`]);
 
     const [page] = await say(c, "/forget");
@@ -273,6 +277,7 @@ describe("replies after a forget", () => {
       chat("Still need more context."),
     ]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     expect(await say(c, `Remember this: ${MARKER}`)).toEqual([`I saved ${MARKER}.`]);
 
     const [page] = await say(c, "/forget");
@@ -765,6 +770,7 @@ function channelOf(outcome: (msg: OutboundMessage, now: EpochMs) => Delivery): C
 /** The person's first message is a /forget status, which makes their agent without a model, so a test can set them up after. */
 async function onChannel(user: string, channel: "line" | "telegram", adapter: ChannelAdapter & { reset(): void }) {
   const c = await devChat(user, { model: scripted([]), at: "2099-11-04T10:00", channel });
+  await c.consent();
   await runInDurableObject<Agent, void>(stubOf(c.agent), (a) => a.withDeps({ channels: { line: adapter, telegram: adapter, dev: adapter } }));
   const identity: Identity = { channel, channelUserId: user };
   let n = 0;

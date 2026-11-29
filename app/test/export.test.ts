@@ -61,6 +61,7 @@ test.each([
   { name: "stops retrying when every export upload is rejected", alwaysFails: true },
 ])("Telegram $name", async ({ alwaysFails }) => {
   const c = await devChat("777000111", { model: null, channel: "telegram", at });
+  await c.consent();
   const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
   const telegram = telegramChannel({ botToken: "123:abc", webhookSecret: "unused" });
   await runInDurableObject(stub, (agent) => agent.withDeps({ channels: { line: c.channel, telegram, dev: c.channel } }));

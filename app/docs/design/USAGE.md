@@ -103,10 +103,10 @@ test("a check-in offers a plan, the person taps Accept, and the task completes o
 The operator prints codes with `node scripts/beta-codes.ts recruit intl_telegram 40 --start 2026-11-16T00:00:00+07:00` and runs the SQL with `wrangler d1 execute`. A start already set is kept unless `--force` is given, and the first statement's result shows the old and new dates. A Telegram recruit opens `t.me/<bot>?start=K7P3QZ`, and a LINE recruit sends `/join K7P3QZ`.
 
 1. The follow arrives as `{ kind: "lifecycle", change: "follow", code: "K7P3QZ" }`. The person isn't admitted, so `#turn` hands the batch to `#admission` before anything that can spend.
-2. `planAdmission` asks for a check. `ledger.checkInvite` reads D1 only. A good code moves the DO row to `consenting` and replies with the privacy notice and the consent button, on the reply token only.
-3. The consent tap asks for the seat. `ledger.claimSeat` inserts into `enrollment` if the code is unused and the cohort has room. The DO row becomes `admitted`, the check-in is created, and a fixed welcome goes out. From then on the person's messages reach the model.
+2. First contact with a code replies with the privacy notice and a versioned consent button. Until the tap, Giraffe keeps a short-lived record to verify the button and its invite code.
+3. The consent tap asks for the seat. `ledger.claimSeat` inserts into `enrollment` if the code is unused and the cohort has room. The DO row becomes `admitted`, the check-in is created, and a fixed welcome goes out. From then on the person's messages reach the model. If the code failed to claim a seat, presenting another code runs `ledger.checkInvite` before the next consent message.
 
-Dev-page people skip all of this: they are admitted as staff on first contact.
+The dev channel admits as staff on first contact by default. With `MODEL_BACKEND=scripted` and `DEV_CONSENT=1`, it runs the first-contact consent flow.
 
 ## Call site 6: a person connects their Claude plan
 
@@ -136,7 +136,7 @@ A box still `signed_out` 48 hours after its first link, never signed in, is recl
 
 ## Call site 7: a person pays
 
-With `BILLING=on` and `ADMISSION=open` (`BOX.md`, "Plans and billing", has the contract), the person's first message with billing on started a 14-day trial. They send `/plan`.
+With `BILLING=on` and `ADMISSION=open` (`BOX.md`, "Plans and billing", has the contract), the person's consent tap started a 14-day trial. They send `/plan`.
 
 1. The command runs without the model. It reads the person's standing from D1, says the plan and the days left, expires the Checkout sessions an earlier `/plan` handed out, and adds one new Stripe Checkout link per plan, created with the idempotency key `<agent key>|<message key>|<plan>`. A person who already pays gets a customer portal link instead.
 2. The person pays. Stripe posts `checkout.session.completed` and `customer.subscription.created` to `/webhook/stripe`, in either order. The Worker checks the signature, reads only the subscription id and the owner from each, and calls the owner's `Agent.billingEvent`.

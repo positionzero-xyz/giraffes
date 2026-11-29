@@ -31,6 +31,8 @@ const durable = {
   },
   inbox: { chat: "payload", identity: "event_key", operational: "seq kind received_at ready_at status attempts outcome finished_at catch_up catch_up_budget" },
   key_revision: { operational: "one revision" },
+  export_link: { secret: "token_hash", chat: "payload", operational: "part file_name expires_at" },
+  export_request: { identity: "outbox_id" },
   key_ticket: { secret: "nonce_hash", operational: "expires_at revision status outcome created_at" },
   log_flush: { operational: "one failures retry_at" },
   log_outbox: { identity: "id", operational: "stream row created_at" },

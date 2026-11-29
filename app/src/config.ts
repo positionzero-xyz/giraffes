@@ -82,6 +82,7 @@ export type BillingConfig =
 
 export type Config = {
   readonly devMode: boolean;
+  readonly publicUrl: string | null;
   /** `live` serves each person on their own access; `bridge` and `scripted` add a dev lane for everyone, behind DEV_MODE. */
   readonly model: { readonly backend: "live" } | { readonly backend: "bridge"; readonly bridgeUrl: string } | { readonly backend: "scripted" };
   readonly keys: KeysConfig;
@@ -321,6 +322,7 @@ export function loadConfig(env: Env): Config {
   if (billing.on && operator === null) throw new Error("BILLING=on requires OPERATOR_CHAT");
   return {
     devMode,
+    publicUrl,
     model,
     keys: keysConfig(env, publicUrl, model),
     included: includedConfig(env, model),

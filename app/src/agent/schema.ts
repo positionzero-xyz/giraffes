@@ -670,6 +670,20 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE outbox ADD COLUMN options TEXT;
   `,
+  `
+  CREATE TABLE IF NOT EXISTS export_request (
+    outbox_id TEXT PRIMARY KEY REFERENCES outbox (id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS export_link (
+    token_hash TEXT NOT NULL,
+    part       INTEGER NOT NULL,
+    payload    BLOB NOT NULL,
+    file_name  TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (token_hash, part)
+  );
+  CREATE INDEX IF NOT EXISTS export_link_expires ON export_link (expires_at);
+  `,
 ];
 
 export function migrate(storage: DurableObjectStorage): void {

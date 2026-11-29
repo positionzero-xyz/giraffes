@@ -86,6 +86,7 @@ import { checkinWakeup, fireAt, nextAlarm, planFiring, SCHEDULE, type PendingWak
 import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../policy/time";
 import { ADMISSION, inviteIn, planAdmission, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
 import { COMPACTION, compactionCommit, planCompaction } from "./compaction";
+import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, redactExportLinks, type ExportFile } from "./export";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
 import {
   ACCOUNT_COPY, ACCOUNT_RECEIPT_MS, ACCOUNT_RETRY_MS, ACCOUNT_WIPE_GRACE_MS, ACCOUNT_WIPE_RETRY_MAX_MS, ERASE_CHALLENGE, ERASE_DIAGNOSTIC_MS, ERASE_JOB, START_CHALLENGE,
@@ -166,6 +167,7 @@ export type AgentDeps = {
   readonly operatorChat: OperatorChat | null;
   readonly admission: AdmissionMode;
   readonly firstContactConsent: boolean;
+  readonly publicUrl: string | null;
 };
 
 export type BillingDeps = {
@@ -241,7 +243,7 @@ export class Agent extends DurableObject<Env> {
   /** In memory on purpose: losing it on a restart costs one more try of a box that may still be wedged. */
   #skipBoxUntil = 0;
   readonly #instance = crypto.randomUUID();
-  readonly #devSavedPages = new Map<string, string>();
+  readonly #devDeliveryTexts = new Map<OutboxId, { readonly text: string; readonly expiresAt: EpochMs | null }>();
   #devModel: ScriptedModel | null = null;
   #devAccountNotice: Pick<OutboundMessage, "texts" | "button"> | undefined;
 
@@ -280,7 +282,7 @@ export class Agent extends DurableObject<Env> {
     const privacy = m.kind === "message" && !m.edited ? forgetCommandOf(m.text) : null;
     const stored = this.#store.enqueue(privacy && m.kind === "message" ? { ...envelope, event: { ...m, text: "/forget" } } : envelope, first, now, privacy);
     if (stored !== "inserted") return stored;
-    if (privacy?.kind === "start" || privacy?.kind === "all") this.#devSavedPages.clear();
+    if (privacy?.kind === "start" || privacy?.kind === "all") this.#devDeliveryTexts.clear();
     await this.#armNoLaterThan(now);
     this.ctx.waitUntil(this.alarm());
     return "queued";
@@ -505,6 +507,7 @@ export class Agent extends DurableObject<Env> {
         this.ctx.storage.kv.delete(START_CHALLENGE);
         this.ctx.storage.kv.put(ERASE_JOB, job);
       });
+      this.#devDeliveryTexts.clear();
       this.#accountVersion++;
       await this.ctx.storage.setAlarm(now);
       this.ctx.waitUntil(this.alarm());
@@ -562,7 +565,7 @@ export class Agent extends DurableObject<Env> {
         this.#store.clearForErasure(current);
         this.#billingAlertSettlement = null;
         this.#billingAlertStorageRetryAt = 0;
-        this.#devSavedPages.clear();
+        this.#devDeliveryTexts.clear();
         this.#devModel = null;
       }
       if (current?.kind === "preparing") {
@@ -942,8 +945,8 @@ export class Agent extends DurableObject<Env> {
       agent: a ? { key: a.key, status: a.status, tz: a.tz, language: a.language } : null,
       turns: this.#store.recentTurns(50),
       outbox: this.#store.recentOutbox(50).map((row) => {
-        const page = this.#devSavedPages.get(row.id);
-        return page === undefined ? row : { ...row, texts: [page] };
+        const delivery = this.#devDeliveryTexts.get(row.id);
+        return delivery && (delivery.expiresAt === null || now < delivery.expiresAt) ? { ...row, texts: [delivery.text] } : row;
       }),
       pendingWakeups: this.#store.pendingWakeups(),
       memoryNotes: this.#store.memoryNotes(20),
@@ -1088,7 +1091,9 @@ export class Agent extends DurableObject<Env> {
    */
   async beginForget(trigger: ProviderOrder): Promise<{ readonly op: string; readonly epoch: ForgetEpoch }> {
     if (this.#erasure()) throw new Error("account erasure is in progress");
-    return this.#store.beginForget(trigger, this.#deps.clock.now());
+    const result = this.#store.beginForget(trigger, this.#deps.clock.now());
+    this.#devDeliveryTexts.clear();
+    return result;
   }
 
   async endForget(op: string): Promise<boolean> {
@@ -1165,6 +1170,9 @@ export class Agent extends DurableObject<Env> {
           const challenge = this.ctx.storage.kv.get<AccountChallenge>(key);
           if (challenge && challenge.expiresAt <= clock.now()) this.ctx.storage.kv.delete(key);
         }
+        for (const [id, delivery] of this.#devDeliveryTexts) {
+          if (delivery.expiresAt !== null && delivery.expiresAt <= clock.now()) this.#devDeliveryTexts.delete(id);
+        }
         if (!this.#store.held()) this.#store.prune(clock.now());
       });
     } finally {
@@ -1231,6 +1239,7 @@ export class Agent extends DurableObject<Env> {
     if (bypass) return this.#commit(planWithoutModel(view, bypass), view, a.key, { kind: "none" });
     if (command?.kind === "key_remove") return this.#keyCommand(command, view, a.key);
     if (command?.kind === "claude_remove") return this.#claudeRemove(view, a.key);
+    if (command?.kind === "export") return this.#exportCommand(view, a);
     if (!mayspend(view.admission)) return this.#admission(view, a);
     if (first.kind === "choice" && first.choice.kind === "consent") {
       return this.#commit(planWithoutModel(view, { kind: "ignored" }), view, a.key, { kind: "none" });
@@ -1418,7 +1427,7 @@ export class Agent extends DurableObject<Env> {
     this.#store.releaseBatch(keys, (now + MODEL_RETRY_BASE_MS * 2 ** (attempts - 1)) as EpochMs, [], now);
   }
 
-  async #command(command: Exclude<Command, { kind: "memory" | "memory_next" | "claude_remove" }>, view: TurnView, a: AgentRow): Promise<void> {
+  async #command(command: Exclude<Command, { kind: "memory" | "memory_next" | "claude_remove" | "export" }>, view: TurnView, a: AgentRow): Promise<void> {
     const agent = a.key;
     if (this.#deps.admission === "beta" && (command.kind === "invite" || command.kind === "join")) return this.#betaCommand(command, view, agent);
     switch (command.kind) {
@@ -1456,6 +1465,21 @@ export class Agent extends DurableObject<Env> {
       default:
         return assertNever(command);
     }
+  }
+
+  #exportCommand(view: TurnView, a: AgentRow): void {
+    const t = NOTICES[view.language];
+    const telegram = a.identity.channel === "telegram";
+    if (!telegram && this.#deps.publicUrl === null) return this.#reply(view, a.key, t.exportUnavailable);
+    const text = telegram ? t.exportFileReady : t.exportReady(EXPORT_LINK_REMOVED);
+    const commit = planWithoutModel(view, { kind: "command", text, note: text });
+    const outbound = commit.outbound && { ...commit.outbound, exportRequested: true as const };
+    this.#commit({ ...commit, outbound }, view, a.key, { kind: "none" });
+  }
+
+  async readExport(token: string): Promise<ExportFile | null> {
+    const hash = await exportTokenHash(token);
+    return this.#store.readExportLink(hash, this.#deps.clock.now());
   }
 
   #feedback(submitted: boolean, view: TurnView, a: AgentRow): void {
@@ -2046,7 +2070,7 @@ export class Agent extends DurableObject<Env> {
     }
 
     const page = row.saved === null ? null : this.#store.savedPage(row.saved, a, row.privacy === "page");
-    const texts: readonly [string, ...string[]] | null = page ? [page.text] : row.saved === null ? row.texts : null;
+    let texts: OutboundMessage["texts"] | null = page ? [page.text] : row.saved === null ? row.texts : null;
     if (texts === null) return this.#store.drop(row.id, "failed", now, [], "pending");
     const routineAt = row.routine ? this.#deps.clock.now() : null;
     if (routineAt !== null && this.#store.routineSendsInLastDay(routineAt) >= OUTREACH.dailyRoutineBudget) {
@@ -2054,16 +2078,39 @@ export class Agent extends DurableObject<Env> {
       return this.#store.drop(row.id, "budget", routineAt, unaskedLog("dropped_budget", day), "pending");
     }
     if (!this.#store.markSending(row.id, day, claim.epoch, routineAt, row.privacy !== null)) return;
-    const delivery = await this.#deps.channels[row.to.channel].deliver({ ...row, texts }, now, claim.live);
+    let document: OutboundMessage["document"];
+    let exportExpiresAt: EpochMs | null = null;
+    if (row.exportRequested) {
+      try {
+        if (row.to.channel === "telegram") {
+          document = { ...this.#store.exportFile(a, now), mimeType: "application/json" };
+        } else {
+          const token = newExportToken();
+          const hash = await exportTokenHash(token);
+          if (!claim.live()) return;
+          const createdAt = this.#deps.clock.now();
+          const expiresAt = (createdAt + EXPORT_LIFETIME_MS) as EpochMs;
+          const link = new URL(`/export/${encodeURIComponent(a.key)}/${token}`, this.#deps.publicUrl ?? undefined);
+          this.#store.saveExportLink(hash, this.#store.exportFile(a, createdAt), expiresAt);
+          exportExpiresAt = expiresAt;
+          texts = [texts[0].replace(EXPORT_LINK_REMOVED, () => link.href), ...texts.slice(1)];
+        }
+      } catch {
+        diagnostic("export_failed");
+        texts = [NOTICES[a.language].exportUnavailable];
+      }
+    }
+    if (!claim.live()) return;
+    const delivery = await this.#deps.channels[row.to.channel].deliver({ ...row, texts, ...(document ? { document } : {}) }, now, claim.live);
     const after = this.#deps.clock.now();
     if (row.routine) this.#store.finishRoutineDelivery(row.id, delivery.kind === "sent" || delivery.kind === "in_doubt" ? after : null);
     switch (delivery.kind) {
       case "sent":
-        if (page && row.to.channel === "dev" && this.env.DEV_MODE === "1") {
-          this.#devSavedPages.set(row.id, page.text);
-          if (this.#devSavedPages.size > 50) {
-            const oldest = this.#devSavedPages.keys().next();
-            if (!oldest.done) this.#devSavedPages.delete(oldest.value);
+        if ((page || row.exportRequested) && claim.live() && row.to.channel === "dev" && this.env.DEV_MODE === "1") {
+          this.#devDeliveryTexts.set(row.id, { text: texts[0], expiresAt: exportExpiresAt });
+          if (this.#devDeliveryTexts.size > 50) {
+            const oldest = this.#devDeliveryTexts.keys().next();
+            if (!oldest.done) this.#devDeliveryTexts.delete(oldest.value);
           }
         }
         return this.#store.markSent(row.id, delivery.via, after, unaskedLog("sent", day), page?.next, delivery.providerMessages ?? []);
@@ -2112,7 +2159,7 @@ export class Agent extends DurableObject<Env> {
         const a = this.#agent();
         try {
           const checkin = a.checkinLocal === null ? null : checkinWakeup(after, a.tz, a.checkinLocal);
-          if (this.#store.completeForget(f.op, erased.volume, this.#backups(), checkin, after)) this.#devSavedPages.clear();
+          if (this.#store.completeForget(f.op, erased.volume, this.#backups(), checkin, after)) this.#devDeliveryTexts.clear();
         } catch (err) {
           this.#store.erasePending(f.op, after);
           throw err;
@@ -2241,7 +2288,7 @@ export class Agent extends DurableObject<Env> {
     });
     const challengeTimes = [ERASE_CHALLENGE, START_CHALLENGE]
       .map((key) => this.ctx.storage.kv.get<AccountChallenge>(key)?.expiresAt ?? Infinity);
-    const next = Math.min(t ?? Infinity, ...challengeTimes);
+    const next = Math.min(t ?? Infinity, this.#store.exportExpiresAt() ?? Infinity, ...challengeTimes);
     if (next === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
   }
@@ -2265,15 +2312,14 @@ function withoutSecrets(envelope: InboundEnvelope): InboundEnvelope {
   const e = envelope.event;
   if (e.kind !== "message") return envelope;
   const command = commandOf(e);
-  if (command?.kind === "feedback") {
-    return { ...envelope, event: { ...e, text: command.submitted ? "/feedback submitted" : "/feedback" } };
-  }
-  const r = redactSecrets(e.text);
-  const quoted = e.quote?.kind === "text" ? redactSecrets(e.quote.text) : null;
-  if (!r.found && quoted?.found !== true) return envelope;
-  const quote = quoted?.found && e.quote?.kind === "text" ? { ...e.quote, text: quoted.text } : e.quote;
-  const event = { ...e, text: r.text, redacted: true as const };
-  return { ...envelope, event: quote ? { ...event, quote } : event };
+  const r = command?.kind === "feedback"
+    ? { text: command.submitted ? "/feedback submitted" : "/feedback", found: false }
+    : redactSecrets(redactExportLinks(e.text));
+  const quoted = e.quote?.kind === "text" ? redactSecrets(redactExportLinks(e.quote.text)) : null;
+  const quote = quoted && e.quote?.kind === "text" && quoted.text !== e.quote.text ? { ...e.quote, text: quoted.text } : e.quote;
+  if (r.text === e.text && quote === e.quote) return envelope;
+  const redacted = r.found || quoted?.found;
+  return { ...envelope, event: { ...e, text: r.text, ...(quote ? { quote } : {}), ...(redacted ? { redacted: true } : {}) } };
 }
 
 function longDate(t: EpochMs, tz: TimeZone, lang: Language): string {
@@ -2325,5 +2371,6 @@ function defaultDeps(env: Env): AgentDeps {
     },
     admission: config.admission,
     firstContactConsent: !config.devMode,
+    publicUrl: config.publicUrl,
   };
 }

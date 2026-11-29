@@ -4,6 +4,7 @@ import chatPage from "../dev/chat.html";
 import keyPage from "./access/page.html";
 import { readTicket } from "./access/key";
 import type { KeysConfig } from "./access/access";
+import { EXPORT_PATH } from "./agent/export";
 import { boundedRequestBody } from "./body";
 import { PROVIDER_IDS, PROVIDERS } from "./model/providers";
 import { NOTICES } from "./notices";
@@ -64,6 +65,22 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
     return new Response("ok");
   }
 
+  if (req.method === "GET" && url.pathname.startsWith("/export/")) {
+    const match = url.pathname.match(EXPORT_PATH);
+    const person = match && exportPerson(match[1]);
+    const file = match && person ? await agentStub(env, person).readExport(match[2]) : null;
+    const headers = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
+    if (!file) return new Response("not found", { status: 404, headers });
+    return new Response(file.payload, {
+      headers: {
+        ...headers,
+        "content-type": "application/json; charset=utf-8",
+        "content-disposition": `attachment; filename="${file.fileName}"`,
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+
   if (config.keys.on && url.pathname === "/key") {
     if (req.method === "GET") return new Response(KEY_PAGE, { headers: KEY_PAGE_HEADERS });
     if (req.method === "POST") return keyForm(req, env, config.keys);
@@ -85,6 +102,17 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
   if (config.devMode && req.method === "POST" && url.pathname === "/dev/remove") return remove(req, env);
   if (config.devMode && req.method === "POST" && url.pathname === "/dev/fire") return fire(req, env);
   return new Response("not found", { status: 404 });
+}
+
+function exportPerson(encoded: string): AgentKey | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
+  const [, channel, channelUserId] = decoded.match(/^p:(line|telegram|dev):([^:\s]+)$/) ?? [];
+  return channel !== undefined && isChannelId(channel) ? personAgentKey({ channel, channelUserId }) : null;
 }
 
 async function checkLineQuota(config: Config, accessToken: string, env: Env, now: EpochMs): Promise<void> {

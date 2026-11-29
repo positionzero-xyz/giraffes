@@ -11,6 +11,7 @@ export type Command =
   | { readonly kind: "pasted_key" }
   | { readonly kind: "plan" }
   | { readonly kind: "feedback"; readonly submitted: boolean }
+  | { readonly kind: "export" }
   | { readonly kind: "memory" }
   | { readonly kind: "memory_next" }
   | { readonly kind: "status" }
@@ -21,7 +22,7 @@ export type Command =
   | { readonly kind: "retry" };
 
 const EXACT: ReadonlyMap<string, Command> = new Map(
-  (["claude", "plan", "invite", "leave"] as const).map((kind): [string, Command] => [`/${kind}`, { kind }]),
+  (["claude", "plan", "invite", "leave", "export"] as const).map((kind): [string, Command] => [`/${kind}`, { kind }]),
 );
 
 const KEY: ReadonlyMap<string, Command> = new Map<string, Command>([

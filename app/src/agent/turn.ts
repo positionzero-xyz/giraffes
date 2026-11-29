@@ -432,6 +432,7 @@ export type Outbound = Asked & {
   readonly choice: "accept_pending" | "consent" | null;
   readonly options: ReplyOptions | null;
   readonly replyOnly: boolean;
+  readonly exportRequested?: true;
 };
 
 const askedOf = (intent: Intent, purpose: UnaskedPurpose | null): Asked => (intent === "unasked" ? { intent, purpose: purpose ?? "unlinked" } : { intent });

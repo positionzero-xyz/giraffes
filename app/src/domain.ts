@@ -159,6 +159,7 @@ export type OutboundMessage = {
   readonly to: Identity;
   readonly texts: readonly [string, ...string[]];
   readonly intent: Intent;
+  readonly document?: { readonly fileName: string; readonly mimeType: string; readonly payload: string };
   readonly reply?: ReplyHandle;
   /** One button under the last text, labelled in the person's language. */
   readonly button?: { readonly label: string; readonly data: string };

@@ -327,7 +327,7 @@ describe("a person's own key", () => {
     const last = provider.seen.at(-1)!.body.messages as { role: string; content: string }[];
     const budget = routeFor({ kind: "key", provider: "alibaba", model: "qwen3.7-flash" }, "turn").promptBytes;
     expect(bytesOf(last[0].content) + bytesOf(last[1].content)).toBeLessThanOrEqual(budget);
-    expect(last[0].content).toBe(TURN_SYSTEM);
+    expect(last[0].content.startsWith(TURN_SYSTEM)).toBe(true);
     expect(last[1].content).toContain("earlier lines left out");
     expect(last[1].content).toContain("Person: the newest");
   });

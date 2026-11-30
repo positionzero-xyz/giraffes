@@ -4,6 +4,7 @@ import { disabledChannel, type ChannelAdapter, type Delivery, type Received } fr
 import { fetchFile } from "./files";
 
 const REPLY_TTL_MS = 60_000;
+export const DEV_BLOCK_COMMAND = "/block";
 
 const DevUser = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 /** Dev runs stand a local file server in for LINE's or Telegram's file store. */
@@ -36,7 +37,7 @@ export function devChannel(devMode: boolean): ChannelAdapter {
       const b = tap ? parseButton(text.slice("/tap ".length).trim()) : null;
       if (tap && !b) return { kind: "accepted", envelopes: [], ignored: 1 };
       const event: ChannelEvent =
-        file === undefined && text === "/block"
+        file === undefined && text === DEV_BLOCK_COMMAND
           ? { kind: "lifecycle", change: "block", at }
           : file === undefined && text === "/follow"
             ? { kind: "lifecycle", change: "follow", at, reply }

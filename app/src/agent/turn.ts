@@ -417,6 +417,7 @@ export type BoxTurnPrompt = {
 export function renderBoxTurn(
   view: TurnView,
   held: BoxSession | null,
+  facts: string,
   overflow?: { readonly unseen: readonly SeqTurn[]; readonly fresh: readonly SeqTurn[] },
 ): BoxTurnPrompt {
   const memory = memoryBlock(view.summary, view.notes);
@@ -440,7 +441,7 @@ export function renderBoxTurn(
   const fresh = overflow?.fresh ?? view.recent;
   const sentThrough = Math.max(seen, pending.at(-1)?.seq ?? 0);
   return {
-    append: memory ? `${AGENT_SYSTEM}\n\n${memory}` : AGENT_SYSTEM,
+    append: `${AGENT_SYSTEM}\n\n${facts}${memory ? `\n\n${memory}` : ""}`,
     session: held?.id ?? null,
     turn: parts(unseen, update, sentThrough),
     fresh: parts(fresh, [], overflow ? fresh.at(-1)?.seq ?? 0 : sentThrough),

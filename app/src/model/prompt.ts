@@ -1,8 +1,15 @@
+import { clipBytes } from "../domain";
+
 /** A prompt as plain data, so it crosses a DO RPC, and so each route can fit it to its own budget. */
 export type PromptSection = {
   readonly title: string;
   /** Always sent whole; the renderer caps them. */
   readonly keep: readonly string[];
+  /**
+   * Bytes each line keeps when the prompt is over budget, cut from its end before any line is dropped: first the last
+   * kept line, then each trimmable line, oldest first.
+   */
+  readonly cutTo?: { readonly keep: number; readonly trim: number };
   /** Oldest first. */
   readonly trim: readonly string[];
   /** Drop from the end to retain the start of a catch-up page. */
@@ -32,15 +39,35 @@ export function renderPrompt(parts: PromptParts, cuts: readonly number[] = []): 
   return parts.sections.map((s, i) => renderSection(s, cuts[i] ?? 0)).join(SEPARATOR);
 }
 
-/** Pure. Keeps every kept line, then drops trimmable lines lowest rank first until the prompt fits. */
+/** Pure. Cuts what may be cut, then keeps every kept line and drops trimmable lines lowest rank first until the prompt fits. */
 export function fitPrompt(parts: PromptParts, budgetBytes: number): string {
   return fitSections(parts, budgetBytes).text;
 }
 
-/** `historyCut`: lines dropped from a history section. */
-export function fitSections(parts: PromptParts, budgetBytes: number): { readonly text: string; readonly historyCut: number } {
-  const cuts = fitCuts(parts, budgetBytes);
-  return { text: renderPrompt(parts, cuts), historyCut: parts.sections.reduce((sum, s, i) => sum + (s.history ? cuts[i] : 0), 0) };
+/** `historyCut`: lines dropped from a history section. `cutRoom`: bytes the cuts leave free, though dropping lines may still use them. */
+export function fitSections(parts: PromptParts, budgetBytes: number, cutRoom = 0): { readonly text: string; readonly historyCut: number } {
+  const cut = cutLines(parts, budgetBytes - cutRoom);
+  const cuts = fitCuts(cut, budgetBytes);
+  return { text: renderPrompt(cut, cuts), historyCut: cut.sections.reduce((sum, s, i) => sum + (s.history ? cuts[i] : 0), 0) };
+}
+
+function cutLines(parts: PromptParts, budgetBytes: number): PromptParts {
+  let over = bytesOf(renderPrompt(parts)) - budgetBytes;
+  if (over <= 0 || !parts.sections.some((s) => s.cutTo)) return parts;
+  const cut = (line: string, floor: number): string => {
+    if (over <= 0) return line;
+    const short = clipBytes(line, Math.max(floor, bytesOf(line) - over));
+    over -= bytesOf(line) - bytesOf(short);
+    return short;
+  };
+  return {
+    sections: parts.sections.map((s) => {
+      const to = s.cutTo;
+      if (!to) return s;
+      const keep = s.keep.map((line, i) => (i === s.keep.length - 1 ? cut(line, to.keep) : line));
+      return { ...s, keep, trim: s.trim.map((line) => cut(line, to.trim)) };
+    }),
+  };
 }
 
 function fitCuts(parts: PromptParts, budgetBytes: number): number[] {

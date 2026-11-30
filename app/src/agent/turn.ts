@@ -35,7 +35,7 @@ import {
 import type { ActionRejection, LogRow, TurnOutcome } from "../ledger/ledger";
 import { NOTICES, type FixedNotice, type Notices } from "../notices";
 import { AGENT_SYSTEM } from "./prompt";
-import { bytesOf, renderPrompt, type PromptParts, type PromptSection } from "../model/prompt";
+import { bytesOf, fitPrompt, renderPrompt, type PromptParts, type PromptSection } from "../model/prompt";
 import type { JsonSchema } from "../model/client";
 import {
   admitReminder,
@@ -77,6 +77,14 @@ export const TURN = {
   maxOptionGraphemes: 60,
   maxNoteBytes: 300,
   maxCorrectionBytes: 300,
+  /**
+   * The byte caps memory had before it counted characters. A route too small for all of memory cuts the summary and
+   * then each note from its end down to these before it drops any line, so it shows no less than it did then.
+   */
+  summaryShownBytes: 4_000,
+  noteShownBytes: 300,
+  /** The box sends its memory twice when it changed under a resumed session, so it shows the newest notes that fit this. */
+  boxMemoryBytes: 30_000,
   /** The newest message is always shown whole; the earlier ones in its batch are cut to these. */
   messageBytes: 2_000,
   batchBytes: 4_000,
@@ -377,13 +385,19 @@ const lookAhead = (view: TurnView): PromptSection[] => [
   keep(`Unasked messages left today: ${view.unaskedLeftToday}`, []),
 ];
 
-/** The turn prompt as sections: the conversation, then notes, are what a smaller route's budget trims first. */
+const noteLine = (note: string) => `- ${note}`;
+const MEMORY_CUT_TO = { keep: TURN.summaryShownBytes, trim: bytesOf(noteLine("")) + TURN.noteShownBytes };
+
+/**
+ * The turn prompt as sections. A smaller route's budget first cuts long memory down to its old byte caps, then drops
+ * the conversation, then notes.
+ */
 export function renderUser(view: TurnView): PromptParts {
   const conversation = conversationLines(view.recent, view.tz);
   return {
     sections: [
       nowSection(view),
-      { title: "Memory", keep: [view.summary || "(nothing yet)"], trim: view.notes.map((n) => `- ${n}`), dropRank: 2 },
+      { title: "Memory", keep: [view.summary || "(nothing yet)"], cutTo: MEMORY_CUT_TO, trim: view.notes.map(noteLine), dropRank: 2 },
       ...lookAhead(view),
       conversation.length ? { title: "Conversation", keep: [], trim: conversation, dropRank: 1, history: true } : keep("Conversation", ["(no earlier messages)"]),
       newSection(view, true),
@@ -391,12 +405,22 @@ export function renderUser(view: TurnView): PromptParts {
   };
 }
 
-export function memoryBlock(summary: string, notes: readonly string[]): string {
-  const lines = memoryLines(summary, notes);
-  return lines.length === 0 ? "" : renderPrompt({ sections: [keep("Memory", lines)] });
+const MEMORY_HEADING = "## Memory\n";
+
+/**
+ * The memory the box sees, without its heading: the summary, then the newest notes that fit `TURN.boxMemoryBytes`. It
+ * depends only on the stored memory, so the copy a session holds changes only when the memory does.
+ */
+function boxMemory(summary: string, notes: readonly string[]): string {
+  if (!summary && notes.length === 0) return "";
+  const memory: PromptSection = { title: "Memory", keep: summary ? [summary] : [], trim: notes.map(noteLine), dropRank: 0 };
+  return fitPrompt({ sections: [memory] }, TURN.boxMemoryBytes).slice(MEMORY_HEADING.length);
 }
 
-const memoryLines = (summary: string, notes: readonly string[]): string[] => [...(summary ? [summary] : []), ...notes.map((n) => `- ${n}`)];
+export function memoryBlock(summary: string, notes: readonly string[]): string {
+  const body = boxMemory(summary, notes);
+  return body ? `${MEMORY_HEADING}${body}` : "";
+}
 
 export function memoryHeldAfter(view: TurnView, commit: TurnCommit): string {
   return memoryBlock(view.summary, [...view.notes, ...commit.notes].slice(-TURN.recentNotes));
@@ -420,7 +444,8 @@ export function renderBoxTurn(
   facts: string,
   overflow?: { readonly unseen: readonly SeqTurn[]; readonly fresh: readonly SeqTurn[] },
 ): BoxTurnPrompt {
-  const memory = memoryBlock(view.summary, view.notes);
+  const body = boxMemory(view.summary, view.notes);
+  const memory = body ? `${MEMORY_HEADING}${body}` : "";
   const seen = held?.seenSeq ?? 0;
   const replies = new Map(held?.replyBackfill.map((r) => [r.seq, r]));
   const pending = overflow?.unseen ?? view.recent.filter((r) => r.seq > seen);
@@ -431,8 +456,7 @@ export function renderBoxTurn(
   });
   const conversation = (rows: readonly SeqTurn[]): PromptSection[] =>
     rows.length ? [{ title: "Conversation you haven't seen", keep: [], trim: conversationLines(rows, view.tz), dropRank: 1, history: true, trimNewest: overflow !== undefined }] : [];
-  const lines = memoryLines(view.summary, view.notes);
-  const update = memory !== (held?.memory ?? "") ? [keep("Memory (replaces the memory you had)", lines.length ? lines : ["(empty)"])] : [];
+  const update = memory !== (held?.memory ?? "") ? [keep("Memory (replaces the memory you had)", [body || "(empty)"])] : [];
   const parts = (rows: readonly SeqTurn[], extra: readonly PromptSection[], sentThrough: number): BoxPrompt => ({
     sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows), newSection(view, false, hasFiles(view.batch))],
     sentThrough,

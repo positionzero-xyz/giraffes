@@ -87,6 +87,8 @@ export const PROVIDER_TIMEOUT_MS: ProviderTimeouts = { turn: 60_000, compaction:
 
 export const LOOSE_INSTRUCTION = "Reply with only one JSON object that matches this JSON Schema:";
 const REPAIR_INSTRUCTION = "That reply didn't match the schema. Reply with only the corrected JSON object.";
+/** What cutting memory to fit a loose prompt leaves free for its one repair: the bad reply, its issues and the instruction. */
+export const REPAIR_ROOM_BYTES = 2_000;
 const BILLING_ERROR = /credit|balance|billing|insufficient|payment|quota/i;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;

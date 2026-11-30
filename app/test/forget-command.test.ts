@@ -124,7 +124,7 @@ describe("replies after a forget", () => {
     expect(model.calls).toHaveLength(2);
     expect(model.calls[1].user).toContain(`Person: ${weather}`);
     expect(model.calls[1].user.toLowerCase()).not.toContain(MARKER);
-    expect(await holding(c, MARKER)).toEqual([]);
+    expect(await holding(c.agent, MARKER)).toEqual([]);
 
     await c.say(weather, held);
     expect(await c.received()).toEqual([]);

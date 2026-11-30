@@ -224,8 +224,9 @@ export type Choice =
   | { readonly kind: "erase" | "start"; readonly challenge: string };
 
 /**
- * Raised whenever the consent message changes, so a button from an older message is not consent to the new one.
- * Its tap parses to nothing and is ignored.
+ * Raised only for a material change to the consent message (what is collected, who receives it, why, or the person's
+ * rights). A wording fix keeps it. Raising it asks every admitted person to agree again before their next answer, and a
+ * button from an older message is not consent to the new one: its tap parses to nothing and is ignored.
  */
 export const CONSENT_VERSION = 2;
 

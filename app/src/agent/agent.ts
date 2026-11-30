@@ -1,6 +1,6 @@
 import { diagnostic, operatorAlertChatMigrated, type Diagnostic, type DrainPhase } from "../diagnostics";
 import { DurableObject } from "cloudflare:workers";
-import { draftKey, isBareApiKey, issueTicket, KEY_REMOVED, redactSecrets, seal, type KeyFields } from "../access/key";
+import { draftKey, issueTicket, seal, type KeyFields } from "../access/key";
 import {
   accessOf,
   devLane,
@@ -44,7 +44,8 @@ import {
 } from "../box/machine";
 import { boxSessionOwner, boxToken, newBoxSetup, signinTicket, signinUrl, type BoxName, type BoxToken } from "../box/names";
 import { CHANNEL_RETRY_MS, makeChannels, whileWorking, type ChannelRegistry } from "../channels/channel";
-import { commandOf, type Command } from "./commands";
+import { FILES, type FetchedFile, type TurnFile } from "../channels/files";
+import { commandOf, commandText, type Command } from "./commands";
 import { loadConfig, OWN_CAP_RANGE_USD, type BillingConfig, type BoxConfig, type Env, type OperatorChat } from "../config";
 import {
   assertNever,
@@ -89,7 +90,8 @@ import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../poli
 import { ADMISSION, consentIn, inviteIn, planAdmission, planOpenAdmission, planReconsent, STAFF, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
 import { COMPACTION, compactionCommit, planCompaction } from "./compaction";
 import { CorrectionOverflow } from "./correct";
-import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, redactExportLinks, type ExportFile } from "./export";
+import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, type ExportFile } from "./export";
+import { withoutSecrets } from "./inbound";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
 import {
   ACCOUNT_COPY, ACCOUNT_RECEIPT_MS, ACCOUNT_RETRY_MS, ACCOUNT_WIPE_GRACE_MS, ACCOUNT_WIPE_RETRY_MAX_MS, CONSENT_CHALLENGE_MS, ERASE_CHALLENGE, ERASE_DIAGNOSTIC_MS, ERASE_JOB, START_CHALLENGE,
@@ -302,9 +304,10 @@ export class Agent extends DurableObject<Env> {
     const before = this.#store.admission();
     const outdated = this.#consentOutdated(before, envelope.identity.channel);
     const awaitingConsent = outdated || (this.#deps.admission === "open" && !first.admit && before.state !== "removed" && !mayspend(before));
-    const privacy = m.kind === "message" && !m.edited && (!awaitingConsent || this.#store.agent()) ? forgetCommandOf(m.text) : null;
+    const input = commandText(m);
+    const privacy = input !== null && (!awaitingConsent || this.#store.agent()) ? forgetCommandOf(input) : null;
     const safe = m.kind === "message" && (privacy || awaitingConsent)
-      ? { ...envelope, event: { ...m, text: privacy ? "/forget" : "", quote: undefined } }
+      ? { ...envelope, event: { ...m, text: privacy ? "/forget" : "", quote: undefined, media: undefined, unreadable: undefined } }
       : outdated && m.kind === "lifecycle" && m.code ? { ...envelope, event: { ...m, code: undefined } } : envelope;
     const stored = this.#store.enqueue(safe, first, now, privacy);
     if (stored !== "inserted") return stored;
@@ -502,7 +505,7 @@ export class Agent extends DurableObject<Env> {
     readonly digest: string;
   }> {
     const { event, identity } = envelope;
-    const remove = event.kind === "message" && !event.edited && event.text.trim().toLowerCase() === "/erase";
+    const remove = commandText(event)?.trim().toLowerCase() === "/erase";
     const erasing = this.#erasure();
     if (erasing) {
       if (remove) await this.#deliverAccountNotice({
@@ -1310,7 +1313,7 @@ export class Agent extends DurableObject<Env> {
     const item = batch.items[0];
     const first = item.event;
     const command = commandOf(first);
-    const view = this.#view(batch, a);
+    let view = this.#view(batch, a);
     const bypass = bypassModel(view);
     if (bypass) return this.#commit(planWithoutModel(view, bypass), view, a.key, { kind: "none" });
     if (contactRequiresConsent(first) && this.#consentOutdated(view.admission, a.identity.channel)) {
@@ -1339,13 +1342,20 @@ export class Agent extends DurableObject<Env> {
       const alreadyToldToday = this.#store.toldToday("lapsed", startOfLocalDay(view.now, view.tz));
       return this.#commit(planWithoutModel(view, { kind: "lapsed", alreadyToldToday }), view, a.key, { kind: "none" });
     }
+    const sent = await this.#files(batch, view, a, plan, claim);
+    if (sent === null) return;
+    if (sent.batch !== batch) {
+      batch = sent.batch;
+      view = this.#view(batch, a);
+    }
 
     const noticeTrigger: NoticeTrigger = intentOf(first) === "reply" ? "answer" : "background";
     const shown = await this.#historyThatFits(batch, a, view, plan, claim, noticeTrigger);
     const box = this.#boxTurn(shown);
     const access = this.#access(noticeTrigger);
     const catchUpBudget = batch.items[0].catchUp ? access.catchUpBudget(plan, this.#deps.clock.now()) ?? "unavailable" : null;
-    const call = () => access.call({ purpose: "turn", system: TURN_SYSTEM, prompt: renderUser(shown), plan, box, claim });
+    const files = sent.files.length > 0 ? { files: sent.files } : {};
+    const call = () => access.call({ purpose: "turn", system: TURN_SYSTEM, prompt: renderUser(shown), plan, box, claim, ...files });
     const served = intentOf(first) === "reply" ? await whileWorking(this.#deps.channels[a.identity.channel], a.identity, call) : await call();
     const historyTrimmed = shown.historyLeftOut > 0 || ((served.kind === "ok" || served.kind === "failed") && served.trimmed);
     switch (served.kind) {
@@ -1387,11 +1397,57 @@ export class Agent extends DurableObject<Env> {
       }
       case "unavailable":
         return this.#modelUnavailable(view, a.key);
+      case "unreadable":
+        return this.#reply(view, a.key, NOTICES[view.language].fileUnreadable);
       case "fenced":
         return;
       default:
         return assertNever(served);
     }
+  }
+
+  /**
+   * Fetches the batch's photos and PDFs for the box before any model is called, in order and within one turn's budget.
+   * Code answers a message no lane would read with a fixed notice: alone when it leads the batch; otherwise the batch
+   * stops before it and the rest waits for the next turn, so the order holds. Null: the turn was settled here.
+   */
+  async #files(batch: Batch, view: TurnView, a: AgentRow, plan: Plan, claim: Claim): Promise<{ readonly batch: Batch; readonly files: readonly TurnFile[] } | null> {
+    const lanes = this.#access().lanes(plan);
+    const channel = this.#deps.channels[a.identity.channel];
+    const files: TurnFile[] = [];
+    let left: number = FILES.maxBytes;
+    for (const [at, item] of batch.items.entries()) {
+      const e = item.event;
+      if (e.kind !== "message" || (e.media === undefined && e.unreadable === undefined)) continue;
+      // With no lane at all, the turn tells the person how to connect one, and the file waits with the message.
+      if (e.unreadable === undefined && lanes.length === 0) continue;
+      const media = e.unreadable === undefined && lanes[0] === "box" ? e.media : undefined;
+      const got: FetchedFile = media === undefined ? { kind: "unreadable" }
+        : files.length >= FILES.maxPerTurn ? { kind: "too_large" }
+        : await (channel.fetchMedia?.(media, left) ?? { kind: "failed" });
+      if (!claim.live()) return null;
+      if (got.kind === "ok" && media !== undefined) {
+        files.push({ kind: media.kind, mime: got.mime, bytes: got.bytes });
+        left -= got.bytes.byteLength;
+        continue;
+      }
+      const now = this.#deps.clock.now();
+      if (at > 0) {
+        this.#store.releaseBatch(batch.items.slice(at).map((i) => i.key), now, [], now);
+        return { batch: { items: [batch.items[0], ...batch.items.slice(1, at)] }, files };
+      }
+      const attempts = Math.max(...batch.items.map((i) => i.attempts));
+      if (got.kind === "failed" && attempts < TURN.maxModelAttempts) {
+        this.#store.releaseBatch(batch.items.map((i) => i.key), (now + MODEL_RETRY_BASE_MS * 2 ** (attempts - 1)) as EpochMs, [], now);
+        return null;
+      }
+      const rest = batch.items.slice(1);
+      if (rest.length > 0) this.#store.releaseBatch(rest.map((i) => i.key), now, [], now);
+      const alone = rest.length > 0 ? this.#view({ items: [item] }, a) : view;
+      this.#reply(alone, a.key, NOTICES[alone.language][got.kind === "failed" ? "fileFailed" : "fileUnreadable"]);
+      return null;
+    }
+    return { batch, files };
   }
 
   #boxTurn(view: TurnView): BoxTurnPrompt {
@@ -2075,6 +2131,9 @@ export class Agent extends DurableObject<Env> {
         if (this.#backupKeyCanServe(now, purpose)) this.#skipBoxUntil = now + BOX.skipAfterUnavailableMs;
         this.#store.appendLogs([missed("unavailable")], now);
         return { kind: "moved_on", transient: true, told: false };
+      case "no_files":
+        this.#store.appendLogs([missed("rejected")], now);
+        return { kind: "no_files" };
       default:
         return assertNever(res);
     }
@@ -2407,25 +2466,6 @@ const usd = (micro: MicroUsd): string => (micro / 1_000_000).toFixed(2);
 
 function contactRequiresConsent(event: AgentEvent): boolean {
   return event.kind === "message" || event.kind === "choice" || (event.kind === "lifecycle" && event.change === "follow");
-}
-
-function withoutSecrets(envelope: InboundEnvelope): InboundEnvelope {
-  const e = envelope.event;
-  if (e.kind !== "message") return envelope;
-  const command = commandOf(e);
-  const r = command?.kind === "feedback"
-    ? { text: command.submitted ? "/feedback submitted" : "/feedback", found: false as const }
-    : redactSecrets(redactExportLinks(e.text));
-  if (r.found && r.withheld) return { ...envelope, event: { ...e, text: r.text, quote: undefined, redacted: "withheld" } };
-  const quoted = e.quote?.kind === "text" ? redactSecrets(redactExportLinks(e.quote.text)) : null;
-  const quote = quoted && e.quote?.kind === "text" && quoted.text !== e.quote.text ? { ...e.quote, text: quoted.text } : e.quote;
-  if (r.text === e.text && quote === e.quote) return envelope;
-  const redacted = r.found && !e.edited && r.text.trim() === KEY_REMOVED && isBareApiKey(e.text)
-    ? "key_only"
-    : (r.found && r.revoke) || (quoted?.found && quoted.revoke)
-      ? "revoke"
-      : r.found || quoted?.found;
-  return { ...envelope, event: { ...e, text: r.text, ...(quote ? { quote } : {}), ...(redacted ? { redacted } : {}) } };
 }
 
 function longDate(t: EpochMs, tz: TimeZone, lang: Language): string {

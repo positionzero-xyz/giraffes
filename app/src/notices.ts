@@ -27,6 +27,10 @@ export type Notices = {
   readonly lapsed: string;
   readonly failed: string;
   readonly tooLong: string;
+  /** A voice note, sticker, video, other file, oversized file, or a photo or PDF on a lane that can't read it. */
+  readonly fileUnreadable: string;
+  /** A photo or PDF the chat app would not hand over after the retries. */
+  readonly fileFailed: string;
   readonly reminder: (note: string) => string;
 
   readonly billingOff: string;
@@ -209,6 +213,8 @@ const en: Notices = {
   lapsed: "You have no active plan, so I can't answer messages for now. Send /plan to pick one.",
   failed: "Sorry, I couldn't process that. Could you say it again?",
   tooLong: "That's too long for me to read in one go. Could you split it into a few shorter messages?",
+  fileUnreadable: "Sorry, I can't open that here yet. Could you type it out instead?",
+  fileFailed: "Sorry, I couldn't open that. Could you send it again?",
   reminder: (note) => `Reminder: ${note}`,
 
   billingOff: "Plans aren't available yet.",
@@ -453,6 +459,8 @@ const th: Notices = {
   lapsed: "ตอนนี้ยังไม่มีแพ็กเกจที่ใช้งานอยู่ เลยยังตอบข้อความไม่ได้ค่ะ ส่ง /plan เพื่อเลือกแพ็กเกจนะคะ",
   failed: "ขอโทษค่ะ ตอนนี้ยังตอบข้อความนั้นไม่ได้ ช่วยส่งมาใหม่อีกครั้งได้ไหมคะ",
   tooLong: "ข้อความนี้ยาวเกินกว่าจะอ่านในครั้งเดียวค่ะ ช่วยแบ่งเป็นข้อความสั้นๆ หลายข้อความได้ไหมคะ",
+  fileUnreadable: "ขอโทษค่ะ ตอนนี้ยังเปิดสิ่งที่ส่งมานี้ไม่ได้ ช่วยพิมพ์เป็นข้อความแทนได้ไหมคะ",
+  fileFailed: "ขอโทษค่ะ เปิดสิ่งที่ส่งมาไม่สำเร็จ ช่วยส่งมาใหม่อีกครั้งได้ไหมคะ",
   reminder: (note) => `เตือนความจำ: ${note}`,
 
   billingOff: "ตอนนี้ยังไม่มีแพ็กเกจให้เลือกค่ะ",

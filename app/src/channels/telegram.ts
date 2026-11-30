@@ -1,7 +1,8 @@
 import { diagnostic } from "../diagnostics";
 import { z } from "zod";
-import { buttonData, eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type ForgetEpoch, type Identity, type Language, type OutboundMessage } from "../domain";
+import { buttonData, eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type ForgetEpoch, type Identity, type Language, type OutboundMessage, type Unreadable } from "../domain";
 import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, plainText, sameSecret, type ChannelAdapter, type Delivery, type OperatorAlertDelivery, type Received } from "./channel";
+import { fetchFile, FILES, type FetchedFile } from "./files";
 
 const Chat = z.object({ id: z.number().int(), type: z.string() });
 const Sender = z.object({ language_code: z.string().optional() }).optional().catch(undefined);
@@ -11,14 +12,22 @@ const QuotedMessage = z.object({
   text: z.string(),
   date: z.number().int().positive().max(Math.floor(Number.MAX_SAFE_INTEGER / 1000)),
 }).optional().catch(undefined);
+const FileSize = z.number().int().nonnegative().optional().catch(undefined);
+const PhotoSize = z.object({ file_id: z.string().min(1), file_size: FileSize });
+const Document = z.object({ file_id: z.string().min(1), mime_type: z.string().optional().catch(undefined), file_size: FileSize });
 const Message = z.looseObject({
   message_id: MessageId.optional().catch(undefined),
   date: z.number(),
   chat: Chat,
   from: Sender,
   text: z.string().optional(),
+  caption: z.string().optional().catch(undefined),
+  photo: z.array(PhotoSize).optional().catch(undefined),
+  document: Document.optional().catch(undefined),
   reply_to_message: QuotedMessage,
 });
+type Message = z.infer<typeof Message>;
+const TelegramFile = z.object({ ok: z.literal(true), result: z.object({ file_path: z.string().regex(/^[\w./-]+$/).refine((p) => !p.includes("..")).optional(), file_size: FileSize }) });
 const InlineButton = z.object({ text: z.string(), callback_data: z.string().optional() });
 const InlineMarkup = z.object({ inline_keyboard: z.array(z.array(InlineButton)) });
 const Update = z.object({
@@ -35,7 +44,31 @@ const Update = z.object({
 type Update = z.infer<typeof Update>;
 type TelegramEvent = { readonly chatId: number; readonly at: EpochMs; readonly event: ChannelEvent; readonly languageCode: string | undefined };
 
-const MEDIA = ["photo", "sticker", "voice", "audio", "video", "video_note", "animation", "document", "location", "contact"] as const;
+/** Telegram sends a GIF as both an animation and a document, so the animation is read first. */
+const UNREAD: readonly (readonly [string, Unreadable])[] = [
+  ["animation", "animation"], ["sticker", "sticker"], ["voice", "voice"], ["audio", "audio"], ["video", "video"], ["video_note", "video"],
+  ["location", "location"], ["venue", "location"], ["contact", "contact"],
+];
+const IMAGE_DOCUMENTS: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+
+/** Null for a plain text message. A photo is fetched at its largest size that fits the cap; Telegram lists sizes smallest first. */
+function sentFile(m: Message): Pick<Extract<ChannelEvent, { kind: "message" }>, "media" | "unreadable"> | null {
+  const size = (n: number | undefined) => (n === undefined ? {} : { size: n });
+  if (m.photo !== undefined && m.photo.length > 0) {
+    const fits = m.photo.filter((p) => (p.file_size ?? 0) <= FILES.maxBytes).at(-1);
+    return fits ? { media: { kind: "photo", id: fits.file_id, ...size(fits.file_size) } } : { unreadable: "too_large" };
+  }
+  const unread = UNREAD.find(([key]) => key in m);
+  if (unread) return { unreadable: unread[1] };
+  if (m.document !== undefined) {
+    const d = m.document;
+    const kind = d.mime_type === "application/pdf" ? "pdf" : d.mime_type !== undefined && IMAGE_DOCUMENTS.has(d.mime_type) ? "photo" : null;
+    if (kind === null) return { unreadable: "file" };
+    if (d.file_size !== undefined && d.file_size > FILES.maxBytes) return { unreadable: "too_large" };
+    return { media: { kind, id: d.file_id, ...size(d.file_size) } };
+  }
+  return m.text === undefined ? { unreadable: "other" } : null;
+}
 
 function optionReply(data: string, markup: z.infer<typeof InlineMarkup> | undefined): ChannelEvent | null {
   const m = /^opt:([0-3])(?:@([1-9]\d{0,15}))?$/.exec(data);
@@ -65,7 +98,10 @@ function toEvent(u: Update, now: EpochMs): TelegramEvent | null {
       const code = parseInviteCode(m.text.slice("/start".length));
       return { ...source, event: code ? { kind: "lifecycle", change: "follow", at, code } : { kind: "lifecycle", change: "follow", at } };
     }
-    const text = m.text ?? `[sent a ${MEDIA.find((k) => k in m) ?? "message"}]`;
+    const text = m.text ?? m.caption ?? "";
+    // An edit changes only the caption, so the file is not fetched again.
+    const file = sentFile(m);
+    if (edited && file !== null && text === "") return null;
     const quoted = m.reply_to_message;
     const quote = quoted && {
       kind: "text" as const, text: quoted.text, at: (quoted.date * 1000) as EpochMs,
@@ -75,6 +111,7 @@ function toEvent(u: Update, now: EpochMs): TelegramEvent | null {
       ...source,
       event: {
         kind: "message", text,
+        ...(edited || file === null ? {} : file),
         ...(m.message_id === undefined ? {} : { messageId: String(m.message_id) }),
         ...(edited ? { edited: true } : {}),
         ...(quote ? { quote } : {}),
@@ -243,5 +280,26 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
     deliverOperatorAlert: send,
 
     working: { everyMs: 4000, show: typing },
+
+    async fetchMedia(ref, maxBytes): Promise<FetchedFile> {
+      try {
+        const res = await fetch(`${api}/getFile`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ file_id: ref.id }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const file = TelegramFile.safeParse(await res.json().catch(() => null)).data?.result;
+        if (!res.ok || file?.file_path === undefined) {
+          diagnostic("file_fetch_failed", res.status);
+          return { kind: "failed" };
+        }
+        if (file.file_size !== undefined && file.file_size > maxBytes) return { kind: "too_large" };
+        return await fetchFile(`https://api.telegram.org/file/bot${secrets.botToken}/${file.file_path}`, {}, ref.kind, maxBytes);
+      } catch {
+        diagnostic("file_fetch_failed");
+        return { kind: "failed" };
+      }
+    },
   };
 }

@@ -75,10 +75,21 @@ export type MessageQuote =
   | { readonly kind: "reference"; readonly id: string }
   | { readonly kind: "text"; readonly text: string; readonly at: EpochMs; readonly id?: string };
 
+/**
+ * A photo or PDF the person sent, kept only as the provider's pointer: a LINE message id or a Telegram file id. The bytes
+ * are fetched when its turn runs and never stored. `size` is the provider's own figure, when it gives one.
+ */
+export type MediaRef = { readonly kind: "photo" | "pdf"; readonly id: string; readonly size?: number };
+
+/** What the person sent that no lane reads; code answers it with a fixed notice. Voice would need speech-to-text first. */
+export const UNREADABLE = ["voice", "audio", "video", "sticker", "animation", "file", "location", "contact", "photo_elsewhere", "too_large", "other"] as const;
+export type Unreadable = (typeof UNREADABLE)[number];
+
 export type ChannelEvent =
   /** `redacted`: code removed a possible credential, `revoke` one the person should revoke, or withheld the entire message before storage. */
   | {
       readonly kind: "message";
+      /** What the person typed; for a photo or file, its caption, or "". */
       readonly text: string;
       readonly reply?: ReplyHandle;
       readonly redacted?: true | "revoke" | "key_only" | "withheld";
@@ -87,6 +98,8 @@ export type ChannelEvent =
       readonly quote?: MessageQuote;
       /** Set on Telegram option taps to the forget epoch of the button they came from. */
       readonly optionEpoch?: ForgetEpoch;
+      readonly media?: MediaRef;
+      readonly unreadable?: Unreadable;
     }
   | {
       readonly kind: "lifecycle";
@@ -98,6 +111,18 @@ export type ChannelEvent =
     }
   /** `epoch`: the forget epoch the button was sent in; absent on a button from before buttons carried one, which is epoch 0. */
   | { readonly kind: "choice"; readonly choice: InboundChoice; readonly at: EpochMs; readonly reply?: ReplyHandle; readonly epoch?: ForgetEpoch };
+
+const SENT: Readonly<Record<MediaRef["kind"] | Unreadable, string>> = {
+  photo: "photo", pdf: "PDF", voice: "voice message", audio: "audio", video: "video", sticker: "sticker", animation: "GIF",
+  file: "file", location: "location", contact: "contact", photo_elsewhere: "photo", too_large: "file", other: "message",
+};
+
+/** A message as the chat history and the prompt show it: what was sent, then any caption. */
+export function personText(e: Pick<Extract<ChannelEvent, { kind: "message" }>, "text" | "media" | "unreadable">): string {
+  const what = e.media?.kind ?? e.unreadable;
+  if (what === undefined) return e.text;
+  return e.text ? `[${SENT[what]}] ${e.text}` : `[${SENT[what]}]`;
+}
 
 export type InboundEnvelope = {
   readonly agent: AgentKey;

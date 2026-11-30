@@ -1,5 +1,6 @@
 import { diagnostic } from "../diagnostics";
-import type { ChannelId, EpochMs, Identity, InboundEnvelope, OutboundMessage, OutboxId, ProviderMessageReference } from "../domain";
+import type { ChannelId, EpochMs, Identity, InboundEnvelope, MediaRef, OutboundMessage, OutboxId, ProviderMessageReference } from "../domain";
+import type { FetchedFile } from "./files";
 import type { Config, OperatorChat } from "../config";
 import type { Ledger } from "../ledger/ledger";
 import { utcMonth } from "../policy/time";
@@ -31,6 +32,8 @@ export interface ChannelAdapter {
   deliverOperatorAlert?(msg: OutboundMessage, now: EpochMs): Promise<OperatorAlertDelivery>;
   /** A sign that a reply is being made. It is not a message, so it spends no reply token; it fades unless shown again within `everyMs`. Never throws. */
   readonly working?: { readonly everyMs: number; show(to: Identity): Promise<void> };
+  /** Downloads a photo or PDF the person sent, reading no more than `maxBytes`. Never throws. */
+  fetchMedia?(ref: MediaRef, maxBytes: number): Promise<FetchedFile>;
 }
 
 /** Shows `to` that a reply is being made while `run` runs. */

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { planAllowsBox, type Plan } from "../billing/plan";
 import type { BoxAgentRequest, SessionUsed } from "../box/client";
 import type { BoxState } from "../box/machine";
+import type { TurnFile } from "../channels/files";
 import { AGENT_TOOLS, BoxTurnOutputSchema, turnFromAgent, type BoxTurnPrompt } from "../agent/turn";
 import { assertNever, eventKey, mayspend, type AgentKey, type EpochMs, type MicroUsd, type TimeZone } from "../domain";
 import { modelCallRow, type Backend, type ModelCallStatus } from "../ledger/ledger";
@@ -120,6 +121,8 @@ export type Served<P extends Purpose> =
    * the person a notice. `notice`: a resting key's problem, which the reply names.
    */
   | { readonly kind: "no_access"; readonly why: Access["whenEmpty"]; readonly told: boolean; readonly notice: string | null; readonly waitForConnection: boolean }
+  /** The turn carries photos or PDFs, and no lane that reads them answered. No other lane was sent it without them. */
+  | { readonly kind: "unreadable" }
   /** A forget began after the work that asked; no request was started for it from then on, and it must save nothing. */
   | Fenced;
 
@@ -129,6 +132,8 @@ const FENCED: Fenced = { kind: "fenced" };
 export type BoxAnswer =
   | { readonly kind: "reply"; readonly reply: Extract<WireResult, { kind: "reply" }>; readonly session?: SessionUsed }
   | { readonly kind: "moved_on"; readonly transient: boolean; readonly told: boolean }
+  /** The box's image can't read photos or PDFs yet. */
+  | { readonly kind: "no_files" }
   | Fenced;
 
 export interface BoxLane {
@@ -158,7 +163,7 @@ export type CallRequest<P extends Purpose> = {
   readonly plan: Plan;
   /** Checked before each lane and before each request a lane sends. */
   readonly claim: Claim;
-} & (P extends "turn" ? { readonly box: BoxTurnPrompt } : { readonly box?: never });
+} & (P extends "turn" ? { readonly box: BoxTurnPrompt; readonly files?: readonly TurnFile[] } : { readonly box?: never; readonly files?: never });
 
 type Next = {
   readonly kind: "next";
@@ -167,6 +172,8 @@ type Next = {
   readonly told?: boolean;
   readonly notice?: string;
   readonly tooLong?: boolean;
+  /** The lane can't read the turn's files. */
+  readonly unreadable?: boolean;
 };
 type LaneResult<P extends Purpose> = { readonly kind: "served"; readonly served: Served<P> } | Next | Fenced;
 
@@ -257,12 +264,19 @@ export class ModelAccess {
     let told = false;
     let tooLong = false;
     let notice: string | null = null;
+    let unreadable = false;
     for (const lane of access.lanes) {
       if (!req.claim.live()) return FENCED;
+      // Only the box reads files; any other lane would answer a stand-in for them.
+      if ((req.files?.length ?? 0) > 0 && lane.kind !== "box") {
+        unreadable = true;
+        continue;
+      }
       const r = await this.#lane(lane, req);
       if (r.kind === "served") return r.served;
       if (r.kind === "fenced") return r;
       transient ||= r.transient ?? false;
+      unreadable ||= r.unreadable ?? false;
       told ||= r.told ?? false;
       tooLong ||= r.tooLong ?? false;
       notice ??= r.notice ?? null;
@@ -271,9 +285,15 @@ export class ModelAccess {
     if (transient) return { kind: "unavailable" };
     if (tooLong) return { kind: "too_long" };
     if (overCap) return { kind: "over_cap", scope: overCap };
+    if (unreadable) return { kind: "unreadable" };
     const boxWaiting = access.whenEmpty === "box_not_ready" || (access.lanes.length > 0 && access.lanes.every((l) => l.kind === "box"));
     const waitForConnection = access.lanes.length === 0 || (boxWaiting && this.deps.box.state() === "signed_out");
     return { kind: "no_access", why: boxWaiting ? "box_not_ready" : "nothing", told, notice, waitForConnection };
+  }
+
+  /** The kinds of lane that would serve, in the order `call` tries them. */
+  lanes(plan: Plan): readonly Lane["kind"][] {
+    return this.#access(plan).lanes.map((lane) => lane.kind);
   }
 
   catchUpBudget(plan: Plan, now: EpochMs): string | null {
@@ -390,8 +410,10 @@ export class ModelAccess {
     const turn = this.#fit(route, "strict", { ...req, system: append, prompt: box.turn });
     const fresh = this.#fit(route, "strict", { ...req, system: append, prompt: box.fresh });
     if (turn === null || fresh === null) return { kind: "next", tooLong: true };
-    const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools: AGENT_TOOLS }, req.claim);
+    const files = req.files ?? [];
+    const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools: AGENT_TOOLS, ...(files.length > 0 ? { files } : {}) }, req.claim);
     if (answer.kind === "fenced") return answer;
+    if (answer.kind === "no_files") return { kind: "next", unreadable: true };
     if (answer.kind === "moved_on") return { kind: "next", transient: answer.transient, told: answer.told };
     this.deps.store.recordBoxTurn(utcMonth(this.deps.clock.now()));
     const output = turnFromAgent(jsonOrNull(answer.reply.text));
@@ -414,6 +436,7 @@ export class ModelAccess {
     if (fitted === null) return { kind: "next", tooLong: true };
     const answer = await this.deps.box.parse({ purpose: req.purpose, model: route.model, system: req.system, user: fitted.user, jsonSchema: jsonSchemaOf(OUTPUTS[req.purpose]) }, req.claim);
     if (answer.kind === "fenced") return answer;
+    if (answer.kind === "no_files") return { kind: "next" };
     if (answer.kind === "moved_on") return { kind: "next", transient: answer.transient, told: answer.told };
     const attempt = readAttempt(answer.reply, outputOf(req.purpose));
     this.#log(route, "box", "settled", 0 as MicroUsd, 0 as MicroUsd, attempt);

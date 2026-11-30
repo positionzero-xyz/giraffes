@@ -14,6 +14,7 @@ import { boxClient } from "../src/box/client";
 import type { BoxHost, FlyBoxRetirement, HostResult } from "../src/box/host";
 import { boxName, signinTicket, type BoxName, type BoxToken } from "../src/box/names";
 import type { ChannelAdapter } from "../src/channels/channel";
+import type { FileMime } from "../src/channels/files";
 import type { AdmissionMode } from "../src/agent/admission";
 import { eventKey, parseButton, personAgentKey, type AgentKey, type ChannelEvent, type EpochMs, type Identity, type LocalDateTime, type MicroUsd, type OutboundMessage, type ProviderMessageReference } from "../src/domain";
 import { d1Ledger, type Ledger, type LogRow } from "../src/ledger/ledger";
@@ -195,15 +196,35 @@ export type Delivered = {
   readonly options?: OutboundMessage["options"];
 };
 
-export type ScriptedChannel = ChannelAdapter & { readonly delivered: readonly Delivered[]; readonly shown: readonly Identity[] };
+/** A file the channel serves by its provider id; "fail" answers every fetch of it as failed. */
+export type ServedFile = { readonly bytes: Uint8Array; readonly mime: FileMime } | "fail";
+
+export type ScriptedChannel = ChannelAdapter & {
+  readonly delivered: readonly Delivered[];
+  readonly shown: readonly Identity[];
+  readonly files: Map<string, ServedFile>;
+  /** Every file fetch the agent made, in order, with the most bytes it would take. */
+  readonly fetched: { readonly id: string; readonly maxBytes: number }[];
+};
 
 export function scriptedChannel(steps: readonly DeliveryStep[] = []): ScriptedChannel {
   const queue = [...steps];
   const delivered: Delivered[] = [];
   const shown: Identity[] = [];
+  const files = new Map<string, ServedFile>();
+  const fetched: { id: string; maxBytes: number }[] = [];
   return {
     delivered,
     shown,
+    files,
+    fetched,
+    async fetchMedia(ref: { readonly id: string }, maxBytes: number) {
+      fetched.push({ id: ref.id, maxBytes });
+      const file = files.get(ref.id);
+      if (file === undefined || file === "fail") return { kind: "failed" as const };
+      if (file.bytes.byteLength > maxBytes) return { kind: "too_large" as const };
+      return { kind: "ok" as const, bytes: file.bytes, mime: file.mime };
+    },
     working: {
       everyMs: 5,
       show: async (to) => {
@@ -480,6 +501,9 @@ export type FakeBox = {
     readonly authorization: string | null;
     readonly user: string;
     readonly agent: { readonly append: string; readonly tools: readonly string[]; readonly session: string | null; readonly sessionOwner?: string; readonly resumed: boolean; readonly fresh: string | null; readonly ephemeral?: boolean; readonly once?: boolean } | null;
+    /** Set on a files-route request, with the files as the box received them. */
+    readonly path?: string;
+    readonly files?: unknown;
     /** The volume and forget epoch the request named, or null when it named none. */
     readonly at?: { readonly box: unknown; readonly epoch: unknown } | null;
   }[];
@@ -498,6 +522,8 @@ export type FakeBox = {
   signedIn: boolean;
   /** False makes the box's own URL unreachable, as a wedged machine or a network fault would. */
   reachable: boolean;
+  /** An image from before file turns: it has no files route and answers it 404. */
+  noFilesRoute: boolean;
   nameOf(user: string): Promise<BoxName>;
 };
 
@@ -549,6 +575,7 @@ export function fakeBox(
     ignoresSession: false,
     signedIn: opts.signedIn ?? false,
     reachable: true,
+    noFilesRoute: false,
     nameOf: (user: string) => boxName(BOX_SECRET, "gbox-", personAgentKey({ channel: "dev", channelUserId: user })),
   };
   const retiring = new Map<string, string>();
@@ -635,10 +662,11 @@ export function fakeBox(
       return Response.json({ box: request.box, scope: "account", floor: request.epoch });
     }
     if (url.pathname === "/agent/once" && box.ignoresSession) return Response.json({ error: "not_found" }, { status: 404 });
-    if (url.pathname === "/parse" || url.pathname === "/agent" || url.pathname === "/agent/once") {
+    if (url.pathname === "/agent/files" && box.noFilesRoute) return Response.json({ error: "not_found" }, { status: 404 });
+    if (url.pathname === "/parse" || url.pathname === "/agent" || url.pathname === "/agent/once" || url.pathname === "/agent/files") {
       const agent = url.pathname !== "/parse";
       const once = url.pathname === "/agent/once";
-      const body = JSON.parse(String(init?.body)) as { user?: string; turn?: string; fresh?: string | null; session?: string | null; sessionOwner?: string; append?: string; tools?: { name: string }[]; ephemeral?: boolean; box?: unknown; epoch?: unknown };
+      const body = JSON.parse(String(init?.body)) as { user?: string; turn?: string; fresh?: string | null; session?: string | null; sessionOwner?: string; append?: string; tools?: { name: string }[]; ephemeral?: boolean; box?: unknown; epoch?: unknown; files?: unknown };
       const named = box.ignoresSession ? null : (body.session ?? null);
       const resumed = box.ignoresSession || (named !== null && box.sessions.has(named));
       const session = resumed ? named : crypto.randomUUID();
@@ -648,6 +676,8 @@ export function fakeBox(
         user: read,
         agent: agent ? { append: body.append ?? "", tools: (body.tools ?? []).map((t) => t.name), session: body.session ?? null, ...(body.sessionOwner === undefined ? {} : { sessionOwner: body.sessionOwner }), resumed, fresh: body.fresh ?? null, ...(body.ephemeral === true ? { ephemeral: true } : {}), ...(once ? { once: true } : {}) } : null,
         at: body.box === undefined && body.epoch === undefined ? null : { box: body.box, epoch: body.epoch },
+        ...(url.pathname === "/agent/files" ? { path: url.pathname } : {}),
+        ...(body.files === undefined ? {} : { files: body.files }),
       });
       const step = box.replies.shift();
       if (!step) {

@@ -50,6 +50,7 @@ import {
   personDecision,
   proposalId,
   type AgentEvent,
+  type MediaRef,
   type MessageQuote,
   type AgentEventKind,
   type AgentKey,
@@ -842,7 +843,9 @@ export class AgentStore {
     const joins = (r: QueuedInboxCols) => {
       if (r.kind !== "message" || r.ready_at > now) return false;
       const event = fromJson<AgentEvent>(r.payload);
-      return event.kind === "message" && event.text !== "" && commandOf(event) === null && !event.text.trimStart().startsWith("/");
+      // Something no lane reads is answered alone, by code.
+      return event.kind === "message" && (event.text !== "" || event.media !== undefined) && event.unreadable === undefined &&
+        commandOf(event) === null && !event.text.trimStart().startsWith("/");
     };
     if (head.ready_at > now) return { kind: "wait", at: head.ready_at };
     if (!joins(head)) return { kind: "claim", rows: [head], catchUp: false };
@@ -1944,12 +1947,13 @@ export class AgentStore {
       const message = this.lastPersonMessage();
       if (!message) return false;
       this.undoForRetriedMessage(message.eventKey, now);
-      this.insertInbox(eventKey.retry(crypto.randomUUID()), { kind: "message", text: message.text }, now, now);
+      const media = message.media === undefined ? {} : { media: message.media };
+      this.insertInbox(eventKey.retry(crypto.randomUUID()), { kind: "message", text: message.text, ...media }, now, now);
       return true;
     });
   }
 
-  private lastPersonMessage(): { readonly eventKey: EventKey; readonly text: string } | null {
+  private lastPersonMessage(): { readonly eventKey: EventKey; readonly text: string; readonly media?: MediaRef } | null {
     const rows = this.sql
       .exec<{ event_key: EventKey; payload: string }>(
         "SELECT event_key, payload FROM inbox WHERE kind = 'message' AND status IN ('done', 'failed') ORDER BY seq DESC",
@@ -1966,13 +1970,14 @@ export class AgentStore {
         event.kind !== "message" ||
         event.redacted !== undefined ||
         typeof event.text !== "string" ||
-        event.text.trim().length === 0 ||
+        event.unreadable !== undefined ||
+        (event.text.trim().length === 0 && event.media === undefined) ||
         event.text.trimStart().startsWith("/") ||
         commandOf(event) !== null
       ) {
         continue;
       }
-      return { eventKey: row.event_key, text: event.text };
+      return { eventKey: row.event_key, text: event.text, ...(event.media === undefined ? {} : { media: event.media }) };
     }
     return null;
   }
@@ -2047,7 +2052,7 @@ export class AgentStore {
   /** Someone not admitted is answered, but what they wrote is not kept. */
   private clearInboxText(keys: readonly EventKey[]): void {
     this.sql.exec(
-      `UPDATE inbox SET payload = CASE kind WHEN 'message' THEN json_remove(json_set(payload, '$.text', ''), '$.quote')
+      `UPDATE inbox SET payload = CASE kind WHEN 'message' THEN json_remove(json_set(payload, '$.text', ''), '$.quote', '$.media')
                                              ELSE json_remove(payload, '$.code') END
        WHERE kind IN ('message', 'lifecycle') AND event_key IN (SELECT value FROM json_each(?))`,
       JSON.stringify(keys),

@@ -196,7 +196,10 @@ export type AgentRequest = {
   readonly at: At;
   /** True for a one-off turn whose session nothing may resume. */
   readonly ephemeral?: boolean;
+  /** Photos and PDFs for this turn. They go to the CLI on stdin only, and so live on only in the session transcript. */
+  readonly files?: readonly AgentFile[];
 };
+export type AgentFile = { readonly type: "image" | "document"; readonly media_type: string; readonly data: string };
 export type SessionUsed = { readonly id: string; readonly resumed: boolean };
 export type AgentCall = { readonly name: string; readonly input: Json };
 type ToolCalls = { readonly calls: AgentCall[]; readonly refusedCalls: (AgentCall & { readonly problems: string[] })[] };
@@ -210,7 +213,10 @@ const SESSION_OWNER = /^[0-9a-f]{32}$/;
 
 export const isSessionId = (v: string): boolean => SESSION_ID.test(v);
 
-/** Deletes every transcript Claude Code kept for session ids Giraffe will never resume. False means one may still be on disk. */
+/**
+ * Deletes every transcript Claude Code kept for session ids Giraffe will never resume, and the copies of images it saved
+ * for them under its temp folder. False means one may still be on disk.
+ */
 export function deleteSessionTranscripts(configDir: string, sessionIds: readonly string[]): boolean {
   const projects = join(configDir, "projects");
   let deleted = true;
@@ -218,6 +224,15 @@ export function deleteSessionTranscripts(configDir: string, sessionIds: readonly
     try {
       for (const project of readdirSync(projects, { withFileTypes: true })) {
         if (project.isDirectory()) rmSync(join(projects, project.name, `${id}.jsonl`), { force: true });
+      }
+      // Claude Code saves images under <tmp>/claude on Windows and <tmp>/claude-<uid> elsewhere.
+      const imageRoots = readdirSync(tmpdir(), { withFileTypes: true })
+        .filter((e) => e.isDirectory() && /^claude(-\d+)?$/.test(e.name))
+        .map((e) => join(tmpdir(), e.name));
+      for (const images of imageRoots) {
+        for (const project of readdirSync(images, { withFileTypes: true })) {
+          if (project.isDirectory()) rmSync(join(images, project.name, id), { recursive: true, force: true });
+        }
       }
     } catch (err) {
       const error = err instanceof Error ? ((err as NodeJS.ErrnoException).code ?? err.name) : "unknown";
@@ -232,9 +247,33 @@ export function deleteSessionTranscripts(configDir: string, sessionIds: readonly
 const TOOL_PREFIX = "mcp__giraffe__";
 const MCP_SERVER = fileURLToPath(new URL("./giraffe-mcp.ts", import.meta.url).href);
 
-/** `once` is the route for turns that aren't the person's own chat, which an image without it answers 404. */
-export function readAgentRequest(body: unknown, once = false): AgentRequest | null {
+/** The types Claude reads, each as the content block it travels in. */
+const FILE_TYPES: ReadonlyMap<string, AgentFile["type"]> = new Map([
+  ["image/jpeg", "image"], ["image/png", "image"], ["image/gif", "image"], ["image/webp", "image"], ["application/pdf", "document"],
+]);
+const MAX_FILES = 4;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function readFiles(raw: unknown): AgentFile[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_FILES) return null;
+  const files: AgentFile[] = [];
+  for (const f of raw) {
+    if (!isObject(f) || typeof f.media_type !== "string" || typeof f.data !== "string") return null;
+    const type = FILE_TYPES.get(f.media_type);
+    if (type === undefined || f.type !== type || f.data.length % 4 !== 0 || !BASE64.test(f.data)) return null;
+    files.push({ type, media_type: f.media_type, data: f.data });
+  }
+  return files;
+}
+
+/**
+ * `once` is the route for turns that aren't the person's own chat, which an image without it answers 404. `withFiles`
+ * is the route for a turn with photos or PDFs, so an image that can't read them answers 404 rather than drop them.
+ */
+export function readAgentRequest(body: unknown, once = false, withFiles = false): AgentRequest | null {
   if (!isObject(body) || !Array.isArray(body.tools)) return null;
+  const files = withFiles ? readFiles(body.files) : undefined;
+  if (files === null || (!withFiles && body.files !== undefined)) return null;
   const { model, append, turn } = body;
   if (typeof model !== "string" || typeof append !== "string" || typeof turn !== "string" || !turn.trim()) return null;
   const session = body.session;
@@ -253,7 +292,7 @@ export function readAgentRequest(body: unknown, once = false): AgentRequest | nu
     if (!isObject(t) || typeof t.name !== "string" || !/^[a-z_]{1,40}$/.test(t.name) || typeof t.description !== "string" || !isObject(t.inputSchema)) return null;
     tools.push({ name: t.name, description: t.description, inputSchema: t.inputSchema });
   }
-  return { model, append, session, sessionOwner, turn, fresh, tools, at, ...(ephemeral ? { ephemeral: true } : {}) };
+  return { model, append, session, sessionOwner, turn, fresh, tools, at, ...(ephemeral ? { ephemeral: true } : {}), ...(files ? { files } : {}) };
 }
 
 function toolProblems(content: unknown): string[] {
@@ -321,7 +360,9 @@ export async function agentTurn(cli: Cli, req: AgentRequest, signal: AbortSignal
   const startNew = () => ({ id: randomUUID(), resume: false });
   let session = req.session ? { id: req.session, resume: true } : startNew();
   let replaced: string | null = null;
-  const input = () => `${JSON.stringify({ type: "user", message: { role: "user", content: session.resume ? req.turn : (req.fresh ?? req.turn) } })}\n`;
+  const content = (text: string) =>
+    req.files ? [...req.files.map((f) => ({ type: f.type, source: { type: "base64", media_type: f.media_type, data: f.data } })), { type: "text", text }] : text;
+  const input = () => `${JSON.stringify({ type: "user", message: { role: "user", content: content(session.resume ? req.turn : (req.fresh ?? req.turn)) } })}\n`;
   let run = await runClaude(cli, agentArgs(req, toolsFile, session), input(), TURN_TIMEOUT_MS, signal, agentEnv());
   if (session.resume && /No conversation found with session ID/.test(run.stdout + run.stderr)) {
     diagnostic({ code: "session_missing" });

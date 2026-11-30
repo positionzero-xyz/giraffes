@@ -37,6 +37,7 @@ function english(controller: string, contact: string): readonly Section[] {
       body: [
         "Your messages to Giraffe and its replies, including any sensitive details you choose to share so Giraffe can help you.",
         "What Giraffe saves to help you: notes, reminders, tasks, plans it proposes, a summary of older chat, and your language, time zone and check-in time.",
+        "For a page watch, Giraffe keeps the link, what to check, when to alert you, and the last value it read.",
         "Your LINE or Telegram user ID. If you connect an AI, your API key (stored encrypted) or the sign-in for your own Claude plan (kept on a private machine Giraffe runs for you on Fly.io).",
         "Usage records: your LINE or Telegram user ID, when you sent messages, how many, what each AI answer cost, how each turn ended, and your sign-up status. These never include your words.",
         "On a paid plan, your plan and subscription status. Stripe handles card details. Giraffe never sees your card number.",
@@ -61,6 +62,7 @@ function english(controller: string, contact: string): readonly Section[] {
         "The AI you connect receives your messages and what Giraffe has saved, each time it answers: your own AI provider account, or your Claude plan through a private machine on Fly.io. On a plan where Giraffe pays for the AI, it is an AI provider Giraffe chose. Each provider handles data under its own terms.",
         "Fly.io runs the private machine for people who connect a Claude plan. Claude Code's files from your chats stay on it until the machine is removed.",
         "When Giraffe searches the web for you, it sends the search words to a web search provider. Search providers keep a record of the searches they receive, under their own policies.",
+        "When you ask Giraffe to watch a page, it requests the link you supplied from that site.",
         "LINE (LY Corporation) or Telegram carries every message, under its own terms.",
         "Stripe processes payments.",
         "Authorities, when the law requires it.",
@@ -102,6 +104,7 @@ function thai(controller: string, contact: string): readonly Section[] {
       body: [
         "ข้อความที่คุณส่งถึง Giraffe และข้อความตอบกลับ รวมถึงข้อมูลอ่อนไหวที่คุณเลือกบอกเพื่อให้ Giraffe ช่วยคุณ",
         "สิ่งที่ Giraffe บันทึกไว้เพื่อช่วยคุณ: โน้ต การเตือน งาน แผนที่เสนอ สรุปแชตเก่า รวมถึงภาษา เขตเวลา และเวลาทักทายของคุณ",
+        "เมื่อติดตามหน้าเว็บ Giraffe เก็บลิงก์ สิ่งที่ให้ตรวจ เงื่อนไขที่ให้แจ้งเตือน และค่าล่าสุดที่อ่านได้",
         "user ID ของ LINE หรือ Telegram และถ้าคุณเชื่อม AI ไว้ คีย์ API ของคุณ (เก็บแบบเข้ารหัส) หรือการเข้าสู่ระบบแพ็กเกจ Claude ของคุณ (เก็บไว้บนเครื่องส่วนตัวที่ Giraffe เปิดให้คุณบน Fly.io)",
         "บันทึกการใช้งาน: user ID ของ LINE หรือ Telegram เวลาที่ส่งข้อความ จำนวนครั้ง ค่าใช้จ่ายของแต่ละคำตอบจาก AI ผลของแต่ละรอบ และสถานะการสมัคร โดยไม่มีข้อความของคุณ",
         "สำหรับแพ็กเกจที่ชำระเงิน: แพ็กเกจและสถานะการสมัคร Stripe เป็นผู้จัดการข้อมูลบัตร Giraffe ไม่เห็นเลขบัตรของคุณ",
@@ -126,6 +129,7 @@ function thai(controller: string, contact: string): readonly Section[] {
         "AI ที่คุณเชื่อมไว้ได้รับข้อความและสิ่งที่ Giraffe บันทึกไว้ทุกครั้งที่ตอบ: บัญชีผู้ให้บริการ AI ของคุณเอง หรือแพ็กเกจ Claude ผ่านเครื่องส่วนตัวบน Fly.io ในแพ็กเกจที่ Giraffe เป็นผู้จ่ายค่า AI จะเป็นผู้ให้บริการ AI ที่ Giraffe เลือก แต่ละรายจัดการข้อมูลตามเงื่อนไขของตัวเอง",
         "Fly.io ให้บริการเครื่องส่วนตัวสำหรับผู้ที่เชื่อมแพ็กเกจ Claude ไฟล์ของ Claude Code จากแชตของคุณจะอยู่ในเครื่องนั้นจนกว่าจะลบเครื่อง",
         "เมื่อ Giraffe ค้นหาข้อมูลบนเว็บให้คุณ Giraffe จะส่งคำค้นหาไปยังผู้ให้บริการค้นหาเว็บ ซึ่งเก็บบันทึกการค้นหาที่ได้รับไว้ตามนโยบายของตัวเอง",
+        "เมื่อคุณขอให้ Giraffe ติดตามหน้าเว็บ ระบบจะเปิดลิงก์ที่คุณส่งจากเว็บไซต์นั้น",
         "LINE (LY Corporation) หรือ Telegram รับส่งทุกข้อความตามเงื่อนไขของตัวเอง",
         "Stripe ประมวลผลการชำระเงิน",
         "หน่วยงานรัฐ เมื่อกฎหมายกำหนด",

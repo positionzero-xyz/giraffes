@@ -17,7 +17,7 @@ export default defineConfig(async () => ({
         // The pool bundles its own workerd, which accepts dates up to 2026-08-22; wrangler.jsonc's later
         // date is for the newer workerd that `wrangler dev` and deploys use.
         compatibilityDate: "2026-08-22",
-        compatibilityFlags: ["nodejs_compat"],
+        compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
         durableObjects: { AGENT: { className: "Agent", useSQLite: true } },
         d1Databases: ["LEDGER"],
         bindings: {

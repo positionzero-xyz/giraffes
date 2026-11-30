@@ -237,10 +237,10 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
         const retryAfter = error?.parameters?.retry_after;
         return { kind: "retry", afterMs: retryAfter === undefined ? CHANNEL_RETRY_MS : retryAfter * 1000, detail };
       }
-      if (res.status >= 500) return { kind: "retry", afterMs: CHANNEL_RETRY_MS, detail };
+      if (res.status >= 500) return { kind: msg.sendAtMostOnce ? "in_doubt" : "retry", afterMs: CHANNEL_RETRY_MS, detail };
       return { kind: "failed", detail };
     } catch (err) {
-      return { kind: "retry", afterMs: CHANNEL_RETRY_MS, detail: String(err) };
+      return { kind: msg.sendAtMostOnce ? "in_doubt" : "retry", afterMs: CHANNEL_RETRY_MS, detail: String(err) };
     }
   }
 

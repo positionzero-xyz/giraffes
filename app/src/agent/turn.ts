@@ -70,6 +70,7 @@ import {
 import type { AdmissionCommit } from "./admission";
 import { FORGET_TEXT } from "./forget-text";
 import { checkCorrection, correctText, interpolated, joinTracked, tracked, type Correction, type CorrectionSpan, type TrackedText } from "./correct";
+import { prepareWatch, StartWatch, WATCH, WATCH_COPY, type WatchDraft } from "./page-watch";
 
 export const TURN = {
   recentNotes: 50,
@@ -109,6 +110,7 @@ const atMostBytes = (n: number) => `At most ${n} bytes of UTF-8: about ${n} Engl
 
 const ActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("send"), text: z.string().min(1).describe(atMost(TURN.maxTextChars)) }),
+  StartWatch,
   z.object({
     type: z.literal("schedule_wakeup"),
     key: Slug,
@@ -155,6 +157,7 @@ const TaskOpSchema = z.object({
 });
 
 const AGENT_ACTIONS: Readonly<Partial<Record<z.infer<typeof ActionSchema>["type"], string>>> = {
+  start_watch: "Start checking a public page the person linked in this request, and tell them once when their condition is met. Giraffe confirms whether it could start the watch.",
   schedule_wakeup: "Schedule a reminder or a routine the person asked for.",
   cancel_wakeup: "Cancel a pending wake-up by its key. Cancelling a routine's key ends the routine.",
   set_checkin: "Move the daily check-in to HH:MM in the person's local time, or turn it off with null.",
@@ -276,6 +279,7 @@ export type TurnView = TaskView & {
   /** Turns not yet in the summary that are older than `recent` and so not shown. */
   readonly historyLeftOut: number;
   readonly pending: readonly PendingWakeup[];
+  readonly watchKeys?: readonly WakeupKey[];
   readonly unaskedLeftToday: number;
 };
 
@@ -523,6 +527,8 @@ export type TurnCommit = {
   readonly outbound: Outbound | null;
   readonly wakeupsCancel: readonly WakeupKey[];
   readonly wakeupsAdd: readonly ReminderAdd[];
+  readonly watchesAdd?: readonly WatchDraft[];
+  readonly watchStop?: WakeupKey;
   readonly wakeupsRetime: readonly { readonly key: WakeupKey; readonly dueAt: EpochMs }[];
   readonly locale: { readonly tz: TimeZone; readonly language: Language } | null;
   readonly checkin: CheckinChange;
@@ -563,7 +569,7 @@ const REJECTION_NOTICE: Readonly<Record<ActionRejection, FixedNotice | null>> = 
 };
 
 function actionLabel(a: TurnOutput["actions"][number]): string {
-  return a.type === "schedule_wakeup" || a.type === "cancel_wakeup" ? `${a.type}:${a.key}` : a.type;
+  return a.type === "schedule_wakeup" || a.type === "cancel_wakeup" || a.type === "start_watch" ? `${a.type}:${a.key}` : a.type;
 }
 
 function nonEmpty<T>(xs: readonly T[]): readonly [T, ...T[]] | null {
@@ -721,6 +727,9 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   ];
   const cancelled = new Map<WakeupKey, NewWakeup>();
   const adds = new Map<WakeupKey, ReminderAdd>();
+  const watchesAdd: WatchDraft[] = [];
+  const watchKeys = new Set(view.watchKeys);
+  const watchCopy = WATCH_COPY[language];
   const askedFor = new Set<WakeupKey>();
   const rejected: { action: string; reason: ActionRejection }[] = [];
   let checkin: CheckinChange = { kind: "unchanged" };
@@ -768,12 +777,41 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   }
   if (setLocale && zone === null) reject("set_locale", "bad_zone", true);
   const cancelsFirst = [...actions.filter((a) => a.type === "cancel_wakeup"), ...actions.filter((a) => a.type !== "cancel_wakeup")];
+  const startsWatch = first.kind === "message" && (actions.some((action) => action.type === "start_watch") ||
+    out.refusedCalls?.some((call) => call.name === "start_watch"));
   for (const a of cancelsFirst) {
     switch (a.type) {
       case "send":
+        if (startsWatch) break;
         if (sends.length < sendCap) sends.push(fit(a.text, TURN.maxTextChars, "send"));
         else reject("send", "too_many_sends", false);
         break;
+      case "start_watch": {
+        if (first.kind !== "message" || transient) {
+          reject(actionLabel(a), "tool_refused", false);
+          if (first.kind === "message") addNotice(watchCopy.rule);
+          break;
+        }
+        const messages = view.batch.items.flatMap(({ event }) =>
+          event.kind === "message" && !event.edited && !event.redacted ? [event.text] : []);
+        const prepared = prepareWatch(a, { messages, now: view.now, tz: view.tz });
+        if ("error" in prepared) {
+          reject(actionLabel(a), "tool_refused", false);
+          addNotice(watchCopy[prepared.error]);
+        } else if (watchKeys.has(prepared.watch.key)) {
+          reject(actionLabel(a), "duplicate", false);
+          addNotice(watchCopy.duplicate);
+        } else if (watchKeys.size >= WATCH.limit) {
+          reject(actionLabel(a), "limit", false);
+          addNotice(watchCopy.limit);
+        } else {
+          watchesAdd.push(prepared.watch);
+          watchKeys.add(prepared.watch.key);
+          const text = watchCopy.started(prepared.watch.key);
+          notices.set(text, interpolated(text, prepared.watch.key));
+        }
+        break;
+      }
       case "schedule_wakeup": {
         if (transient && !a.asked) {
           keepCancelled(parseWakeupKey(a.key), false);
@@ -840,6 +878,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
     }
   }
   for (const { name, input } of out.refusedCalls ?? []) {
+    if (first.kind === "message" && name === "start_watch") addNotice(watchCopy.rule);
     if (first.kind === "message" && name === "correct") refusedCorrections.add(typeof input.right === "string" ? input.right : "");
     const isSchedule = name === "schedule_wakeup";
     const key = (isSchedule || name === "cancel_wakeup") && typeof input.key === "string" ? parseWakeupKey(input.key) : null;
@@ -939,6 +978,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
     outbound: outbound(delivered, askedOf(intent, purposeOf(view, tasks, link)), view, { link, choice: plan === null ? null : "accept_pending", options }),
     wakeupsCancel: [...cancelled.keys()],
     wakeupsAdd: [...adds.values()],
+    watchesAdd,
     wakeupsRetime,
     locale,
     checkin,

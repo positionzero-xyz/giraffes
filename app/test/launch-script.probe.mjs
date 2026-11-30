@@ -50,9 +50,6 @@ ${secretStep}
         CLOUDFLARE_API_TOKEN: "local-test",
         WRANGLER_SEND_METRICS: "false",
         WRANGLER_WRITE_LOGS: "false",
-        HTTP_PROXY: endpoint,
-        HTTPS_PROXY: endpoint,
-        NO_PROXY: "127.0.0.1",
       },
     });
     assert.match(stdout, /^   set REMOVAL_MARK_SECRET$/m);

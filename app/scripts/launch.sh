@@ -3,7 +3,9 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
 dry=0
-[ "${1:-}" = "--dry-run" ] && dry=1
+case "${1:-}" in
+  --dry|--dry-run) dry=1 ;;
+esac
 app=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$app/.." && pwd)
 cd "$app"
@@ -91,7 +93,24 @@ run fly auth docker
 if [ $dry = 1 ]; then image="registry.fly.io/$images:<sha>"; echo "   would push $image"; else image=$("$repo/box/push.sh" "$images" | tail -1); fi
 echo "   image $image"
 
-if [ $dry = 0 ] && existing=$(npx wrangler secret list 2>/dev/null); then
+say "Removal mark secret"
+if [ $dry = 1 ]; then
+  existing="[]"
+elif ! existing=$(npx wrangler secret list 2>&1); then
+  if ! grep -q '^If this is a new Worker,' <<< "$existing"; then
+    printf '%s\n' "$existing" >&2
+    exit 1
+  fi
+  existing="[]"
+fi
+if has REMOVAL_MARK_SECRET; then
+  printf '   kept REMOVAL_MARK_SECRET\n'
+else
+  removal_mark=$(random)
+  put REMOVAL_MARK_SECRET "$removal_mark"
+fi
+
+if [ $dry = 0 ]; then
   say "Privacy notice (set before deploying, since this version won't start without it)"
   privacy_secrets
 fi
@@ -105,7 +124,6 @@ echo "   worker $url"
 say "Secrets"
 if [ $dry = 1 ]; then existing="[]"; else existing=$(npx wrangler secret list 2>/dev/null || echo "[]"); fi
 put_once KEY_SECRET "$(random)"
-put_once REMOVAL_MARK_SECRET "$(random)"
 put PUBLIC_URL "$url"
 privacy_secrets
 if has FLY_API_TOKEN || [ $dry = 1 ]; then put_once FLY_API_TOKEN dry; else put FLY_API_TOKEN "$(fly tokens create org --org "$org" --name giraffes-worker --expiry 8760h)"; fi

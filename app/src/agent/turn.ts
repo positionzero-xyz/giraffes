@@ -954,7 +954,7 @@ function textWithoutModel(view: TurnView, notice: string | null): TrackedText | 
 export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit {
   const t: Notices = NOTICES[view.language];
   const replyOutsideBeta = why.kind === "command" && !mayspend(view.admission);
-  const keepInHistory = why.kind !== "feedback" && why.kind !== "blocked_edit" && !replyOutsideBeta;
+  const keepInHistory = why.kind !== "feedback" && why.kind !== "ignored" && why.kind !== "blocked_edit" && mayspend(view.admission);
   const waitForAccess: TurnCommit["waitForAccess"] =
     why.kind === "no_access" && why.waitForConnection ? { kind: "connection" }
     : why.kind === "over_cap" && why.catchUpBudget != null ? { kind: "budget", budget: why.catchUpBudget }

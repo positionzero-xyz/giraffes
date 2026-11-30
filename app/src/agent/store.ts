@@ -32,6 +32,7 @@ import type { BoxName, BoxSetup } from "../box/names";
 import {
   assertNever,
   buttonData,
+  CONSENT_VERSION,
   CHANNEL_LANGUAGE,
   mayspend,
   choiceToken,
@@ -439,8 +440,8 @@ export type BillingAlertSettlement = {
 );
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEDUPE_WINDOW_MS = 14 * DAY_MS;
-const OUTBOX_KEEP_MS = 30 * DAY_MS;
+export const DEDUPE_WINDOW_MS = 14 * DAY_MS;
+export const OUTBOX_KEEP_MS = 30 * DAY_MS;
 const LOG_RETRY_BASE_MS = 10_000;
 const LOG_RETRY_MAX_MS = 60 * 60 * 1000;
 const COMPACTION_RETRY_BASE_MS = 5 * 60 * 1000;
@@ -623,7 +624,7 @@ export class AgentStore {
       readonly checkinLocal: TimeOfDay;
       readonly checkin: NewWakeup;
       readonly trialEndsAt: EpochMs | null;
-      /** Set when this person is admitted on first contact: a dev identity, or anyone while admission is open. */
+      /** Set for local dev identities that bypass consent. */
       readonly admit: Seat | null;
       readonly startBoundary?: EpochMs;
     },
@@ -633,17 +634,13 @@ export class AgentStore {
     return this.tx(() => {
       const forget = this.forget();
       if (coveredByForget(envelope, forget)) return "stale";
+      if (first.startBoundary !== undefined && this.agent()) return "stale";
       const event = envelope.event;
       if (event.kind === "message") {
         if (event.edited && event.messageId !== undefined && this.sql.exec(
           "SELECT 1 FROM private_quote_id WHERE id = ?", event.messageId,
         ).toArray().length > 0) return "stale";
-        this.sql.exec(
-          `INSERT INTO plan (one, trial_ends_at, updated_at) VALUES (1, ?, ?)
-           ON CONFLICT (one) DO UPDATE SET trial_ends_at = COALESCE(plan.trial_ends_at, excluded.trial_ends_at)`,
-          first.trialEndsAt,
-          now,
-        );
+        if (mayspend(this.admission())) this.startTrial(first.trialEndsAt, now);
       }
       const created = this.sql.exec(
         `INSERT OR IGNORE INTO agent (one, agent_key, channel, channel_user_id, tz, language, checkin_local, created_at)
@@ -659,13 +656,14 @@ export class AgentStore {
       if (created > 0) {
         if (first.startBoundary !== undefined) {
           this.sql.exec("UPDATE forget SET epoch = ?, cutoff_at = ?, cutoff_seq = NULL", first.startBoundary, first.startBoundary);
+          this.storage.kv.delete(START_CHALLENGE);
         }
         this.insertLogs(
           [{ stream: "agent", id: `agent:${envelope.agent}`, agent: envelope.agent, channel: envelope.identity.channel, firstSeenAt: now }],
           now,
         );
         if (first.admit) {
-          this.writeAdmission({ next: { state: "admitted", seat: first.admit, at: now }, change: "consented", ensureCheckin: first.checkin }, now);
+          this.writeAdmission({ next: { state: "admitted", seat: first.admit, at: now }, change: null, ensureCheckin: first.checkin, trialEndsAt: first.trialEndsAt }, now);
         }
       }
       if (privacy) return this.privacy(envelope, privacy, now);
@@ -844,7 +842,7 @@ export class AgentStore {
     const joins = (r: QueuedInboxCols) => {
       if (r.kind !== "message" || r.ready_at > now) return false;
       const event = fromJson<AgentEvent>(r.payload);
-      return commandOf(event) === null && !(event.kind === "message" && event.text.trimStart().startsWith("/"));
+      return event.kind === "message" && event.text !== "" && commandOf(event) === null && !event.text.trimStart().startsWith("/");
     };
     if (head.ready_at > now) return { kind: "wait", at: head.ready_at };
     if (!joins(head)) return { kind: "claim", rows: [head], catchUp: false };
@@ -925,6 +923,17 @@ export class AgentStore {
     );
   }
 
+  private startTrial(endsAt: EpochMs | null, now: EpochMs, atConsent = false): void {
+    this.sql.exec(
+      `INSERT INTO plan (one, trial_ends_at, updated_at) VALUES (1, ?, ?)
+       ON CONFLICT (one) DO UPDATE SET trial_ends_at = CASE
+         WHEN ? THEN excluded.trial_ends_at ELSE COALESCE(plan.trial_ends_at, excluded.trial_ends_at) END`,
+      endsAt,
+      now,
+      atConsent ? 1 : 0,
+    );
+  }
+
   private writeAdmission(c: AdmissionCommit, now: EpochMs): void {
     const a = c.next;
     if (a.state === "stranger") return;
@@ -939,11 +948,12 @@ export class AgentStore {
       seat?.half ?? null,
       seat?.code ?? (a.state === "consenting" ? a.code : null),
       seat?.inviter ?? null,
-      c.change === null ? (this.admissionAt() ?? now) : now,
+      a.state === "admitted" ? a.at : c.change === null ? (this.admissionAt() ?? now) : now,
       a.state === "waitlisted" ? a.toldOn : null,
     );
     if (c.ensureCheckin) this.insertWakeup(c.ensureCheckin, "system", now);
-    if (c.change !== null) this.logAdmission(c.change, a.state === "waitlisted" ? a.reason : (seat?.cohort ?? null), now);
+    if (c.trialEndsAt !== null) this.startTrial(c.trialEndsAt, now, c.change === "consented");
+    if (c.change !== null) this.logAdmission(c.change, a.state === "waitlisted" ? a.reason : (seat?.cohort ?? null), a.state === "admitted" ? a.at : now);
   }
 
   private admissionAt(): EpochMs | null {
@@ -965,7 +975,7 @@ export class AgentStore {
     this.tx(() => {
       this.deleteKey();
       if (this.admission().state === "removed") return;
-      this.writeAdmission({ next: { state: "removed", at: now }, change: "removed", ensureCheckin: null }, now);
+      this.writeAdmission({ next: { state: "removed", at: now }, change: "removed", ensureCheckin: null, trialEndsAt: null }, now);
       this.sql.exec("DELETE FROM key_ticket");
       const agent = this.agent()?.key;
       const unasked = this.sql
@@ -1247,7 +1257,7 @@ export class AgentStore {
       }
       if (commit.outbound) {
         const o = commit.outbound;
-        const choice = o.choice === "accept_pending" ? tasks.proposal : o.choice === "consent" ? choiceToken({ kind: "consent" }) : null;
+        const choice = o.choice === "accept_pending" ? tasks.proposal : o.choice === "consent" ? choiceToken({ kind: "consent", version: CONSENT_VERSION }) : null;
         const options = choice === null ? o.options : null;
         this.insertOutbox(outboxId, firstKey, { ...o, taskId: o.link && tasks.resolve(o.link), choice, options }, now, { transient: commit.transient });
       }
@@ -1264,6 +1274,7 @@ export class AgentStore {
         commit.transient ? 1 : 0,
         JSON.stringify(commit.batchKeys),
       );
+      if (commit.admission || !mayspend(this.admission())) this.clearInboxText(commit.batchKeys);
       for (const [i, c] of commit.corrections.entries()) {
         if (!this.correct(c, now)) throw new CorrectionOverflow(i);
       }
@@ -2016,7 +2027,16 @@ export class AgentStore {
         state.snapshot, state.cursor_item, state.cursor_offset,
       );
       this.sql.exec("UPDATE inbox SET status = 'done', outcome = 'no_model', finished_at = ? WHERE event_key = ?", now, key);
+      if (!mayspend(this.admission())) this.clearInboxText([key]);
     });
+  }
+
+  /** Someone not admitted is answered, but what they wrote is not kept. */
+  private clearInboxText(keys: readonly EventKey[]): void {
+    this.sql.exec(
+      "UPDATE inbox SET payload = json_remove(json_set(payload, '$.text', ''), '$.quote') WHERE kind = 'message' AND event_key IN (SELECT value FROM json_each(?))",
+      JSON.stringify(keys),
+    );
   }
 
   savedPage(ref: SavedReference, agent: AgentRow, privacy: boolean = false): SavedPage | null {

@@ -5,6 +5,7 @@ import type { BoxName, BoxSetup } from "../box/names";
 import type { BoxHostKind, FlyDiskRetirement } from "../box/host";
 
 export const ACCOUNT_CHALLENGE_MS = 15 * 60_000;
+export const CONSENT_CHALLENGE_MS = 30 * 24 * 60 * 60_000;
 export const ACCOUNT_RETRY_MS = 60_000;
 export const ACCOUNT_WIPE_GRACE_MS = 60 * 60_000;
 export const ACCOUNT_WIPE_RETRY_MAX_MS = 10 * 60_000;
@@ -15,7 +16,7 @@ export const START_CHALLENGE = "account:start-confirmation";
 export const ERASE_JOB = "account:erase";
 
 export type AccountChallenge = { readonly digest: string; readonly expiresAt: EpochMs; readonly epoch: ForgetEpoch };
-export type StartChallenge = AccountChallenge & { readonly invite?: InviteCode };
+export type StartChallenge = AccountChallenge & { readonly invite?: InviteCode; readonly language?: Language };
 
 export type EraseBoxReference = {
   readonly name: BoxName;
@@ -107,9 +108,9 @@ export async function digestChallenge(value: string): Promise<string> {
   return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function newAccountChallenge(epoch: ForgetEpoch, now: EpochMs) {
+export async function newAccountChallenge(epoch: ForgetEpoch, now: EpochMs, expiresIn = ACCOUNT_CHALLENGE_MS) {
   const raw = crypto.randomUUID().replaceAll("-", "");
-  const record: AccountChallenge = { digest: await digestChallenge(raw), expiresAt: (now + ACCOUNT_CHALLENGE_MS) as EpochMs, epoch };
+  const record: AccountChallenge = { digest: await digestChallenge(raw), expiresAt: (now + expiresIn) as EpochMs, epoch };
   return { raw, record };
 }
 
@@ -118,8 +119,6 @@ export const ACCOUNT_COPY = {
     confirm: "Stop Giraffe and permanently delete your account data? Your reminders, tasks, and AI connections will end. If you own a paid Giraffe plan, it will be canceled and its shared seats will end. Payment records and provider backups can remain.",
     confirmButton: "Stop and delete",
     pending: "Account deletion is in progress. Giraffe has stopped processing your messages.",
-    start: "To use Giraffe, tap Start to agree. Giraffe uses your messages to provide the service. Your chat and AI providers handle data under their own policies. You can send /erase to stop and delete your account.",
-    startButton: "Start",
     receipt: "Giraffe stopped and deleted your live Giraffe data. Cloudflare restore copies can remain for up to 30 days. Your chat and AI providers may keep copies under their own policies.",
     reclaimedBox: "Your box was removed earlier. Giraffe could not verify a disk wipe.",
     deletedUnwipedBox: "Giraffe deleted your box and its disk while erasing your account. Giraffe could not verify a disk wipe.",
@@ -127,14 +126,12 @@ export const ACCOUNT_COPY = {
     subscriptionEnded: "Any Giraffe subscriptions you owned have ended.",
     stripeRecords: "If you requested a payment link, Stripe may keep checkout records and historical chat account references, even if you didn’t pay. Stripe may also keep required payment records.",
     stripeRetained: "Stripe refused removal of some editable chat account references, so those references remain in Stripe records.",
-    return: "To start fresh, send /start and tap Start.",
+    return: "To start fresh, send /start and tap the consent button. If you're invited to the beta, send your invite code.",
   },
   th: {
     confirm: "หยุดใช้ Giraffe และลบข้อมูลบัญชีของคุณอย่างถาวรไหม การเตือน งาน และการเชื่อมต่อ AI จะหยุด หากคุณเป็นเจ้าของแพ็กเกจแบบชำระเงิน แพ็กเกจและสิทธิ์ที่แชร์จะสิ้นสุด ประวัติการชำระเงินและข้อมูลสำรองของผู้ให้บริการอาจยังคงอยู่",
     confirmButton: "หยุดและลบข้อมูล",
     pending: "กำลังลบข้อมูลบัญชี Giraffe หยุดประมวลผลข้อความของคุณแล้ว",
-    start: "หากต้องการใช้ Giraffe ให้แตะเริ่มเพื่อยืนยัน Giraffe ใช้ข้อความของคุณเพื่อให้บริการ ผู้ให้บริการแชตและ AI จัดการข้อมูลตามนโยบายของตน คุณส่ง /erase เพื่อหยุดใช้และลบบัญชีได้",
-    startButton: "เริ่ม",
     receipt: "Giraffe หยุดทำงานและลบข้อมูลบัญชีที่ใช้งานอยู่แล้ว ข้อมูลสำหรับกู้คืนของ Cloudflare อาจคงอยู่ได้ถึง 30 วัน ผู้ให้บริการแชตและ AI อาจเก็บข้อมูลตามนโยบายของตน",
     reclaimedBox: "กล่องของคุณถูกนำออกไปก่อนหน้านี้ Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
     deletedUnwipedBox: "Giraffe ลบกล่องของคุณพร้อมดิสก์ระหว่างการลบบัญชีนี้ Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
@@ -142,6 +139,6 @@ export const ACCOUNT_COPY = {
     subscriptionEnded: "แพ็กเกจ Giraffe แบบชำระเงินที่คุณเป็นเจ้าของสิ้นสุดแล้ว",
     stripeRecords: "หากคุณเคยขอลิงก์ชำระเงิน Stripe อาจเก็บบันทึกการเปิดหน้าชำระเงินและข้อมูลอ้างอิงบัญชีแชตเดิม แม้ว่าคุณจะไม่ได้ชำระเงิน และอาจเก็บบันทึกการชำระเงินที่จำเป็น",
     stripeRetained: "Stripe ปฏิเสธการลบข้อมูลอ้างอิงบัญชีแชตบางส่วนที่แก้ไขได้ ข้อมูลเหล่านั้นจึงยังคงอยู่ในบันทึกของ Stripe",
-    return: "หากต้องการเริ่มใหม่ ให้ส่ง /start แล้วแตะเริ่ม",
+    return: "หากต้องการเริ่มใหม่ ให้ส่ง /start แล้วกดยินยอม หากได้รับเชิญเข้าร่วมรุ่นทดลอง ให้ส่งรหัสเชิญ",
   },
 } satisfies Record<Language, Readonly<Record<string, string>>>;

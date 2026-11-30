@@ -54,6 +54,7 @@ import {
   eventKey,
   intentOf,
   mayspend,
+  CONSENT_VERSION,
   newInviteCode,
   type Admission,
   type AgentEventKind,
@@ -68,7 +69,6 @@ import {
   type OutboundMessage,
   type OutboxId,
   type PersonStatus,
-  type Seat,
   type TimeZone,
   type WakeupKey,
 } from "../domain";
@@ -84,13 +84,13 @@ import { admitUnasked, OUTREACH, quietUntil, type UnaskedVerdict } from "../poli
 import { inLineReserve, type QuotaReading } from "../policy/quota";
 import { checkinWakeup, fireAt, nextAlarm, planFiring, SCHEDULE, type PendingWakeup } from "../policy/schedule";
 import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../policy/time";
-import { ADMISSION, inviteIn, planAdmission, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
+import { ADMISSION, consentIn, inviteIn, planAdmission, planOpenAdmission, STAFF, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
 import { COMPACTION, compactionCommit, planCompaction } from "./compaction";
 import { CorrectionOverflow } from "./correct";
 import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, redactExportLinks, type ExportFile } from "./export";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
 import {
-  ACCOUNT_COPY, ACCOUNT_RECEIPT_MS, ACCOUNT_RETRY_MS, ACCOUNT_WIPE_GRACE_MS, ACCOUNT_WIPE_RETRY_MAX_MS, ERASE_CHALLENGE, ERASE_DIAGNOSTIC_MS, ERASE_JOB, START_CHALLENGE,
+  ACCOUNT_COPY, ACCOUNT_RECEIPT_MS, ACCOUNT_RETRY_MS, ACCOUNT_WIPE_GRACE_MS, ACCOUNT_WIPE_RETRY_MAX_MS, CONSENT_CHALLENGE_MS, ERASE_CHALLENGE, ERASE_DIAGNOSTIC_MS, ERASE_JOB, START_CHALLENGE,
   digestChallenge, newAccountChallenge, type AccountChallenge, type EraseBilling, type EraseBox,
   type EraseBoxReference, type EraseBoxTarget, type Erasure, type StartChallenge,
 } from "./account";
@@ -169,6 +169,7 @@ export type AgentDeps = {
   readonly admission: AdmissionMode;
   readonly firstContactConsent: boolean;
   readonly publicUrl: string | null;
+  readonly privacyUrl: string;
 };
 
 export type BillingDeps = {
@@ -176,8 +177,6 @@ export type BillingDeps = {
   readonly store: BillingStore;
   readonly stripe: (StripeApi & Partial<StripeErasure>) | null;
 };
-
-const STAFF: Seat = { cohort: "staff", half: null, code: null, inviter: null };
 
 function onboardingRow(input: {
   readonly id: string;
@@ -267,8 +266,9 @@ export class Agent extends DurableObject<Env> {
     if (this.#erasure()) return "stale";
     const e = given.event;
     const starting = typeof control === "object";
+    if (starting && this.ctx.storage.kv.get<StartChallenge>(START_CHALLENGE)?.digest !== control.digest) return "stale";
     const envelope = starting
-      ? { ...given, event: { kind: "lifecycle", change: "follow", at: now, reply: e.reply, code: control.invite } as const }
+      ? { ...given, initialLanguage: control.language, event: { kind: "choice", choice: { kind: "consent", version: CONSENT_VERSION, invite: control.invite }, at: now, epoch: control.epoch, reply: e.reply } as const }
       : withoutSecrets(given);
     const first = {
       tz: DEFAULT_TIME_ZONE,
@@ -276,12 +276,16 @@ export class Agent extends DurableObject<Env> {
       checkinLocal: SCHEDULE.defaultCheckinLocal,
       checkin: checkinWakeup(now, DEFAULT_TIME_ZONE, SCHEDULE.defaultCheckinLocal),
       trialEndsAt: this.#deps.billing.config.on ? trialEnd(now, this.#deps.billing.config.rules) : null,
-      admit: this.#deps.admission === "open" || envelope.identity.channel === "dev" ? STAFF : null,
+      admit: envelope.identity.channel === "dev" && !this.#deps.firstContactConsent ? STAFF : null,
       startBoundary: starting ? now : undefined,
     };
     const m = envelope.event;
-    const privacy = m.kind === "message" && !m.edited ? forgetCommandOf(m.text) : null;
-    const stored = this.#store.enqueue(privacy && m.kind === "message" ? { ...envelope, event: { ...m, text: "/forget" } } : envelope, first, now, privacy);
+    const before = this.#store.admission();
+    const awaitingOpenConsent = this.#deps.admission === "open" && !first.admit && before.state !== "removed" && !mayspend(before);
+    const privacy = m.kind === "message" && !m.edited && (!awaitingOpenConsent || this.#store.agent()) ? forgetCommandOf(m.text) : null;
+    const safe = m.kind === "message" && (privacy || awaitingOpenConsent)
+      ? { ...envelope, event: { ...m, text: privacy ? "/forget" : "", quote: undefined } } : envelope;
+    const stored = this.#store.enqueue(safe, first, now, privacy);
     if (stored !== "inserted") return stored;
     if (privacy?.kind === "start" || privacy?.kind === "all") this.#devDeliveryTexts.clear();
     await this.#armNoLaterThan(now);
@@ -470,7 +474,12 @@ export class Agent extends DurableObject<Env> {
     return this.ctx.storage.kv.get<Erasure>(ERASE_JOB);
   }
 
-  async #accountControl(envelope: InboundEnvelope, now: EpochMs): Promise<"continue" | "handled" | { readonly invite?: InviteCode }> {
+  async #accountControl(envelope: InboundEnvelope, now: EpochMs): Promise<"continue" | "handled" | {
+    readonly invite?: InviteCode;
+    readonly language: Language;
+    readonly epoch: ForgetEpoch;
+    readonly digest: string;
+  }> {
     const { event, identity } = envelope;
     const remove = event.kind === "message" && !event.edited && event.text.trim().toLowerCase() === "/erase";
     const erasing = this.#erasure();
@@ -494,10 +503,12 @@ export class Agent extends DurableObject<Env> {
       const challenge = this.ctx.storage.kv.get<StartChallenge>(key);
       if (this.#erasure() || !challenge || challenge.digest !== digest || challenge.expiresAt <= now ||
           challenge.epoch !== this.#store.forget().epoch || coveredByForget(envelope, this.#store.forget())) return "handled";
-      this.ctx.storage.kv.delete(key);
       if (choice.kind === "start") {
-        return firstContact && this.#store.agent() === null ? { invite: challenge.invite } : "handled";
+        return firstContact && this.#store.agent() === null
+          ? { invite: challenge.invite, language: challenge.language ?? language, epoch: state.epoch, digest }
+          : "handled";
       }
+      this.ctx.storage.kv.delete(key);
       const trigger = providerOrder(envelope) ?? { at: now, seq: null };
       this.ctx.storage.transactionSync(() => {
         const { epoch } = this.#store.beginForget(trigger, now);
@@ -519,31 +530,32 @@ export class Agent extends DurableObject<Env> {
     if (event.kind === "choice" || (event.kind === "lifecycle" && event.change === "block") || coveredByForget(envelope, state)) return "handled";
     const order = providerOrder(envelope);
     if (order && now - order.at > ACCOUNT_RECEIPT_MS) return "handled";
-    if (firstContact && commandOf(event)?.kind === "claude_remove") {
-      const { text } = boxMessage("removed", language, null);
+    const t = NOTICES[language];
+    const invite = !remove && this.#deps.admission === "beta" ? inviteIn(event) : null;
+    if (!remove && this.#deps.admission === "beta" && !invite) {
+      const text = commandOf(event)?.kind === "claude_remove" ? boxMessage("removed", language, null).text : t.waitlist.no_code;
       await this.#deliverAccountNotice({
         id: crypto.randomUUID() as OutboxId, to: identity, texts: [text],
         intent: "reply", reply: event.reply, replyOnly: identity.channel === "line",
       }, now);
       return "handled";
     }
-    const { raw, record } = await newAccountChallenge(state.epoch, now);
-    if (this.#erasure() || state.epoch !== this.#store.forget().epoch) return "handled";
+    const { raw, record } = await newAccountChallenge(state.epoch, now, remove ? undefined : CONSENT_CHALLENGE_MS);
+    if (this.#erasure() || state.epoch !== this.#store.forget().epoch || (!remove && this.#store.agent())) return "handled";
     const action = remove ? "erase" : "start";
-    const invite = !remove && this.#deps.admission === "beta" ? inviteIn(event) : null;
-    this.ctx.storage.kv.put(remove ? ERASE_CHALLENGE : START_CHALLENGE, invite ? { ...record, invite } : record);
+    this.ctx.storage.kv.put(remove ? ERASE_CHALLENGE : START_CHALLENGE, remove ? record : { ...record, language, invite: invite ?? undefined });
     await this.#armNoLaterThan(record.expiresAt);
     if (this.#erasure() || state.epoch !== this.#store.forget().epoch) return "handled";
     await this.#deliverAccountNotice({
       id: crypto.randomUUID() as OutboxId,
       to: identity,
-      texts: [remove ? copy.confirm : copy.start],
+      texts: [remove ? copy.confirm : t.privacy(this.#deps.privacyUrl)],
       intent: "reply",
       reply: event.reply,
       replyOnly: identity.channel === "line" && !mayspend(this.#store.admission()),
       button: {
         data: buttonData(choiceToken({ kind: action, challenge: raw }), state.epoch),
-        label: remove ? copy.confirmButton : copy.startButton,
+        label: remove ? copy.confirmButton : t.consentButton,
       },
     }, now);
     return "handled";
@@ -1228,6 +1240,10 @@ export class Agent extends DurableObject<Env> {
     const item = batch.items[0];
     const first = item.event;
     const command = commandOf(first);
+    const view = this.#view(batch, a);
+    const bypass = bypassModel(view);
+    if (bypass) return this.#commit(planWithoutModel(view, bypass), view, a.key, { kind: "none" });
+    if (this.#deps.admission === "open" && view.admission.state !== "removed" && !mayspend(view.admission)) return this.#admission(view, a);
     if (command?.kind === "memory" || command?.kind === "memory_next") {
       return this.#store.queueSavedPage({
         key: item.key, restart: command.kind === "memory", now: this.#deps.clock.now(),
@@ -1235,12 +1251,9 @@ export class Agent extends DurableObject<Env> {
         replyOnly: a.identity.channel === "line" && !mayspend(this.#store.admission()),
       });
     }
-    const view = this.#view(batch, a);
-    const bypass = bypassModel(view);
-    if (bypass) return this.#commit(planWithoutModel(view, bypass), view, a.key, { kind: "none" });
-    if (command?.kind === "key_remove") return this.#keyCommand(command, view, a.key);
     if (command?.kind === "claude_remove") return this.#claudeRemove(view, a.key);
     if (command?.kind === "export") return this.#exportCommand(view, a);
+    if (command?.kind === "key_remove") return this.#keyCommand(command, view, a.key);
     if (!mayspend(view.admission)) return this.#admission(view, a);
     if (first.kind === "choice" && first.choice.kind === "consent") {
       return this.#commit(planWithoutModel(view, { kind: "ignored" }), view, a.key, { kind: "none" });
@@ -1392,21 +1405,14 @@ export class Agent extends DurableObject<Env> {
   }
 
   async #admission(view: TurnView, a: AgentRow): Promise<void> {
-    if (this.#deps.admission === "open" && view.admission.state !== "removed") {
-      const now = this.#deps.clock.now();
-      const admitted = {
-        next: { state: "admitted", seat: STAFF, at: now },
-        change: "consented",
-        ensureCheckin: a.checkinLocal === null ? null : checkinWakeup(now, a.tz, a.checkinLocal),
-      } as const;
-      this.#commit(planWithoutModel(view, { kind: "admission", commit: admitted, text: null, consent: false }), view, a.key, { kind: "none" });
-      return;
-    }
-    let step: AdmissionStep = planAdmission(view, null);
+    const billing = this.#deps.billing.config;
+    const consent = consentIn(view.batch);
+    const admission = { ...view, privacyUrl: this.#deps.privacyUrl, trialEndsAt: billing.on && consent ? trialEnd(consent.at, billing.rules) : null };
+    let step: AdmissionStep = this.#deps.admission === "open" ? planOpenAdmission(admission) : planAdmission(admission, null);
     if (step.kind !== "commit") {
       const now = this.#deps.clock.now();
       if (step.kind === "check" && this.#store.rateLimited("invite", now, 60 * 60_000, ADMISSION.inviteChecksPerHour)) {
-        const unchanged = { next: view.admission, change: null, ensureCheckin: null };
+        const unchanged = { next: view.admission, change: null, ensureCheckin: null, trialEndsAt: null };
         return this.#commit(planWithoutModel(view, { kind: "admission", commit: unchanged, text: null, consent: false }), view, a.key, { kind: "none" });
       }
       let answer: AdmissionAnswer;
@@ -1419,7 +1425,7 @@ export class Agent extends DurableObject<Env> {
         diagnostic("admission_failed");
         return this.#admissionUnavailable(view, a.key);
       }
-      step = planAdmission(view, answer);
+      step = planAdmission(admission, answer);
       if (step.kind !== "commit") throw new Error(`planAdmission asked D1 twice: ${step.kind}`);
     }
     const why = { kind: "admission", commit: step.commit, text: step.text, consent: step.consent } as const;
@@ -1430,7 +1436,7 @@ export class Agent extends DurableObject<Env> {
     const now = this.#deps.clock.now();
     const attempts = Math.max(...view.batch.items.map((i) => i.attempts));
     if (attempts >= TURN.maxModelAttempts) {
-      const unchanged = { next: view.admission, change: null, ensureCheckin: null };
+      const unchanged = { next: view.admission, change: null, ensureCheckin: null, trialEndsAt: null };
       const why = { kind: "admission", commit: unchanged, text: NOTICES[view.language].billingBusy, consent: false } as const;
       return this.#commit(planWithoutModel(view, why), view, agent, { kind: "none" });
     }
@@ -2382,7 +2388,8 @@ function defaultDeps(env: Env): AgentDeps {
       stripe: config.billing.on ? stripeApi(config.billing.stripe, config.billing.rules, (input, init) => fetch(input, init)) : null,
     },
     admission: config.admission,
-    firstContactConsent: !config.devMode,
+    firstContactConsent: !config.devMode || (config.model.backend === "scripted" && env.DEV_CONSENT === "1"),
     publicUrl: config.publicUrl,
+    privacyUrl: config.privacy.url,
   };
 }

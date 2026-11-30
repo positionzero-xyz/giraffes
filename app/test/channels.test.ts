@@ -58,7 +58,7 @@ describe("LINE webhook", () => {
           identity,
           key: "line:01HZEVT0000000000000000002",
           receivedAt: T + 1000,
-          event: { kind: "message", text: "[sent a sticker]", messageId: "2", reply: { token: "reply-token-2", expiresAt: T + 61_000 } },
+          event: { kind: "message", text: "", unreadable: "sticker", messageId: "2", reply: { token: "reply-token-2", expiresAt: T + 61_000 } },
         },
         {
           agent,
@@ -343,7 +343,7 @@ describe("Telegram webhook", () => {
   test("private messages, /start and membership changes become domain events", async () => {
     const cases: [object, object][] = [
       [{ update_id: 1, message: { message_id: 1, date: DATE, chat: privateChat, from, text: "hello" } }, envelope("tg:1", { kind: "message", text: "hello", messageId: "1" })],
-      [{ update_id: 2, message: { message_id: 2, date: DATE, chat: privateChat, from, photo: [{ file_id: "x" }] } }, envelope("tg:2", { kind: "message", text: "[sent a photo]", messageId: "2" })],
+      [{ update_id: 2, message: { message_id: 2, date: DATE, chat: privateChat, from, photo: [{ file_id: "x" }] } }, envelope("tg:2", { kind: "message", text: "", media: { kind: "photo", id: "x" }, messageId: "2" })],
       [
         { update_id: 3, message: { message_id: 3, date: DATE, chat: privateChat, from, text: "/start invite-42" } },
         envelope("tg:3", { kind: "lifecycle", change: "follow", at: DATE * 1000 }),

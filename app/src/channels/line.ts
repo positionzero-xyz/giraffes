@@ -3,6 +3,7 @@ import { boundedRequestBody } from "../body";
 import { diagnostic } from "../diagnostics";
 import { clipGraphemes, eventKey, outboundAttachment, parseButton, personAgentKey, type ChannelEvent, type EpochMs, type Identity, type InboundEnvelope, type OutboundMessage } from "../domain";
 import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, sameSecret, type ChannelAdapter, type Delivery, type Received } from "./channel";
+import { fetchFile, FILES } from "./files";
 
 const API = "https://api.line.me/v2/bot/message";
 const Quota = z.discriminatedUnion("type", [
@@ -33,10 +34,43 @@ const WebhookEvent = z.object({
   timestamp: z.number(),
   source: z.object({ type: z.string(), userId: z.string().regex(/^U[0-9a-f]{32}$/).optional() }),
   replyToken: z.string().optional(),
-  message: z.object({ id: z.string().regex(/^\d+$/).optional().catch(undefined), type: z.string(), text: z.string().optional(), quotedMessageId: z.string().regex(/^\d+$/).optional() }).optional(),
+  message: z.object({
+    id: z.string().regex(/^\d+$/).optional().catch(undefined),
+    type: z.string(),
+    text: z.string().optional(),
+    quotedMessageId: z.string().regex(/^\d+$/).optional(),
+    fileName: z.string().optional().catch(undefined),
+    fileSize: z.number().int().nonnegative().optional().catch(undefined),
+    contentProvider: z.object({ type: z.string() }).optional().catch(undefined),
+  }).optional(),
   postback: z.object({ data: z.string() }).optional(),
 });
 type WebhookEvent = z.infer<typeof WebhookEvent>;
+type FileFields = Pick<Extract<ChannelEvent, { kind: "message" }>, "media" | "unreadable">;
+
+/** A file LINE keeps for its message: only a photo or a PDF is fetched, and only one LINE itself holds. */
+function sentFile(m: NonNullable<WebhookEvent["message"]>): FileFields {
+  if (m.id === undefined) return { unreadable: "other" };
+  switch (m.type) {
+    case "image":
+      return m.contentProvider?.type === "external" ? { unreadable: "photo_elsewhere" } : { media: { kind: "photo", id: m.id } };
+    case "file": {
+      if (!/\.pdf$/i.test(m.fileName ?? "")) return { unreadable: "file" };
+      if (m.fileSize !== undefined && m.fileSize > FILES.maxBytes) return { unreadable: "too_large" };
+      return { media: { kind: "pdf", id: m.id, ...(m.fileSize === undefined ? {} : { size: m.fileSize }) } };
+    }
+    case "audio":
+      return { unreadable: "voice" };
+    case "video":
+      return { unreadable: "video" };
+    case "sticker":
+      return { unreadable: "sticker" };
+    case "location":
+      return { unreadable: "location" };
+    default:
+      return { unreadable: "other" };
+  }
+}
 
 async function signature(secret: string, body: ArrayBuffer): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -50,10 +84,10 @@ function toEvent(e: WebhookEvent): ChannelEvent | null {
   switch (e.type) {
     case "message": {
       if (!e.message) return null;
-      const text = e.message.type === "text" && e.message.text ? e.message.text : `[sent a ${e.message.type}]`;
+      const sent = e.message.type === "text" ? { text: e.message.text ?? "" } : { text: "", ...sentFile(e.message) };
       const messageId = e.message.id;
       const quote = e.message.quotedMessageId === undefined ? undefined : { kind: "reference" as const, id: e.message.quotedMessageId };
-      const message = { kind: "message" as const, text, ...(messageId === undefined ? {} : { messageId }), ...(quote ? { quote } : {}) };
+      const message = { kind: "message" as const, ...sent, ...(messageId === undefined ? {} : { messageId }), ...(quote ? { quote } : {}) };
       return reply ? { ...message, reply } : message;
     }
     case "follow":
@@ -177,6 +211,9 @@ export function lineChannel(
     deliverOperatorAlert: (msg) => push(msg, toMessages(msg), true),
 
     working: { everyMs: (LOADING_SECONDS - 5) * 1000, show: loading },
+
+    fetchMedia: (ref, maxBytes) =>
+      fetchFile(`https://api-data.line.me/v2/bot/message/${encodeURIComponent(ref.id)}/content`, { headers: { authorization: auth.authorization } }, ref.kind, maxBytes),
 
     async deliver(msg: OutboundMessage, now: EpochMs, live: () => boolean = () => true): Promise<Delivery> {
       const messages = toMessages(msg);

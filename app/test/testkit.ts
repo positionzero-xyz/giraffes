@@ -14,6 +14,7 @@ import { boxClient } from "../src/box/client";
 import type { BoxHost, FlyBoxRetirement, HostResult } from "../src/box/host";
 import { boxName, signinTicket, type BoxName, type BoxToken } from "../src/box/names";
 import type { ChannelAdapter } from "../src/channels/channel";
+import type { FileMime } from "../src/channels/files";
 import type { AdmissionMode } from "../src/agent/admission";
 import { eventKey, parseButton, personAgentKey, type AgentKey, type ChannelEvent, type EpochMs, type Identity, type LocalDateTime, type MicroUsd, type OutboundMessage, type ProviderMessageReference } from "../src/domain";
 import { d1Ledger, type Ledger, type LogRow } from "../src/ledger/ledger";
@@ -196,7 +197,7 @@ export type Delivered = {
 };
 
 /** A file the channel serves by its provider id; "fail" answers every fetch of it as failed. */
-export type ServedFile = { readonly bytes: Uint8Array; readonly mime: string } | "fail";
+export type ServedFile = { readonly bytes: Uint8Array; readonly mime: FileMime } | "fail";
 
 export type ScriptedChannel = ChannelAdapter & {
   readonly delivered: readonly Delivered[];
@@ -500,7 +501,7 @@ export type FakeBox = {
     readonly authorization: string | null;
     readonly user: string;
     readonly agent: { readonly append: string; readonly tools: readonly string[]; readonly session: string | null; readonly sessionOwner?: string; readonly resumed: boolean; readonly fresh: string | null; readonly ephemeral?: boolean; readonly once?: boolean } | null;
-    /** The route the request took and the files it carried, as the box received them. */
+    /** Set on a files-route request, with the files as the box received them. */
     readonly path?: string;
     readonly files?: unknown;
     /** The volume and forget epoch the request named, or null when it named none. */
@@ -675,7 +676,7 @@ export function fakeBox(
         user: read,
         agent: agent ? { append: body.append ?? "", tools: (body.tools ?? []).map((t) => t.name), session: body.session ?? null, ...(body.sessionOwner === undefined ? {} : { sessionOwner: body.sessionOwner }), resumed, fresh: body.fresh ?? null, ...(body.ephemeral === true ? { ephemeral: true } : {}), ...(once ? { once: true } : {}) } : null,
         at: body.box === undefined && body.epoch === undefined ? null : { box: body.box, epoch: body.epoch },
-        path: url.pathname,
+        ...(url.pathname === "/agent/files" ? { path: url.pathname } : {}),
         ...(body.files === undefined ? {} : { files: body.files }),
       });
       const step = box.replies.shift();

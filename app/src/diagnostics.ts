@@ -16,6 +16,7 @@ export type Diagnostic = DrainPhase
   | "erase_box_host_mismatch"
   | "erase_box_unverified"
   | "erase_failed"
+  | "file_fetch_failed"
   | "included_provider_refused"
   | "invite_failed"
   | "ledger_flush_failed"

@@ -529,7 +529,7 @@ describe("Telegram delivery", () => {
       "badZone",
     ];
     const corrections = [...rejections.map((k) => t[k]), ...Array.from({ length: TURN.maxActions }, () => t.reminderKept(due))].join("\n");
-    const requestedReminder = `${t.lateFallback(due)}\n${t.reminder("x".repeat(TURN.maxNoteBytes))}`;
+    const requestedReminder = `${t.lateFallback(due)}\n${t.reminder("x".repeat(TURN.maxReminderNoteBytes))}`;
     const longestSend = TURN.maxLateNoticeChars + "\n".length + TURN.maxTextChars;
     const longestText = Math.max(longestSend, corrections.length, requestedReminder.length);
     expect(TURN.maxSendsPerTurn * longestText + "\n\n".length * (TURN.maxSendsPerTurn - 1)).toBeLessThanOrEqual(TELEGRAM_MAX_CHARS);

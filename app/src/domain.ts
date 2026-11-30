@@ -386,20 +386,27 @@ export function clip(text: string, max: number): string {
 }
 
 const utf8 = new TextEncoder();
+const utf8Bytes = (s: string) => utf8.encode(s).length;
+const units = (s: string) => s.length;
 
-/** Cuts `text` to at most `maxBytes` of UTF-8, ending in "…", between grapheme clusters, so a Thai vowel or tone mark stays with its letter. */
-export function clipBytes(text: string, maxBytes: number): string {
-  if (utf8.encode(text).length <= maxBytes) return text;
-  let used = utf8.encode("…").length;
+/** Cuts `text` to at most `max` by `size`, ending in "…", between grapheme clusters, so a Thai vowel or tone mark stays with its letter. */
+function clipBy(text: string, max: number, size: (s: string) => number): string {
+  if (size(text) <= max) return text;
+  let used = size("…");
   let out = "";
   for (const { segment } of graphemeSegmenter.segment(text)) {
-    const n = utf8.encode(segment).length;
-    if (used + n > maxBytes) break;
+    const n = size(segment);
+    if (used + n > max) break;
     used += n;
     out += segment;
   }
   return `${out}…`;
 }
+
+export const clipBytes = (text: string, maxBytes: number): string => clipBy(text, maxBytes, utf8Bytes);
+
+/** Characters as JavaScript counts them, so a Thai letter, vowel or tone mark is one, like an English letter, and none is more than 3 bytes. */
+export const clipChars = (text: string, maxChars: number): string => clipBy(text, maxChars, units);
 
 export function assertNever(x: never): never {
   throw new Error(`unreachable: ${JSON.stringify(x)}`);

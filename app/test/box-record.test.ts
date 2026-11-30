@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { COMPACTION } from "../src/agent/compaction";
 import { AGENT_SYSTEM, COMPACTION_SYSTEM } from "../src/agent/prompt";
 import { TURN } from "../src/agent/turn";
+import { clipBytes } from "../src/domain";
 import { routeFor } from "../src/model/routes";
 import { bytesOf } from "../src/model/prompt";
 import { NOTICES } from "../src/notices";
@@ -12,6 +13,9 @@ const NOTICE = NOTICES.en;
 const UNSEEN = "## Conversation you haven't seen";
 const MEMORY_UPDATE = "## Memory (replaces the memory you had)";
 const remember = (note: string) => ({ type: "remember", note });
+/** The byte caps memory had before notes and the summary counted characters; every stored memory fits them. */
+const OLD_SUMMARY_BYTES = 4_000;
+const OLD_NOTE_BYTES = 300;
 const keyReply = (text: string, actions: unknown[] = []) => ({ kind: "output" as const, value: { actions: [...actions, { type: "send", text }], tasks: [], about: "" } });
 
 async function boxChat(user: string, opts: { readonly keyReplies?: Parameters<typeof fakeProvider>[0]; readonly backup?: boolean } = {}) {
@@ -267,12 +271,12 @@ describe("the Durable Object is the one record of the chat for the box session",
     expect(lastBox(box).user).not.toContain(MEMORY_UPDATE);
   });
 
-  test("memory at its caps that changes under a resumed session still fits the box route, though it travels in the system prompt and the message", async () => {
+  test("memory at the old byte caps that changes under a resumed session still fits the box route whole, though it travels in the system prompt and the message", async () => {
     const { box, c } = await boxChat("cap");
     box.replies.push({ kind: "reply", step: chat("Hi.") });
     await c.say("hello");
-    const summary = "ส".repeat(COMPACTION.maxSummaryBytes / 3);
-    const note = (i: number) => `${String(i).padStart(2, "0")} ${"ข".repeat((TURN.maxNoteBytes - 3) / 3)}`;
+    const summary = "ส".repeat(OLD_SUMMARY_BYTES / 3);
+    const note = (i: number) => `${String(i).padStart(2, "0")} ${"ข".repeat((OLD_NOTE_BYTES - 3) / 3)}`;
     await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_a, state) => {
       state.storage.sql.exec("UPDATE memory SET summary = ?", summary);
       for (let i = 0; i < COMPACTION.maxNotes; i++) state.storage.sql.exec("INSERT INTO memory_note (text, created_at, event_key) VALUES (?, 0, 'test')", note(i));
@@ -286,8 +290,37 @@ describe("the Durable Object is the one record of the chat for the box session",
     expect(resumed.resumed).toBe(true);
     expect(resumed.user).toContain(`${MEMORY_UPDATE}\n${summary}\n- ${note(0)}`);
     expect(resumed.append).toContain(`- ${note(COMPACTION.maxNotes - 1)}`);
-    expect(bytesOf(resumed.append)).toBeGreaterThan(COMPACTION.maxSummaryBytes + COMPACTION.maxNotes * TURN.maxNoteBytes);
+    expect(bytesOf(resumed.append)).toBeGreaterThan(OLD_SUMMARY_BYTES + COMPACTION.maxNotes * OLD_NOTE_BYTES);
     expect(bytesOf(resumed.append) + bytesOf(resumed.user)).toBeLessThanOrEqual(routeFor({ kind: "box", provider: "claude" }, "turn").promptBytes);
+  });
+
+  test("Thai memory at its caps keeps every note and sends one update to the resumed session", async () => {
+    const { box, c } = await boxChat("cap-th");
+    box.replies.push({ kind: "reply", step: chat("Hi.") });
+    await c.say("hello");
+    const summary = "ส".repeat(COMPACTION.maxSummaryChars);
+    const note = (i: number) => `${String(i).padStart(2, "0")} ${"ข".repeat(TURN.maxNoteChars - 3)}`;
+    await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_a, state) => {
+      state.storage.sql.exec("UPDATE memory SET summary = ?", summary);
+      for (let i = 0; i < COMPACTION.maxNotes; i++) state.storage.sql.exec("INSERT INTO memory_note (text, created_at, event_key) VALUES (?, 0, 'test')", note(i));
+    });
+
+    box.replies.push({ kind: "reply", step: chat("Still here.") }, { kind: "reply", step: chat("Yes.") });
+    await c.say("are you there?");
+    await c.say("still?");
+    expect(await c.received()).toEqual(["Hi.", "Still here.", "Yes."]);
+
+    const [resumed, next] = box.parses.slice(-2).map((p) => ({ user: p.user, ...p.agent! }));
+    const memory = resumed.append.split("\n\n## Memory\n")[1];
+    expect(resumed.resumed).toBe(true);
+    expect(memory.startsWith(`${summary}\n- ${clipBytes(note(0), TURN.noteShownBytes)}\n`)).toBe(true);
+    expect(memory.endsWith(`- ${note(COMPACTION.maxNotes - 1)}`)).toBe(true);
+    expect(memory.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(COMPACTION.maxNotes);
+    expect(resumed.user).toContain(`${MEMORY_UPDATE}\n${memory}\n\n`);
+    expect(bytesOf(resumed.append) + bytesOf(resumed.user)).toBeLessThanOrEqual(routeFor({ kind: "box", provider: "claude" }, "turn").promptBytes);
+    expect(next.resumed).toBe(true);
+    expect(next.append).toBe(resumed.append);
+    expect(next.user).not.toContain(MEMORY_UPDATE);
   });
 
   test("a backfill bigger than the box route drops its oldest turns, says so in the turn log, and still marks the newest turn it sent as seen", async () => {

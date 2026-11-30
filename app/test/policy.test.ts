@@ -378,14 +378,14 @@ describe("caps", () => {
     const commit = planTurn(
       output([
         send(over(TURN.maxTextChars)),
-        { type: "schedule_wakeup", key: "bins", at: "2026-11-04T23:00", note: over(TURN.maxNoteBytes), asked: true, task: "" },
-        { type: "remember", note: over(TURN.maxNoteBytes) },
+        { type: "schedule_wakeup", key: "bins", at: "2026-11-04T23:00", note: over(TURN.maxReminderNoteBytes), asked: true, task: "" },
+        { type: "remember", note: over(TURN.maxNoteChars) },
       ]),
       view(),
     );
     expect(commit.outbound?.texts.map((t) => t.length)).toEqual([TURN.maxTextChars]);
-    expect(commit.wakeupsAdd.map((w) => bytesOf(w.note) <= TURN.maxNoteBytes && w.note.endsWith("…"))).toEqual([true]);
-    expect(commit.notes.map((n) => bytesOf(n) <= TURN.maxNoteBytes && n.endsWith("…"))).toEqual([true]);
+    expect(commit.wakeupsAdd.map((w) => bytesOf(w.note) <= TURN.maxReminderNoteBytes && w.note.endsWith("…"))).toEqual([true]);
+    expect(commit.notes.map((n) => n.length <= TURN.maxNoteChars && n.endsWith("…"))).toEqual([true]);
     expect(commit.rejected).toEqual([
       { action: "send", reason: "too_long" },
       { action: "schedule_wakeup:bins", reason: "too_long" },
@@ -572,9 +572,9 @@ describe("output budgets", () => {
     const key = "k".repeat(40);
     const actions = [
       { type: "send", text: mostBytes(TURN.maxTextChars) },
-      { type: "schedule_wakeup", key, at: "2099-11-04T10:00", note: mostBytes(TURN.maxNoteBytes / 3), asked: false, task: key },
+      { type: "schedule_wakeup", key, at: "2099-11-04T10:00", note: mostBytes(TURN.maxReminderNoteBytes / 3), asked: false, task: key },
       { type: "cancel_wakeup", key },
-      { type: "remember", note: mostBytes(TURN.maxNoteBytes / 3) },
+      { type: "remember", note: mostBytes(TURN.maxNoteChars) },
     ];
     const biggest = actions.reduce((a, b) => (bytes(b) > bytes(a) ? b : a));
     const output = {
@@ -592,7 +592,7 @@ describe("output budgets", () => {
   });
 
   test("the longest summary the compaction schema accepts fits the compaction's output budget", () => {
-    const output = { summary: mostBytes(Math.floor(COMPACTION.maxSummaryBytes / 3)) };
+    const output = { summary: mostBytes(COMPACTION.maxSummaryChars) };
 
     expect(CompactionOutputSchema.safeParse(output).success).toBe(true);
     expect(bytes(output)).toBeLessThanOrEqual(OUTPUT_TOKENS.compaction);

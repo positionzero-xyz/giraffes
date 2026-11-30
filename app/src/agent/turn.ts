@@ -8,6 +8,7 @@ import {
   assertNever,
   clip,
   clipBytes,
+  clipChars,
   cleanReplyOptions,
   intentOf,
   mayspend,
@@ -75,7 +76,10 @@ export const TURN = {
   maxSendsPerTurn: 3,
   maxTextChars: 600,
   maxOptionGraphemes: 60,
-  maxNoteBytes: 300,
+  /** A memory note, in characters as JavaScript counts them, so Thai gets as many as English. */
+  maxNoteChars: 300,
+  /** In bytes: pending wake-ups are a section every turn sends whole. */
+  maxReminderNoteBytes: 300,
   maxCorrectionBytes: 300,
   /**
    * The byte caps memory had before it counted characters. A route too small for all of memory cuts the summary and
@@ -84,7 +88,7 @@ export const TURN = {
   summaryShownBytes: 4_000,
   noteShownBytes: 300,
   /** The box sends its memory twice when it changed under a resumed session, so it shows the newest notes that fit this. */
-  boxMemoryBytes: 30_000,
+  boxMemoryBytes: 27_500,
   /** The newest message is always shown whole; the earlier ones in its batch are cut to these. */
   messageBytes: 2_000,
   batchBytes: 4_000,
@@ -108,7 +112,7 @@ const ActionSchema = z.discriminatedUnion("type", [
     type: z.literal("schedule_wakeup"),
     key: Slug,
     at: z.string().describe("Local wall time, YYYY-MM-DDTHH:mm"),
-    note: z.string().min(1).describe(`What your future self should do. ${atMostBytes(TURN.maxNoteBytes)}`),
+    note: z.string().min(1).describe(`What your future self should do. ${atMostBytes(TURN.maxReminderNoteBytes)}`),
     asked: z.boolean().describe("True only when the person explicitly asked you to remind them"),
     task: z.string().describe('The ref of the open task this wake-up follows up, or ""'),
     repeat: z
@@ -125,7 +129,7 @@ const ActionSchema = z.discriminatedUnion("type", [
     type: z.literal("set_checkin"),
     time: z.string().nullable().describe('The daily check-in time as HH:MM in the person\'s local time, or null to turn daily check-ins off'),
   }),
-  z.object({ type: z.literal("remember"), note: z.string().min(1).describe(atMostBytes(TURN.maxNoteBytes)) }),
+  z.object({ type: z.literal("remember"), note: z.string().min(1).describe(atMost(TURN.maxNoteChars)) }),
   z.object({
     type: z.literal("correct"),
     wrong: z.string().describe("The wrong words as one line from your memory, pending wake-ups or open tasks, at least 3 characters. For a shorter word, include the words next to it exactly as saved"),
@@ -408,12 +412,12 @@ export function renderUser(view: TurnView): PromptParts {
 const MEMORY_HEADING = "## Memory\n";
 
 /**
- * The memory the box sees, without its heading: the summary, then the newest notes that fit `TURN.boxMemoryBytes`. It
- * depends only on the stored memory, so the copy a session holds changes only when the memory does.
+ * The memory the box sees, without its heading. Older notes are shortened first to fit `TURN.boxMemoryBytes`.
+ * It depends only on stored memory, so the copy a session holds changes only when the memory does.
  */
 function boxMemory(summary: string, notes: readonly string[]): string {
   if (!summary && notes.length === 0) return "";
-  const memory: PromptSection = { title: "Memory", keep: summary ? [summary] : [], trim: notes.map(noteLine), dropRank: 0 };
+  const memory: PromptSection = { title: "Memory", keep: summary ? [summary] : [], cutTo: { keep: Infinity, trim: MEMORY_CUT_TO.trim }, trim: notes.map(noteLine), dropRank: 0 };
   return fitPrompt({ sections: [memory] }, TURN.boxMemoryBytes).slice(MEMORY_HEADING.length);
 }
 
@@ -456,19 +460,21 @@ export function renderBoxTurn(
   });
   const conversation = (rows: readonly SeqTurn[]): PromptSection[] =>
     rows.length ? [{ title: "Conversation you haven't seen", keep: [], trim: conversationLines(rows, view.tz), dropRank: 1, history: true, trimNewest: overflow !== undefined }] : [];
-  const update = memory !== (held?.memory ?? "") ? [keep("Memory (replaces the memory you had)", [body || "(empty)"])] : [];
+  const session = held?.id ?? null;
+  const update = session !== null && memory !== held?.memory ? [keep("Memory (replaces the memory you had)", [body || "(empty)"])] : [];
   const parts = (rows: readonly SeqTurn[], extra: readonly PromptSection[], sentThrough: number): BoxPrompt => ({
     sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows), newSection(view, false, hasFiles(view.batch))],
     sentThrough,
     ...(overflow ? { historySeqs: rows.map((r) => r.seq) } : {}),
   });
-  const fresh = overflow?.fresh ?? view.recent;
+  const freshRows = overflow?.fresh ?? view.recent;
   const sentThrough = Math.max(seen, pending.at(-1)?.seq ?? 0);
+  const fresh = parts(freshRows, [], overflow ? freshRows.at(-1)?.seq ?? 0 : sentThrough);
   return {
     append: `${AGENT_SYSTEM}\n\n${facts}${memory ? `\n\n${memory}` : ""}`,
-    session: held?.id ?? null,
-    turn: parts(unseen, update, sentThrough),
-    fresh: parts(fresh, [], overflow ? fresh.at(-1)?.seq ?? 0 : sentThrough),
+    session,
+    turn: held === null ? fresh : parts(unseen, update, sentThrough),
+    fresh,
   };
 }
 
@@ -733,11 +739,13 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
     reject(action, "too_long", false);
     return clip(text, max);
   };
-  const fitBytes = (text: string, max: number, action: string): string => {
-    const cut = clipBytes(text, max);
+  const fitBy = (clipTo: (text: string, max: number) => string) => (text: string, max: number, action: string): string => {
+    const cut = clipTo(text, max);
     if (cut !== text) reject(action, "too_long", false);
     return cut;
   };
+  const fitBytes = fitBy(clipBytes);
+  const fitChars = fitBy(clipChars);
 
   const fx = taskEffects(view);
   for (const r of fx.replies) {
@@ -767,7 +775,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
           break;
         }
         const origin = wakeupOrigin(first.kind, a.asked);
-        const note = fitBytes(a.note, TURN.maxNoteBytes, actionLabel(a));
+        const note = fitBytes(a.note, TURN.maxReminderNoteBytes, actionLabel(a));
         const admission = admitReminder({ key: a.key, at: a.at, note, origin, repeat: a.repeat ?? null, timeZone: a.timeZone ?? undefined }, { now: view.now, tz: view.tz, pending });
         if (admission.ok) {
           adds.set(admission.wakeup.key, { ...admission.wakeup, task: taskOf(view, tasks, a.task) });
@@ -801,7 +809,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
         break;
       }
       case "remember":
-        if (!transient) notes.push(fitBytes(a.note, TURN.maxNoteBytes, "remember"));
+        if (!transient) notes.push(fitChars(a.note, TURN.maxNoteChars, "remember"));
         break;
       case "correct": {
         const checked = checkCorrection(a, saved, TURN.maxCorrectionBytes);

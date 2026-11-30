@@ -457,9 +457,15 @@ describe("admission to the beta", () => {
     expect((await c.snapshot()).box).toBeNull();
   });
 
-  test("a person removed before box retirement was added can still remove their box in open admission", async () => {
+  test.each([
+    ["en", "Your Claude connection is removed."],
+    ["th", "ลบการเชื่อม Claude แล้วค่ะ"],
+  ] as const)("a person removed before box retirement was added can still remove their box in open admission (%s)", async (language, confirmation) => {
     const box = fakeBox({ signedIn: true });
-    const c = await devChat("rem-legacy-box", { model: null, at: "2099-11-04T10:00", admission: "open", box: box.deps });
+    const model = scripted([turn({ actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language }] })]);
+    const c = await devChat(`rem-legacy-box-${language}`, { model, at: "2099-11-04T10:00", admission: "open", box: box.deps });
+    await c.say("Set my language.");
+    expect((await c.snapshot()).agent?.language).toBe(language);
     await c.say("/claude");
     await c.received();
     await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_a, state) =>
@@ -468,14 +474,32 @@ describe("admission to the beta", () => {
     expect((await c.snapshot()).box?.state).toBe("signed_in");
 
     await c.say("/claude remove");
+    expect((await c.snapshot()).box).toBeNull();
+    expect(box.created.size).toBe(0);
+
     await c.say("/claude remove");
     await c.say("/claude");
 
-    expect(await c.received()).toEqual([t.box.removing("", ""), t.box.removed("", ""), t.removed]);
+    expect(await c.received()).toEqual([NOTICES[language].box.removing("", ""), confirmation, NOTICES[language].removed]);
     expect((await c.snapshot()).admission.state).toBe("removed");
-    expect((await c.snapshot()).box).toBeNull();
-    expect(box.created.size).toBe(0);
     expect(JSON.stringify((await c.snapshot()).turns)).not.toContain("/claude remove");
+  });
+
+  test("an admitted person still gets the full confirmation after their Claude box is retired", async () => {
+    const box = fakeBox({ signedIn: true });
+    const c = await devChat("admitted-box-removal", { model: null, at: "2099-11-04T10:00", admission: "beta", box: box.deps });
+    await c.say("/claude");
+    await c.received();
+    expect((await c.snapshot()).admission.state).toBe("admitted");
+    expect((await c.snapshot()).box?.state).toBe("signed_in");
+
+    await c.say("/claude remove");
+
+    expect((await c.snapshot()).box).toBeNull();
+    expect(await c.received()).toEqual([
+      t.box.removing("", ""),
+      "Your Claude connection is removed. If you added an API key, it answers from now on. Send /claude to connect your plan again.",
+    ]);
   });
 
   test("a disk retirement that always fails stays pending for the person and is reported on each retry", async () => {

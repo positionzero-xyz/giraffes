@@ -2,9 +2,9 @@ import { createExecutionContext, createScheduledController, env, runInDurableObj
 import { expect, test, vi } from "vitest";
 import worker from "../src/worker";
 import type { Env } from "../src/config";
-import { parseButton, parseInviteCode, type EpochMs, type InviteCode } from "../src/domain";
+import { CONSENT_VERSION, parseButton, parseInviteCode, type EpochMs, type InviteCode } from "../src/domain";
 import { NOTICES } from "../src/notices";
-import { chat, devChat, postTelegramUpdate, scripted, TEST_KEY_SECRET, TEST_KEYS, type DevChat } from "./testkit";
+import { billingOn, chat, devChat, NOTICE_URL, postTelegramUpdate, scripted, TEST_KEY_SECRET, TEST_KEYS, type DevChat } from "./testkit";
 
 const KEPT_EN =
   "You're no longer in the beta, so Giraffe keeps one record for 2 years to keep the removal in place: a code made from your chat account ID. It can't be turned back into the ID and holds none of your messages.";
@@ -237,6 +237,66 @@ test("the operator's re-admit clears the kept record, so an erased person is off
   expect(c.channel.delivered.at(-1)?.text).toBe("Welcome back.");
 });
 
+test("open readmit asks for current consent before a model reply", async () => {
+  const model = scripted([chat("Hi."), chat("Welcome back.")]);
+  const c = await devChat("4404", { model, at: "2099-11-04T10:00", channel: "telegram", billing: billingOn().deps });
+  const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
+  const consentVersions = () => runInDurableObject(stub, (_agent, { storage }) =>
+    storage.sql.exec("SELECT consent_version FROM admission WHERE consent_version IS NOT NULL").toArray(),
+  );
+  await askForConsent(c);
+  await join(c);
+  await c.say("hello");
+  expect(await consentVersions()).toEqual([{ consent_version: CONSENT_VERSION }]);
+  const { plan: originalTrial } = await c.snapshot();
+  expect(originalTrial.kind).toBe("trial");
+  await c.remove();
+  await c.received();
+
+  expect(await stub.readmit(c.agent)).toBe("readmitted");
+  await c.say("hello again");
+
+  expect(await c.received()).toEqual([NOTICES.en.privacy(NOTICE_URL)]);
+  expect(model.calls).toHaveLength(1);
+  expect((await c.snapshot()).admission.state).toBe("stranger");
+  expect(await consentVersions()).toEqual([]);
+  const consent = c.channel.delivered.at(-1)?.button;
+  expect(consent?.label).toBe(NOTICES.en.consentButton);
+  if (!consent) throw new Error("consent button is missing");
+  expect(parseButton(consent.data)?.choice).toEqual({ kind: "consent", version: CONSENT_VERSION });
+
+  await c.tap(consent.data);
+  expect(await c.snapshot()).toMatchObject({ admission: { state: "admitted" }, plan: originalTrial });
+  expect(await consentVersions()).toEqual([{ consent_version: CONSENT_VERSION }]);
+  await c.say("are you back?");
+  expect(c.channel.delivered.at(-1)?.text).toBe("Welcome back.");
+});
+
+test("a failed consent write after open readmit leaves the person unadmitted", async () => {
+  const model = scripted([]);
+  const c = await devChat("4405", { model, at: "2099-11-04T10:00", channel: "telegram" });
+  const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
+  await askForConsent(c);
+  await join(c);
+  await c.remove();
+  expect(await stub.readmit(c.agent)).toBe("readmitted");
+  await c.say("hello again");
+  const consent = c.channel.delivered.at(-1)?.button;
+  if (!consent) throw new Error("consent button is missing");
+  await c.received();
+
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    storage.sql.exec("CREATE TRIGGER fail_consent BEFORE UPDATE OF consent_version ON admission BEGIN SELECT RAISE(ABORT, 'consent unavailable'); END");
+  });
+  await c.tap(consent.data);
+  await c.advanceTo("2099-11-04T10:30");
+
+  expect((await c.snapshot()).admission.state).toBe("stranger");
+  expect(await c.received()).not.toContain(NOTICES.en.welcome);
+  expect(model.calls).toEqual([]);
+  expect(c.logs("admission").map(({ change }) => change)).toEqual(["consented", "removed"]);
+});
+
 test("the operator's re-admit lets a removed person who never erased use Giraffe again", async () => {
   const model = scripted([chat("Hi."), chat("Welcome back.")]);
   const c = await devChat("readmit-kept", { model, at: "2099-11-04T10:00" });
@@ -250,6 +310,7 @@ test("the operator's re-admit lets a removed person who never erased use Giraffe
 
   expect(c.channel.delivered.at(-1)?.text).toBe("Welcome back.");
   expect((await c.snapshot()).admission.state).toBe("admitted");
+  expect(c.logs("admission").map(({ change }) => change)).toEqual(["removed"]);
 });
 
 test("when the kept records can't be read, a new person's first message is refused unstored, and a retry gets in", async () => {

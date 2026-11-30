@@ -225,7 +225,11 @@ export type Choice =
 
 type InboundChoice = Choice | { readonly kind: "obsolete_consent" };
 
-/** Raised whenever the consent message changes, so a button from an older message cannot grant consent. */
+/**
+ * Raised only for a material change to the consent message (what is collected, who receives it, why, or the person's
+ * rights). A wording fix keeps it. Raising it asks every admitted person to agree again before their next answer, and a
+ * button from an older message cannot grant consent.
+ */
 export const CONSENT_VERSION = 2;
 
 /** "a:7.1", "c2" or "b:3": short enough for Telegram's 64-byte callback_data and a LINE postback. */

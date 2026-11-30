@@ -89,6 +89,17 @@ describe("every cap that guards a prompt budget is in UTF-8 bytes", () => {
     expect(bytesOf(commit.wakeupsAdd[0].note)).toBeLessThanOrEqual(TURN.maxNoteBytes);
   });
 
+  test("a Thai note cut to its cap keeps each letter with its vowel and tone marks", () => {
+    const note = `ก${"กี่".repeat(TURN.maxNoteBytes)}`;
+    const commit = planTurn({ actions: [{ type: "remember", note }, { type: "send", text: "ok" }], tasks: [], about: "" }, view());
+
+    const kept = commit.notes[0].slice(0, -1);
+    expect(commit.notes[0].endsWith("…")).toBe(true);
+    expect(bytesOf(commit.notes[0])).toBeLessThanOrEqual(TURN.maxNoteBytes);
+    expect(note.startsWith(kept)).toBe(true);
+    expect(note[kept.length]).toBe("ก");
+  });
+
   test("a summary over its cap in bytes is refused, even under the old character cap", () => {
     expect(CompactionOutputSchema.safeParse({ summary: THAI.repeat(COMPACTION.maxSummaryBytes / 3 + 1) }).success).toBe(false);
     expect(CompactionOutputSchema.safeParse({ summary: THAI.repeat(COMPACTION.maxSummaryBytes / 3) }).success).toBe(true);

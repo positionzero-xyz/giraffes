@@ -899,6 +899,7 @@ describe("a key pasted into the chat", () => {
     ["aws-secret-placeholder-env", "AWS_SECRET_ACCESS_KEY=changeme\nDEBUG=true\nPORT=8080\nHOST=localhost\nwhy does it fail?"],
     ["base64-line-after-question", "What does this decode to?\nSGVsbG8gV29ybGQ="],
     ["base64-line-after-aws-region", "aws region: ap-southeast-1\nSGVsbG8gV29ybGQ="],
+    ["long-base64-line-after-other-label", "S3 object key:\n" + awsSecretParts.join("") + "ab"],
     ["thai-password-common-word", "ถ้ารหัสผ่านคือคำทั่วไป แล้วจะตั้งให้เดายากขึ้นยังไง?"],
     ["password-which", "The password is which one?"],
     ["password-incorrect", "Why does it say my password is incorrect?"],

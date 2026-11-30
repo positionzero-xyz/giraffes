@@ -44,11 +44,13 @@ export function fitPrompt(parts: PromptParts, budgetBytes: number): string {
   return fitSections(parts, budgetBytes).text;
 }
 
-/** `historyCut`: lines dropped from a history section. `cutRoom`: bytes the cuts leave free, though dropping lines may still use them. */
-export function fitSections(parts: PromptParts, budgetBytes: number, cutRoom = 0): { readonly text: string; readonly historyCut: number } {
+/** `cutRoom`: bytes the cuts leave free, though dropping lines may still use them. */
+export function fitSections(parts: PromptParts, budgetBytes: number, cutRoom = 0): { readonly text: string; readonly historyCut: number; readonly nonHistoryCut: number } {
   const cut = cutLines(parts, budgetBytes - cutRoom);
   const cuts = fitCuts(cut, budgetBytes);
-  return { text: renderPrompt(cut, cuts), historyCut: cut.sections.reduce((sum, s, i) => sum + (s.history ? cuts[i] : 0), 0) };
+  const historyCut = cut.sections.reduce((sum, s, i) => sum + (s.history ? cuts[i] : 0), 0);
+  const nonHistoryCut = cuts.reduce((sum, n) => sum + n, 0) - historyCut;
+  return { text: renderPrompt(cut, cuts), historyCut, nonHistoryCut };
 }
 
 function cutLines(parts: PromptParts, budgetBytes: number): PromptParts {

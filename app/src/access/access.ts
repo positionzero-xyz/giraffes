@@ -305,19 +305,21 @@ export class ModelAccess {
     return `key:${utcMonth(now)}:${key.key.revision}:${key.key.capMicro}`;
   }
 
-  /** True when the first lane can take this turn's user prompt without trimming history. */
-  turnFitsWhole(req: { readonly system: string; readonly prompt: PromptParts; readonly box: BoxTurnPrompt; readonly plan: Plan }): boolean {
+  /** What the first lane would need to drop to fit the turn. */
+  turnFit(req: { readonly system: string; readonly prompt: PromptParts; readonly box: BoxTurnPrompt; readonly plan: Plan }): "whole" | "history" | "memory" {
     const [lane] = this.#access(req.plan).lanes;
-    if (!lane) return true;
+    if (!lane) return "whole";
     const { route, mode } = this.#routeOf(lane, "turn");
     if (lane.kind === "box") {
       const budget = userBudget(route, mode, "turn", req.box.append);
       const prompt = req.box.session === null ? req.box.fresh : req.box.turn;
-      return bytesOf(renderPrompt(prompt)) <= budget;
+      return bytesOf(renderPrompt(prompt)) <= budget ? "whole" : "history";
     }
     const budget = userBudget(route, mode, "turn", req.system);
     const fitted = fitSections(req.prompt, budget);
-    return fitted.historyCut === 0 && bytesOf(fitted.text) <= budget;
+    if (bytesOf(fitted.text) > budget) return "history";
+    if (fitted.nonHistoryCut > 0) return "memory";
+    return fitted.historyCut > 0 ? "history" : "whole";
   }
 
   /**
@@ -410,8 +412,9 @@ export class ModelAccess {
     const box = req.box;
     const { append, session } = box;
     const route = routeFor({ kind: "box", provider: "claude" }, "turn");
-    const turn = this.#fit(route, "strict", { ...req, system: append, prompt: box.turn });
     const fresh = this.#fit(route, "strict", { ...req, system: append, prompt: box.fresh });
+    // Older boxes can have a distinct unseen-history prompt even without a session ID.
+    const turn = box.turn === box.fresh ? fresh : this.#fit(route, "strict", { ...req, system: append, prompt: box.turn });
     if (turn === null || fresh === null) return { kind: "next", tooLong: true };
     const files = req.files ?? [];
     const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools: AGENT_TOOLS, ...(files.length > 0 ? { files } : {}) }, req.claim);

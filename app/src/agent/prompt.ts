@@ -1,5 +1,4 @@
 import { QUIET_HOURS } from "../policy/outreach";
-import { summaryLimit } from "./compaction";
 
 /**
  * String constants that are byte-stable across every person and every
@@ -73,4 +72,4 @@ Safety:
 
 ` + OPPORTUNISM_PLAYBOOK;
 
-export const COMPACTION_SYSTEM = `You maintain the long-term memory of a personal assistant. You get the current memory summary, the oldest conversation turns that are about to be removed, and some older notes. Return one updated summary that keeps every fact, preference, commitment, open task and date the assistant will need later, and drops small talk. Write in plain sentences, newest facts winning over older ones. ${summaryLimit}`;
+export const COMPACTION_SYSTEM = `You maintain the long-term memory of a personal assistant. You get the current memory summary, the oldest conversation turns that are about to be removed, and some older notes. Return one updated summary that keeps every fact, preference, commitment, open task and date the assistant will need later, and drops small talk. Write in plain sentences, newest facts winning over older ones. Keep it under 3,000 characters.`;

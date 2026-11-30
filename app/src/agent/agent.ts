@@ -88,7 +88,7 @@ import { inLineReserve, type QuotaReading } from "../policy/quota";
 import { checkinWakeup, fireAt, nextAlarm, planFiring, SCHEDULE, type PendingWakeup } from "../policy/schedule";
 import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../policy/time";
 import { ADMISSION, consentIn, inviteIn, planAdmission, planOpenAdmission, planReconsent, STAFF, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
-import { COMPACTION, compactionCommit, planCompaction } from "./compaction";
+import { COMPACTION, compactionCommit, planCompaction, type CompactionTrigger } from "./compaction";
 import { CorrectionOverflow } from "./correct";
 import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, type ExportFile } from "./export";
 import { withoutSecrets } from "./inbound";
@@ -1471,17 +1471,18 @@ export class Agent extends DurableObject<Env> {
   }
 
   /**
-   * When unsummarized turns are due to compact or don't fit the prompt the first lane would send, one compaction step
-   * runs first, in this drain. If compaction is backing off or fails, each lane fits history to its own prompt.
+   * When turns are due to compact or the first lane would drop history or notes, one compaction step runs first.
+   * If compaction is backing off or fails, each lane fits the turn to its own prompt.
    */
   async #historyThatFits(batch: Batch, a: AgentRow, view: TurnView, plan: Plan, claim: Claim, noticeTrigger: NoticeTrigger, prompts: { system: string; facts: string }): Promise<TurnView> {
-    if (view.recent.length === 0) return view;
     const box = this.#boxTurn(view, prompts.facts);
-    const fits = this.#access(noticeTrigger).turnFitsWhole({ system: prompts.system, prompt: renderUser(view), box, plan });
+    const fit = this.#access(noticeTrigger).turnFit({ system: prompts.system, prompt: renderUser(view), box, plan });
+    if (fit !== "memory" && view.recent.length === 0) return view;
     const dueTurns = this.#store.compactionInput().turnCount > COMPACTION.triggerTurns;
-    if (fits && !dueTurns) return view;
+    if (fit === "whole" && !dueTurns) return view;
+    const trigger = fit === "memory" ? fit : dueTurns ? "due" : "history";
     try {
-      if (!(await this.#compactStep(plan, !dueTurns, claim, noticeTrigger))) return view;
+      if (!(await this.#compactStep(plan, trigger, claim, noticeTrigger))) return view;
     } catch {
       diagnostic("turn_compaction_failed");
       return view;
@@ -2387,18 +2388,15 @@ export class Agent extends DurableObject<Env> {
     if (!a || !claim || !mayspend(this.#store.admission())) return;
     const person = this.#plan(this.#deps.clock.now());
     if (person.kind === "lapsed") return;
-    await this.#compactStep(person, false, claim);
+    await this.#compactStep(person, "due", claim);
   }
 
-  /**
-   * One compaction page sized to the smallest budget among the person's lanes; true when it was committed. `force`:
-   * the next turn's history doesn't fit, so fold even below the count that otherwise triggers it.
-   */
-  async #compactStep(person: Plan, force: boolean, claim: Claim, noticeTrigger: NoticeTrigger = "background"): Promise<boolean> {
+  /** One compaction page sized to the smallest budget among the person's lanes. Returns true on commit. */
+  async #compactStep(person: Plan, trigger: CompactionTrigger, claim: Claim, noticeTrigger: NoticeTrigger = "background"): Promise<boolean> {
     if (this.#store.compactionRetryAt() > this.#deps.clock.now()) return false;
     const budget = this.#access(noticeTrigger).budget("compaction", COMPACTION_SYSTEM, person);
     if (budget === null) return false;
-    const plan = planCompaction(this.#store.compactionInput(), budget, force);
+    const plan = planCompaction(this.#store.compactionInput(), budget, trigger);
     if (!plan) return false;
     let served: Served<"compaction">;
     try {

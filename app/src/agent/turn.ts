@@ -88,7 +88,7 @@ export const TURN = {
   summaryShownBytes: 4_000,
   noteShownBytes: 300,
   /** The box sends its memory twice when it changed under a resumed session, so it shows the newest notes that fit this. */
-  boxMemoryBytes: 30_000,
+  boxMemoryBytes: 27_500,
   /** The newest message is always shown whole; the earlier ones in its batch are cut to these. */
   messageBytes: 2_000,
   batchBytes: 4_000,
@@ -412,12 +412,12 @@ export function renderUser(view: TurnView): PromptParts {
 const MEMORY_HEADING = "## Memory\n";
 
 /**
- * The memory the box sees, without its heading: the summary, then the newest notes that fit `TURN.boxMemoryBytes`. It
- * depends only on the stored memory, so the copy a session holds changes only when the memory does.
+ * The memory the box sees, without its heading. Older notes are shortened first to fit `TURN.boxMemoryBytes`.
+ * It depends only on stored memory, so the copy a session holds changes only when the memory does.
  */
 function boxMemory(summary: string, notes: readonly string[]): string {
   if (!summary && notes.length === 0) return "";
-  const memory: PromptSection = { title: "Memory", keep: summary ? [summary] : [], trim: notes.map(noteLine), dropRank: 0 };
+  const memory: PromptSection = { title: "Memory", keep: summary ? [summary] : [], cutTo: { keep: Infinity, trim: MEMORY_CUT_TO.trim }, trim: notes.map(noteLine), dropRank: 0 };
   return fitPrompt({ sections: [memory] }, TURN.boxMemoryBytes).slice(MEMORY_HEADING.length);
 }
 
@@ -460,19 +460,21 @@ export function renderBoxTurn(
   });
   const conversation = (rows: readonly SeqTurn[]): PromptSection[] =>
     rows.length ? [{ title: "Conversation you haven't seen", keep: [], trim: conversationLines(rows, view.tz), dropRank: 1, history: true, trimNewest: overflow !== undefined }] : [];
-  const update = memory !== (held?.memory ?? "") ? [keep("Memory (replaces the memory you had)", [body || "(empty)"])] : [];
+  const session = held?.id ?? null;
+  const update = session !== null && memory !== held?.memory ? [keep("Memory (replaces the memory you had)", [body || "(empty)"])] : [];
   const parts = (rows: readonly SeqTurn[], extra: readonly PromptSection[], sentThrough: number): BoxPrompt => ({
     sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows), newSection(view, false, hasFiles(view.batch))],
     sentThrough,
     ...(overflow ? { historySeqs: rows.map((r) => r.seq) } : {}),
   });
-  const fresh = overflow?.fresh ?? view.recent;
+  const freshRows = overflow?.fresh ?? view.recent;
   const sentThrough = Math.max(seen, pending.at(-1)?.seq ?? 0);
+  const fresh = parts(freshRows, [], overflow ? freshRows.at(-1)?.seq ?? 0 : sentThrough);
   return {
     append: `${AGENT_SYSTEM}\n\n${facts}${memory ? `\n\n${memory}` : ""}`,
-    session: held?.id ?? null,
-    turn: parts(unseen, update, sentThrough),
-    fresh: parts(fresh, [], overflow ? fresh.at(-1)?.seq ?? 0 : sentThrough),
+    session,
+    turn: held === null ? fresh : parts(unseen, update, sentThrough),
+    fresh,
   };
 }
 

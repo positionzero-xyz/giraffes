@@ -20,7 +20,7 @@ export const COMPACTION = {
   maxSummaryChars: 4_000,
 } as const;
 
-export const summaryLimit = `At most ${COMPACTION.maxSummaryChars.toLocaleString("en-US")} characters.`;
+const summaryLimit = `At most ${COMPACTION.maxSummaryChars.toLocaleString("en-US")} characters.`;
 
 export const CompactionOutputSchema = z.object({
   summary: z
@@ -63,18 +63,22 @@ const stamp = (t: TurnRow) => new Date(t.at).toISOString().slice(0, 16);
 const turnLine = (t: TurnRow, text: string = t.text) => `[${stamp(t)}Z] ${SPEAKER[t.role]}: ${text}`;
 const placeholder = (t: TurnRow) => turnLine(t, `[long message on ${stamp(t).slice(0, 10)}, ${bytesOf(t.text)} bytes, not summarized]`);
 
+export type CompactionTrigger = "due" | "history" | "memory";
+
 /**
  * Folds whole turns, oldest first, then whole notes, until `budgetBytes` is full, so everything the model is asked to
  * fold is exactly what it saw. A turn too big for even an empty page is folded as a placeholder line, and its row is
  * kept for a later page that can take it. A transient turn is deleted with the page and never shown to the model.
- * `force`: the next turn's history doesn't fit, so fold even below the trigger.
+ * Before a turn, fold history if it doesn't fit. If notes still have to be dropped after all history is removed,
+ * fold older notes first and keep the recent conversation for the reply.
  */
-export function planCompaction(input: CompactionInput, budgetBytes: number, force = false): CompactionPlan | null {
-  const overTurns = input.turnCount > COMPACTION.triggerTurns || (force && input.turnCount > 0);
-  const overNotes = input.noteCount > COMPACTION.maxNotes;
+export function planCompaction(input: CompactionInput, budgetBytes: number, trigger: CompactionTrigger = "due"): CompactionPlan | null {
+  const overTurns = trigger !== "memory" && (input.turnCount > COMPACTION.triggerTurns || (trigger === "history" && input.turnCount > 0));
+  const keepNotes = COMPACTION.maxNotes / 2;
+  const overNotes = input.noteCount > (trigger === "memory" ? keepNotes : COMPACTION.maxNotes);
   if (!overTurns && !overNotes) return null;
-  const maxTurns = force ? Math.min(COMPACTION.foldTurns, input.turnCount) : Math.min(COMPACTION.foldTurns, input.turnCount - KEEP_TURNS);
-  const maxNotes = overNotes ? Math.min(COMPACTION.foldNotes, input.noteCount - COMPACTION.maxNotes / 2) : 0;
+  const maxTurns = Math.min(COMPACTION.foldTurns, input.turnCount - (trigger === "history" ? 0 : KEEP_TURNS));
+  const maxNotes = overNotes ? Math.min(COMPACTION.foldNotes, input.noteCount - keepNotes) : 0;
 
   const turnLines: string[] = [];
   const noteLines: string[] = [];

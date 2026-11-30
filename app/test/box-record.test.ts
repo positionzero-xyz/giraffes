@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { COMPACTION } from "../src/agent/compaction";
 import { AGENT_SYSTEM, COMPACTION_SYSTEM } from "../src/agent/prompt";
 import { TURN } from "../src/agent/turn";
+import { clipBytes } from "../src/domain";
 import { routeFor } from "../src/model/routes";
 import { bytesOf } from "../src/model/prompt";
 import { NOTICES } from "../src/notices";
@@ -293,7 +294,7 @@ describe("the Durable Object is the one record of the chat for the box session",
     expect(bytesOf(resumed.append) + bytesOf(resumed.user)).toBeLessThanOrEqual(routeFor({ kind: "box", provider: "claude" }, "turn").promptBytes);
   });
 
-  test("Thai memory at its caps that changes under a resumed session fits the box route: the newest notes that fit, the same in both copies, sent once", async () => {
+  test("Thai memory at its caps keeps every note and sends one update to the resumed session", async () => {
     const { box, c } = await boxChat("cap-th");
     box.replies.push({ kind: "reply", step: chat("Hi.") });
     await c.say("hello");
@@ -312,9 +313,9 @@ describe("the Durable Object is the one record of the chat for the box session",
     const [resumed, next] = box.parses.slice(-2).map((p) => ({ user: p.user, ...p.agent! }));
     const memory = resumed.append.split("\n\n## Memory\n")[1];
     expect(resumed.resumed).toBe(true);
-    expect(memory.startsWith(`${summary}\n(`)).toBe(true);
+    expect(memory.startsWith(`${summary}\n- ${clipBytes(note(0), TURN.noteShownBytes)}\n`)).toBe(true);
     expect(memory.endsWith(`- ${note(COMPACTION.maxNotes - 1)}`)).toBe(true);
-    expect(memory).not.toContain(note(0));
+    expect(memory.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(COMPACTION.maxNotes);
     expect(resumed.user).toContain(`${MEMORY_UPDATE}\n${memory}\n\n`);
     expect(bytesOf(resumed.append) + bytesOf(resumed.user)).toBeLessThanOrEqual(routeFor({ kind: "box", provider: "claude" }, "turn").promptBytes);
     expect(next.resumed).toBe(true);

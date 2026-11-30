@@ -1010,6 +1010,14 @@ export class AgentStore {
     });
   }
 
+  readmit(admitted: AdmissionCommit | null, now: EpochMs): void {
+    this.tx(() => {
+      if (this.admission().state !== "removed") return;
+      if (admitted) this.writeAdmission(admitted, now);
+      else this.sql.exec("DELETE FROM admission");
+    });
+  }
+
   turnContext(
     limitTurns: number,
     limitNotes: number,

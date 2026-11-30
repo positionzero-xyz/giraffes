@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const USAGE = `usage: gv <command> [args]        RUN_DIR=<scratch dir> is required for every command
 
   prepare [bridge|scripted] [--box]
-                               write RUN_DIR config (with KEY_SECRET and PUBLIC_URL for /key),
+                               write RUN_DIR config (with KEY_SECRET and PUBLIC_URL for /key, and REMOVAL_MARK_SECRET),
                                apply the D1 ledger migrations (idempotent);
                                --box also points the Worker at one local box and writes RUN_DIR/box-token
   worker                       wrangler dev in the foreground; start it with run_in_background
@@ -323,12 +323,13 @@ const commands = {
     mkdirSync(EVIDENCE, { recursive: true });
     const previous = existsSync(p(".dev.vars")) ? readFileSync(p(".dev.vars"), "utf8") : "";
     const keptVar = (name) => previous.match(new RegExp(`^${name}=(.+)$`, "m"))?.[1];
-    // A re-prepare keeps KEY_SECRET so keys sealed into this RUN_DIR's state still open.
+    // A re-prepare keeps both secrets, so keys sealed and removals kept in this RUN_DIR's state still work.
     const vars = [
       `DEV_MODE=1`,
       `MODEL_BACKEND=${backend}`,
       ...(backend === "bridge" ? [`MODEL_BRIDGE_URL=http://127.0.0.1:${r.bridgePort}`] : []),
       `KEY_SECRET=${keptVar("KEY_SECRET") ?? randomBytes(32).toString("base64url")}`,
+      `REMOVAL_MARK_SECRET=${keptVar("REMOVAL_MARK_SECRET") ?? randomBytes(32).toString("base64url")}`,
       `PUBLIC_URL=${base(r)}`,
     ];
     if (box) {

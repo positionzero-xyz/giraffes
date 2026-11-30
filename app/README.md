@@ -75,6 +75,11 @@ price plus the provider's fee from our price cards, not an invoice.
      privacy requests). Both appear on the privacy notice at `PUBLIC_URL/privacy`, which the consent message
      links to. A live deploy refuses to start without them, so on an existing Worker set them before you
      deploy this version. A dev run without them shows a placeholder operator.
+   - `REMOVAL_MARK_SECRET` (32 or more random characters). When someone removed from the beta erases their
+     account, the one record kept so the removal stays is a hash under it. Set it before this Worker's first
+     deploy and never change it: it has no rotation, and a new value ends every kept removal. Without it,
+     the first message from anyone with no account answers 503 so the channel sends it again, and a removed
+     person's erase waits.
    - `LINE_CHANNEL_SECRET` and `LINE_CHANNEL_ACCESS_TOKEN`
    - `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`
 

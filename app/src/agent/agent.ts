@@ -74,6 +74,7 @@ import {
   type WakeupKey,
 } from "../domain";
 import { erasePersonLedger, prepareLedgerErasure } from "../ledger/erase";
+import { clearRemoval, removalHash, removalKept } from "../ledger/removal";
 import { d1Ledger, modelCallRow, type Ledger, type LogRow, type OnboardingRoute, type OnboardingStep, type UnaskedStatus } from "../ledger/ledger";
 import { NOTICES, type KeyPageError } from "../notices";
 import { scripted, scriptedConnect, type ScriptedModel, type ScriptStep } from "../model/scripted";
@@ -160,6 +161,7 @@ const boxServes = (deps: BoxDeps | null, agent: AgentKey): deps is BoxDeps => de
 export type AgentDeps = {
   readonly connect: Connect;
   readonly keys: KeysConfig;
+  readonly removalSecret: string | null;
   readonly included: IncludedConfig;
   readonly ledger: Ledger;
   readonly channels: ChannelRegistry;
@@ -259,9 +261,25 @@ export class Agent extends DurableObject<Env> {
     });
   }
 
-  /** "stale": a privacy rule covers this event, so nothing of it was stored. */
-  async enqueue(given: InboundEnvelope): Promise<"queued" | "duplicate" | "stale"> {
+  /**
+   * "stale": a privacy rule covers this event, so nothing of it was stored. "unavailable": nothing was stored because a
+   * new chat account's removal record could not be checked, and the channel should deliver the event again.
+   */
+  async enqueue(given: InboundEnvelope): Promise<"queued" | "duplicate" | "stale" | "unavailable"> {
     const now = this.#deps.clock.now();
+    if (!this.#erasure() && this.#store.agent() === null) {
+      const secret = this.#deps.removalSecret;
+      const kept = secret === null ? null : await removalKept(this.env.LEDGER, await removalHash(secret, given.agent), now).catch(() => null);
+      if (kept === null) {
+        diagnostic(secret === null ? "removal_secret_missing" : "removal_check_failed");
+        return "unavailable";
+      }
+      if (kept) {
+        await this.#tellRemoved(given, now);
+        return "stale";
+      }
+    }
+    if (given.event.kind === "choice" && given.event.choice.kind === "obsolete_consent") return "stale";
     const control = await this.#accountControl(given, now);
     if (control === "handled") return "stale";
     if (this.#erasure()) return "stale";
@@ -564,6 +582,15 @@ export class Agent extends DurableObject<Env> {
     return "handled";
   }
 
+  /** Someone the operator removed erased their account and wrote again: they get the fixed reply, and nothing is stored. */
+  async #tellRemoved({ event, identity, initialLanguage }: InboundEnvelope, now: EpochMs): Promise<void> {
+    if (event.kind === "lifecycle" && event.change === "block") return;
+    await this.#deliverAccountNotice({
+      id: crypto.randomUUID() as OutboxId, to: identity, texts: [NOTICES[initialLanguage ?? CHANNEL_LANGUAGE[identity.channel]].removed],
+      intent: "reply", reply: event.reply, replyOnly: identity.channel === "line",
+    }, now);
+  }
+
   async #runErasure(started: Erasure): Promise<void> {
     try {
       if (started.kind === "receipt") return await this.#sendErasureReceipt(started);
@@ -574,8 +601,16 @@ export class Agent extends DurableObject<Env> {
       if (current?.kind === "starting") {
         const stored = this.#store.box();
         const box = stored && { name: stored.name, host: stored.host, url: stored.url, setup: stored.setup, incarnation: this.#store.boxVolume() };
+        let kept: { keptRemoval?: string } = {};
+        if (this.#store.admission().state === "removed") {
+          if (this.#deps.removalSecret === null) {
+            diagnostic("removal_secret_missing");
+            return await this.#retryErasure();
+          }
+          kept = { keptRemoval: await removalHash(this.#deps.removalSecret, current.person) };
+        }
         current = {
-          ...current, kind: "preparing", box, checkouts: this.#store.checkoutIds(),
+          ...current, ...kept, kind: "preparing", box, checkouts: this.#store.checkoutIds(),
           startedAt: this.#deps.clock.now(), diagnosedAt: this.#deps.clock.now(),
         };
         this.#store.clearForErasure(current);
@@ -603,7 +638,8 @@ export class Agent extends DurableObject<Env> {
       }
       if (current?.kind !== "cleaning") return;
       if (current.ledger.kind === "sweep") {
-        await erasePersonLedger(this.env.LEDGER, current.person, current.boxLedgerKey);
+        const kept = current.keptRemoval === undefined ? null : { hash: current.keptRemoval, at: this.#deps.clock.now() };
+        await erasePersonLedger(this.env.LEDGER, current.person, current.boxLedgerKey, kept);
         current = { ...current, ledger: { ...current.ledger, kind: "detach" } };
         this.ctx.storage.kv.put(ERASE_JOB, current);
       }
@@ -641,7 +677,7 @@ export class Agent extends DurableObject<Env> {
         current = { ...current, box };
         this.ctx.storage.kv.put(ERASE_JOB, current);
       }
-      const { box, boxLedgerKey, billing, id, person, to, language, epoch, reply } = current;
+      const { box, boxLedgerKey, billing, id, person, to, language, epoch, reply, keptRemoval } = current;
       if (billing.kind === "pending") {
         current = this.#noteEraseHold(current, "erase_billing_hold");
         this.ctx.storage.kv.put(ERASE_JOB, current);
@@ -652,7 +688,7 @@ export class Agent extends DurableObject<Env> {
         await this.env.LEDGER.prepare("DELETE FROM boxes WHERE agent_key = ?").bind(boxLedgerKey).run();
       }
       const receipt: Erasure = {
-        kind: "receipt", id, person, to, language, epoch, reply,
+        kind: "receipt", id, person, to, language, epoch, reply, ...(keptRemoval === undefined ? {} : { keptRemoval }),
         expiresAt: (this.#deps.clock.now() + ACCOUNT_RECEIPT_MS) as EpochMs,
         attempted: false, endedSubscription: billing.endedSubscription, stripeRetained: billing.stripeRetained,
         box: box.kind === "none" ? null : box,
@@ -873,7 +909,7 @@ export class Agent extends DurableObject<Env> {
         ...(job.endedSubscription ? [copy.subscriptionEnded] : []),
         copy.stripeRecords,
         ...(job.stripeRetained ? [copy.stripeRetained] : []),
-        copy.return,
+        job.keptRemoval === undefined ? copy.return : copy.keptRemoval,
       ].join("\n\n")],
     }, now);
     if (delivery.kind === "retry" || delivery.kind === "in_doubt") {
@@ -1102,6 +1138,25 @@ export class Agent extends DurableObject<Env> {
       if (retiring !== box) this.#store.applyBox(retiring, null, [], now, "background");
     });
     await this.#armNoLaterThan(now);
+  }
+
+  /** Clear the kept removal and let the person go through normal admission again. */
+  async readmit(person: AgentKey): Promise<"readmitted" | "erasing" | "no-secret"> {
+    if (this.#erasure()) return "erasing";
+    if (this.#deps.removalSecret === null) return "no-secret";
+    await clearRemoval(this.env.LEDGER, await removalHash(this.#deps.removalSecret, person));
+    if (this.#erasure()) return "erasing";
+    const now = this.#deps.clock.now();
+    const a = this.#store.agent();
+    const admit = a?.identity.channel === "dev" && !this.#deps.firstContactConsent;
+    this.#store.readmit(admit ? {
+      next: { state: "admitted", seat: STAFF, at: now },
+      change: null,
+      ensureCheckin: a.checkinLocal === null ? null : checkinWakeup(now, a.tz, a.checkinLocal),
+      trialEndsAt: null,
+    } : null, now);
+    if (admit) await this.#armNoLaterThan(now);
+    return "readmitted";
   }
 
   /**
@@ -1426,7 +1481,8 @@ export class Agent extends DurableObject<Env> {
   async #admission(view: TurnView, a: AgentRow): Promise<void> {
     const billing = this.#deps.billing.config;
     const consent = consentIn(view.batch);
-    const admission = { ...view, privacyUrl: this.#deps.privacyUrl, trialEndsAt: billing.on && consent ? trialEnd(consent.at, billing.rules) : null };
+    const trialEndsAt = billing.on && consent && (this.#store.plan()?.trialEndsAt ?? null) === null ? trialEnd(consent.at, billing.rules) : null;
+    const admission = { ...view, privacyUrl: this.#deps.privacyUrl, trialEndsAt };
     let step: AdmissionStep = this.#deps.admission === "open" ? planOpenAdmission(admission) : planAdmission(admission, null);
     if (step.kind !== "commit") {
       const now = this.#deps.clock.now();
@@ -2408,6 +2464,7 @@ function defaultDeps(env: Env): AgentDeps {
   return {
     connect: connect((input, init) => fetch(input, init)),
     keys: config.keys,
+    removalSecret: config.removalSecret,
     included: config.included,
     ledger,
     channels: makeChannels(config, ledger),

@@ -16,6 +16,7 @@ import { privacyPage } from "./privacy";
 import { loadConfig, type Config, type Env } from "./config";
 import { CHANNEL_IDS, parseWakeupKey, personAgentKey, type AgentKey, type ChannelId, type EpochMs } from "./domain";
 import { d1Ledger, type Ledger } from "./ledger/ledger";
+import { pruneRemovals } from "./ledger/removal";
 import { LINE_QUOTA, alertsDue, quotaAlert, type LineQuotaKind, type QuotaReading } from "./policy/quota";
 import { utcMonth } from "./policy/time";
 
@@ -43,6 +44,7 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    await pruneRemovals(env.LEDGER, controller.scheduledTime as EpochMs).catch(() => diagnostic("removal_prune_failed"));
     try {
       const config = loadConfig(env);
       if (config.line) await checkLineQuota(config, config.line.accessToken, env, controller.scheduledTime as EpochMs);
@@ -62,8 +64,8 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
     const adapter = makeChannels(config)[channel];
     const received = await adapter.receive(req);
     if (received.kind === "rejected") return new Response(null, { status: received.status });
-    await Promise.all(received.envelopes.map((e) => agentStub(env, e.agent).enqueue(e)));
-    return new Response("ok");
+    const queued = await Promise.all(received.envelopes.map((e) => agentStub(env, e.agent).enqueue(e)));
+    return queued.includes("unavailable") ? new Response(null, { status: 503 }) : new Response("ok");
   }
 
   if (req.method === "GET" && url.pathname.startsWith("/export/")) {
@@ -103,6 +105,7 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
   if (config.devMode && config.model.backend === "scripted" && req.method === "POST" && url.pathname === "/dev/release") return release(req, env);
   if (config.devMode && config.model.backend === "scripted" && req.method === "POST" && url.pathname === "/dev/forget") return forget(req, env);
   if (config.devMode && req.method === "POST" && url.pathname === "/dev/remove") return remove(req, env);
+  if (config.devMode && req.method === "POST" && url.pathname === "/dev/readmit") return readmit(req, env);
   if (config.devMode && req.method === "POST" && url.pathname === "/dev/fire") return fire(req, env);
   return new Response("not found", { status: 404 });
 }
@@ -268,6 +271,17 @@ async function remove(req: Request, env: Env): Promise<Response> {
   if (!body.success) return new Response("body must be {agent: p:<channel>:<id>}", { status: 400 });
   await agentStub(env, body.data.agent as AgentKey).remove();
   return new Response("ok");
+}
+
+async function readmit(req: Request, env: Env): Promise<Response> {
+  const body = Removal.safeParse(await req.json().catch(() => null));
+  if (!body.success) return new Response("body must be {agent: p:<channel>:<id>}", { status: 400 });
+  const agent = body.data.agent as AgentKey;
+  const outcome = await agentStub(env, agent).readmit(agent);
+  if (outcome === "no-secret") return new Response("REMOVAL_MARK_SECRET is not set, so a kept removal can't be found to clear", { status: 503 });
+  return outcome === "readmitted"
+    ? new Response("ok")
+    : new Response("their account erase is still running; try again when it ends", { status: 409 });
 }
 
 async function transcript(env: Env, url: URL): Promise<Response> {

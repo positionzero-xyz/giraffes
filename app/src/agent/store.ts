@@ -3024,7 +3024,8 @@ export class AgentStore {
     this.sql.exec("DELETE FROM task_fact");
     this.sql.exec("DELETE FROM task");
     this.sql.exec("UPDATE outbox SET task_id = NULL");
-    for (const setting of [1, 2, 3]) this.resetSetting(setting);
+    // Keep the person's language so the receipt and future replies use it.
+    for (const setting of [2, 3]) this.resetSetting(setting);
   }
 
   /** Deletes exactly the numbered items of the current list, each with every copy that exists because of it. False when a number isn't on it. */

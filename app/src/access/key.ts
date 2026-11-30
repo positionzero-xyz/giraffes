@@ -210,7 +210,8 @@ export const KEY_REMOVED = "<a key, removed>";
 
 const PEM_MARKER = String.raw`-{3,}(?:BEGIN|END)[ \t]+[A-Z0-9 ]*PRIVATE KEY\b`;
 const JWT_HEADER = String.raw`(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}`;
-const AWS_LABEL = String.raw`\baws[_ ]secret(?:[_ ]access[_ ]key)?[ \t]*[:=][ \t]*`;
+const AWS_LABEL = String.raw`(?:\baws[_ ]secret(?:[_ ]access[_ ]key)?|คีย์ลับ[ \t]+aws\b)[ \t]*[:=][ \t]*`;
+const GENERIC_SECRET_LABEL = String.raw`\bsecret[ _-]key[ \t]*[:=][ \t]*`;
 const SLACK_TOKEN = String.raw`(?:xox[abposre]|xapp)-[A-Za-z0-9-]{10,}`;
 const PROVIDER_KEY = String.raw`(?:sk-ant-|sk-or-|oc_sk_|sk-|sk_live_|sk_test_|rk_live_|rk_test_|gh[pousr]_|github_pat_|glpat-|gsk_|hf_|xai-|AIza)[A-Za-z0-9_-]{16,}`;
 const DB_SCHEME = String.raw`\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb)(?:\+[A-Za-z0-9]+)*`;
@@ -230,7 +231,34 @@ const KNOWN_FORMAT = new RegExp(
   ].join("|"),
   "g",
 );
-const AWS_SECRET = new RegExp(String.raw`(?<=${AWS_LABEL}["']?)[A-Za-z0-9/+=]{40,}`, "gi");
+const WRAPPED_SECRET = new RegExp(
+  String.raw`(${AWS_LABEL}|(${GENERIC_SECRET_LABEL}))(["']?)([A-Za-z0-9/+=]*(?:[ \t]*\r?\n[ \t]*(?:>[ \t]*)?[A-Za-z0-9/+]+=*(?![A-Za-z0-9/+=_-]))*)`,
+  "gi",
+);
+
+const AWS_SECRET_LENGTH = 40;
+
+function wrappedSecret(span: string, after: string, quote: string, generic: boolean): string | null {
+  let length = 0;
+  for (const { 0: part, index } of span.matchAll(/[A-Za-z0-9/+=]+/g)) {
+    const end = index + part.length;
+    const total = length + part.length;
+    if (index === 0) {
+      if (generic && (total >= AWS_SECRET_LENGTH || !keyLike(part))) return null;
+    } else {
+      if (total > AWS_SECRET_LENGTH || (generic && length === 0)) return null;
+      const rest = span.slice(end) + after;
+      const wholeLine = /^[ \t]*(?:\r?\n|$)/.test(rest) || (quote !== "" && rest.startsWith(quote));
+      // A final AWS fragment can share its line with a question if it looks like a key and completes the value exactly.
+      const finalBeforeProse = !generic && total === AWS_SECRET_LENGTH && part.length >= 12 && keyLike(part) && /^[ \t]+\S/.test(rest);
+      if (!wholeLine && !finalBeforeProse) return null;
+      if (generic && total === AWS_SECRET_LENGTH && !keyLike(part)) return null;
+    }
+    if (total >= AWS_SECRET_LENGTH) return KEY_REMOVED + span.slice(end);
+    length = total;
+  }
+  return null;
+}
 const STRUCTURED_FRAGMENT = new RegExp(String.raw`${PEM_MARKER}|${JWT_HEADER}`);
 /** Not after a slash, dot or @, so a link's path, a host name or an address is left alone; after = or : it counts. */
 const LONG_TOKEN = /(?<![A-Za-z0-9_\-/.@])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-]|[/=:@.][A-Za-z0-9_-])/g;
@@ -389,7 +417,11 @@ export function redactSecrets(text: string): RedactedText {
       if (m.startsWith("-----BEGIN ") || BARE_PROVIDER_KEY.test(m)) revoke = true;
       return secret(KEY_REMOVED, m);
     })
-    .replace(AWS_SECRET, (m) => ((revoke = true), secret(KEY_REMOVED, m)));
+    .replace(WRAPPED_SECRET, (m, label: string, genericLabel: string | undefined, quote: string, span: string, offset: number, whole: string) => {
+      const removed = wrappedSecret(span, whole.slice(offset + m.length), quote, genericLabel !== undefined);
+      if (removed !== null) revoke = true;
+      return secret(removed === null ? null : label + quote + removed, m);
+    });
   if (STRUCTURED_FRAGMENT.test(structured)) return { text: KEY_REMOVED, found: true, withheld: true };
 
   const out = structured

@@ -675,7 +675,12 @@ describe("a key pasted into the chat", () => {
     ["slack", "slack bot ", slackToken, " please check", slackToken.split("-")],
     ["aws-key-id", "AWS access key ", awsKeyId, " please check", [awsKeyId.slice(0, 9), awsKeyId.slice(9)]],
     ["aws-secret", "aws secret: ", "G8XG6yL4DvV5/3lpvdiQ0pJ+slMP66pRh0vtSh2wr", "", ["G8XG6yL4DvV5", "3lpvdiQ0pJ", "slMP66pRh0vtSh2wr"]],
-    ["split-aws-secret", "AWS_SECRET_ACCESS_KEY=", awsSecretParts[0], "\n" + awsSecretParts.slice(1).join("") + "\nCan you check this setup?", [awsSecretParts[0]]],
+    ["split-aws-secret", "AWS_SECRET_ACCESS_KEY=", awsSecretParts[0] + "\n" + awsSecretParts.slice(1).join(""), "\nCan you check this setup?", awsSecretParts],
+    ["split-aws-secret-three-lines", "AWS_SECRET_ACCESS_KEY=", awsSecretParts.join("\n"), "\nCan you check this setup?", awsSecretParts],
+    ["split-aws-secret-crlf", "AWS_SECRET_ACCESS_KEY=", awsSecretParts[0] + "\r\n" + awsSecretParts.slice(1).join(""), "\r\nCan you check this setup?", awsSecretParts],
+    ["split-aws-secret-question-on-last-line", "AWS_SECRET_ACCESS_KEY=", awsSecretParts[0] + "\n" + awsSecretParts.slice(1).join(""), " can you check this setup?", awsSecretParts],
+    ["aws-secret-after-label-break", "aws_secret_access_key =", "\n" + awsSecretParts.join(""), "\nCan you check this setup?", awsSecretParts],
+    ["aws-key-id-line-then-sentence", "AWS_ACCESS_KEY_ID=", awsKeyId, "\nCan you check this setup?", [awsKeyId.slice(0, 9), awsKeyId.slice(9)]],
     ["provider-key", "GitHub key ", providerKey, " please check", [providerKey.slice(0, 16), providerKey.slice(16)]],
     ["long-symbol-password", "password: ", "LongAlpha1234", "&" + "q".repeat(70) + " for the wifi", ["LongAlpha1234"]],
     ["app-password-copy-left", "App password: ", "type copy-qvzf-wpxn-next", " thnx", ["copy", "qvzf", "wpxn", "next"]],
@@ -777,6 +782,7 @@ describe("a key pasted into the chat", () => {
     ["long-token", "my key is ", bareKey, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
     ["labelled-password", "password: ", "LongAlpha1234", ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
     ["aws-secret", "my config says aws_secret_access_key = ", awsSecretParts.join(""), ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["wrapped-aws-secret", "AWS_SECRET_ACCESS_KEY=", awsSecretParts[0] + "\n" + awsSecretParts.slice(1).join(""), "\nwhy does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
     ["jwt", "my key is ", jwtParts.join("."), ", why does it fail?", NOTICE.pastedSecret],
     ["aws-key-id", "my key is ", awsKeyId, ", why does it fail?", NOTICE.pastedSecret],
     ["database-link", "connect with postgres://admin:", "Zq7Kp2/mW4xL9", "@db.example.test:5432/app, why does it fail?", NOTICE.pastedSecret],
@@ -819,6 +825,7 @@ describe("a key pasted into the chat", () => {
     ["long-token", "คีย์ ", bareKey, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
     ["labelled-password", "รหัสผ่าน: ", "LongAlpha1234", " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
     ["aws-secret", "ตั้งค่า aws_secret_access_key = ", awsSecretParts.join(""), " แล้วใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["wrapped-aws-secret", "ตั้งค่า aws_secret_access_key = ", awsSecretParts[0] + "\n" + awsSecretParts.slice(1).join(""), "\nแล้วใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
     ["database-link", "ต่อฐานข้อมูลไม่ได้ mysql://root:", "Zq7Kp2#mW4xL9", "@10.0.0.5/app ช่วยด้วย", thaiRemoved],
   ] as const)("in Thai, a %s credential inside a sentence gets the Thai notice, with the revoke advice where it applies", async (_id, before, value, after, notice) => {
     const model = scripted([
@@ -889,6 +896,10 @@ describe("a key pasted into the chat", () => {
     ["thai-password-safety", "รหัสผ่านเป็นแบบไหนถึงจะปลอดภัย?"],
     ["thai-password-minimum-length", "รหัสผ่านคือ8ตัวขึ้นไปใช่ไหม"],
     ["aws-secret-question", "AWS secret: where do I find it?"],
+    ["aws-secret-placeholder-env", "AWS_SECRET_ACCESS_KEY=changeme\nDEBUG=true\nPORT=8080\nHOST=localhost\nwhy does it fail?"],
+    ["base64-line-after-question", "What does this decode to?\nSGVsbG8gV29ybGQ="],
+    ["base64-line-after-aws-region", "aws region: ap-southeast-1\nSGVsbG8gV29ybGQ="],
+    ["long-base64-line-after-other-label", "S3 object key:\n" + awsSecretParts.join("") + "ab"],
     ["thai-password-common-word", "ถ้ารหัสผ่านคือคำทั่วไป แล้วจะตั้งให้เดายากขึ้นยังไง?"],
     ["password-which", "The password is which one?"],
     ["password-incorrect", "Why does it say my password is incorrect?"],
@@ -1053,6 +1064,35 @@ describe("a key pasted into the chat", () => {
     const token = "Xk29fLq8Wm2p";
     expect(redactSecrets(`password:${" ".repeat(31)}${token}`).found).toBe(true);
     expect(redactSecrets(`password:${" ".repeat(32)}${token}`).found).toBe(false);
+  });
+
+  test("a wrapped AWS secret is removed up to its 40 characters, and the lines after it are kept", () => {
+    const [first, ...rest] = awsSecretParts;
+    expect(redactSecrets(`AWS_SECRET_ACCESS_KEY=${first}\r\n${rest.join("")}\r\nThanks`)).toEqual({
+      text: `AWS_SECRET_ACCESS_KEY=${KEY_REMOVED}\r\nThanks`,
+      found: true,
+      revoke: true,
+    });
+  });
+
+  test.each([34, 36])("preserves the next sentence after an incomplete %i-character AWS value", (length) => {
+    const value = awsSecretParts.join("").slice(0, length);
+    const sentence = "Please help me read this.";
+    const input = `AWS_SECRET_ACCESS_KEY=${value}\n${sentence}`;
+    expect(redactSecrets(input).text.split("\n")[1]).toBe(sentence);
+  });
+
+  test.each([
+    ["คีย์ลับ AWS: ", "\n", "\nช่วยตรวจการตั้งค่านี้ให้หน่อยได้ไหม"],
+    ["AWS_SECRET_ACCESS_KEY=", "\n> ", "\n> Can you read the original message?"],
+    ["secret key: ", "\n", "\nWhich account owns this sample?"],
+  ])("removes the entire wrapped secret after %s", (label, wrap, question) => {
+    const [first, ...rest] = awsSecretParts;
+    expect(redactSecrets(`${label}${first}${wrap}${rest.join("")}${question}`)).toEqual({
+      text: `${label}${KEY_REMOVED}${question}`,
+      found: true,
+      revoke: true,
+    });
   });
 
   test.each([".", ":", "=", "/", "@"])("redacts a bare key followed by %s", (punctuation) => {

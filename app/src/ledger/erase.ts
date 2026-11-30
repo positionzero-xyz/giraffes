@@ -1,5 +1,6 @@
 import type { AgentKey } from "../domain";
 import type { SubscriptionId } from "../billing/plan";
+import { keepRemoval, type KeptRemoval } from "./removal";
 
 export const personLedgerTables = [
   "action_rejection", "admission_log", "agent", "boxes", "feedback", "lifecycle", "model_call", "onboarding_event",
@@ -33,7 +34,9 @@ export async function prepareLedgerErasure(db: D1Database, person: AgentKey) {
   return { invitees, members, subscriptions };
 }
 
-export async function erasePersonLedger(db: D1Database, person: AgentKey, boxHoldKey: string | null = null): Promise<void> {
+export async function erasePersonLedger(
+  db: D1Database, person: AgentKey, boxHoldKey: string | null = null, kept: KeptRemoval | null = null,
+): Promise<void> {
   const query = (sql: string): D1PreparedStatement => db.prepare(sql).bind(person);
   await db.batch([
     ...(boxHoldKey ? [db.prepare("UPDATE boxes SET agent_key = ?2 WHERE agent_key = ?1 AND deleted_at IS NULL").bind(person, boxHoldKey)] : []),
@@ -45,5 +48,6 @@ export async function erasePersonLedger(db: D1Database, person: AgentKey, boxHol
     query(`DELETE FROM billing_seat WHERE agent_key = ?1 OR subscription_id IN (${ownedSubscriptions})`),
     query("DELETE FROM billing_duplicate WHERE owner_key = ?1"),
     query("DELETE FROM billing_subscription WHERE owner_key = ?1"),
+    ...(kept ? keepRemoval(db, kept) : []),
   ]);
 }

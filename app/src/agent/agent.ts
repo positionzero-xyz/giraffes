@@ -73,6 +73,7 @@ import {
   type WakeupKey,
 } from "../domain";
 import { erasePersonLedger, prepareLedgerErasure } from "../ledger/erase";
+import { clearRemoval, removalHash, removalHashes, removalKept } from "../ledger/removal";
 import { d1Ledger, modelCallRow, type Ledger, type LogRow, type OnboardingRoute, type OnboardingStep, type UnaskedStatus } from "../ledger/ledger";
 import { NOTICES, type KeyPageError } from "../notices";
 import { scripted, scriptedConnect, type ScriptedModel, type ScriptStep } from "../model/scripted";
@@ -258,9 +259,23 @@ export class Agent extends DurableObject<Env> {
     });
   }
 
-  /** "stale": a privacy rule covers this event, so nothing of it was stored. */
-  async enqueue(given: InboundEnvelope): Promise<"queued" | "duplicate" | "stale"> {
+  /**
+   * "stale": a privacy rule covers this event, so nothing of it was stored. "unavailable": nothing was stored because a
+   * new chat account's removal record could not be read, and the channel should deliver the event again.
+   */
+  async enqueue(given: InboundEnvelope): Promise<"queued" | "duplicate" | "stale" | "unavailable"> {
     const now = this.#deps.clock.now();
+    if (!this.#erasure() && this.#store.agent() === null) {
+      const kept = await removalKept(this.env.LEDGER, await removalHashes(this.#deps.keys, given.agent), now).catch(() => null);
+      if (kept === null) {
+        diagnostic("removal_check_failed");
+        return "unavailable";
+      }
+      if (kept) {
+        await this.#tellRemoved(given, now);
+        return "stale";
+      }
+    }
     const control = await this.#accountControl(given, now);
     if (control === "handled") return "stale";
     if (this.#erasure()) return "stale";
@@ -561,6 +576,15 @@ export class Agent extends DurableObject<Env> {
     return "handled";
   }
 
+  /** Someone the operator removed erased their account and wrote again: they get the fixed reply, and nothing is stored. */
+  async #tellRemoved({ event, identity, initialLanguage }: InboundEnvelope, now: EpochMs): Promise<void> {
+    if (event.kind === "lifecycle" && event.change === "block") return;
+    await this.#deliverAccountNotice({
+      id: crypto.randomUUID() as OutboxId, to: identity, texts: [NOTICES[initialLanguage ?? CHANNEL_LANGUAGE[identity.channel]].removed],
+      intent: "reply", reply: event.reply, replyOnly: identity.channel === "line",
+    }, now);
+  }
+
   async #runErasure(started: Erasure): Promise<void> {
     try {
       if (started.kind === "receipt") return await this.#sendErasureReceipt(started);
@@ -571,8 +595,9 @@ export class Agent extends DurableObject<Env> {
       if (current?.kind === "starting") {
         const stored = this.#store.box();
         const box = stored && { name: stored.name, host: stored.host, url: stored.url, setup: stored.setup, incarnation: this.#store.boxVolume() };
+        const kept = this.#store.admission().state === "removed" ? { keptRemoval: await removalHash(this.#deps.keys, current.person) } : {};
         current = {
-          ...current, kind: "preparing", box, checkouts: this.#store.checkoutIds(),
+          ...current, ...kept, kind: "preparing", box, checkouts: this.#store.checkoutIds(),
           startedAt: this.#deps.clock.now(), diagnosedAt: this.#deps.clock.now(),
         };
         this.#store.clearForErasure(current);
@@ -600,7 +625,8 @@ export class Agent extends DurableObject<Env> {
       }
       if (current?.kind !== "cleaning") return;
       if (current.ledger.kind === "sweep") {
-        await erasePersonLedger(this.env.LEDGER, current.person, current.boxLedgerKey);
+        const kept = current.keptRemoval === undefined ? null : { hash: current.keptRemoval, at: this.#deps.clock.now() };
+        await erasePersonLedger(this.env.LEDGER, current.person, current.boxLedgerKey, kept);
         current = { ...current, ledger: { ...current.ledger, kind: "detach" } };
         this.ctx.storage.kv.put(ERASE_JOB, current);
       }
@@ -638,7 +664,7 @@ export class Agent extends DurableObject<Env> {
         current = { ...current, box };
         this.ctx.storage.kv.put(ERASE_JOB, current);
       }
-      const { box, boxLedgerKey, billing, id, person, to, language, epoch, reply } = current;
+      const { box, boxLedgerKey, billing, id, person, to, language, epoch, reply, keptRemoval } = current;
       if (billing.kind === "pending") {
         current = this.#noteEraseHold(current, "erase_billing_hold");
         this.ctx.storage.kv.put(ERASE_JOB, current);
@@ -649,7 +675,7 @@ export class Agent extends DurableObject<Env> {
         await this.env.LEDGER.prepare("DELETE FROM boxes WHERE agent_key = ?").bind(boxLedgerKey).run();
       }
       const receipt: Erasure = {
-        kind: "receipt", id, person, to, language, epoch, reply,
+        kind: "receipt", id, person, to, language, epoch, reply, ...(keptRemoval === undefined ? {} : { keptRemoval }),
         expiresAt: (this.#deps.clock.now() + ACCOUNT_RECEIPT_MS) as EpochMs,
         attempted: false, endedSubscription: billing.endedSubscription, stripeRetained: billing.stripeRetained,
         box: box.kind === "none" ? null : box,
@@ -870,7 +896,7 @@ export class Agent extends DurableObject<Env> {
         ...(job.endedSubscription ? [copy.subscriptionEnded] : []),
         copy.stripeRecords,
         ...(job.stripeRetained ? [copy.stripeRetained] : []),
-        copy.return,
+        job.keptRemoval === undefined ? copy.return : copy.keptRemoval,
       ].join("\n\n")],
     }, now);
     if (delivery.kind === "retry" || delivery.kind === "in_doubt") {
@@ -1096,6 +1122,26 @@ export class Agent extends DurableObject<Env> {
       if (retiring !== box) this.#store.applyBox(retiring, null, [], now, "background");
     });
     await this.#armNoLaterThan(now);
+  }
+
+  /**
+   * The operator lets a removed person back: the record an erase kept goes, and a removed account is admitted as at
+   * first contact, or with a beta that needs a code, is new to it again.
+   */
+  async readmit(person: AgentKey): Promise<"readmitted" | "erasing"> {
+    if (this.#erasure()) return "erasing";
+    await clearRemoval(this.env.LEDGER, await removalHashes(this.#deps.keys, person));
+    if (this.#erasure()) return "erasing";
+    const now = this.#deps.clock.now();
+    const a = this.#store.agent();
+    const admit = a !== null && (this.#deps.admission === "open" || a.identity.channel === "dev");
+    this.#store.readmit(admit ? {
+      next: { state: "admitted", seat: STAFF, at: now },
+      change: "consented",
+      ensureCheckin: a.checkinLocal === null ? null : checkinWakeup(now, a.tz, a.checkinLocal),
+    } : null, now);
+    if (admit) await this.#armNoLaterThan(now);
+    return "readmitted";
   }
 
   /**

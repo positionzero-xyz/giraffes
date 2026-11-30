@@ -202,10 +202,10 @@ test("the operator's re-admit lets a removed person who never erased use Giraffe
 
 test("when the kept records can't be read, a new person's first message is refused unstored, and a retry gets in", async () => {
   const model = scripted([chat("Hi.")]);
-  const c = await devChat("5501", { model, at: "2099-11-04T10:00", channel: "telegram" });
+  const c = await devChat("removal-check-down", { model, at: "2099-11-04T10:00" });
   await env.LEDGER.prepare("DROP TABLE IF EXISTS beta_removal").run();
 
-  await expect(c.post("hi")).rejects.toThrow();
+  expect((await c.post("hi")).status).toBe(503);
   expect((await c.snapshot()).agent).toBeNull();
   expect(c.channel.delivered).toEqual([]);
 

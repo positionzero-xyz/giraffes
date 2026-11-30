@@ -935,6 +935,21 @@ describe("a key pasted into the chat", () => {
   });
 
   test.each([
+    "see https://host.example.com:8443/users/@me for my profile",
+    "try http://localhost:3000/search?email=a@b.com now",
+  ])("a link with an @ in its path or query reaches the model and storage whole: %s", async (text) => {
+    const model = scripted([chat("Sure.")]);
+    const c = await devChat("ordinary-link", { model, at: "2099-11-04T10:00" });
+
+    await c.say(text);
+
+    expect(model.calls).toHaveLength(1);
+    expect(model.calls[0].user).toContain(text);
+    expect((await c.snapshot()).turns.map((t) => t.text)).toContain(text);
+    expect(await c.received()).toEqual(["Sure."]);
+  });
+
+  test.each([
     ["sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", true],
     ["abcd-efgh-ijkl-mnop", true],
     ["abcd efgh ijkl mnop", true],

@@ -10,7 +10,7 @@ import { CONSENT_VERSION, type EpochMs } from "../src/domain";
 import { NOTICES } from "../src/notices";
 import { FORGET_TEXT } from "../src/agent/forget-text";
 import {
-  advancePastQuietWindow, chat, devChat, fakeBox, fakeProvider, giveKey, holding, memoryLedger, postTelegramUpdate, scripted,
+  advancePastQuietWindow, chat, devChat, fakeBox, fakeProvider, giveKey, holding, memoryLedger, postTelegramUpdate, scripted, turn,
   type DevChat, type FakeBox, type MemoryLedger,
 } from "./testkit";
 
@@ -140,6 +140,72 @@ describe("photos and PDFs reach the box as content blocks", () => {
     const last = boxTurns(box).at(-1);
     expect(last?.files).toEqual([pdfBlock(PDF)]);
     expect(last?.user).toContain("Person: [PDF] summarise");
+  });
+
+  test("a Telegram photo caption keeps its question but removes the credential before sending or storing it", async () => {
+    const { box, c, ledger } = await boxPerson("7110", "telegram");
+    const fileId = "caption-with-key";
+    const key = "ghp_" + "abcdefghijklmnopqrstuvwx";
+    c.channel.files.set(fileId, { bytes: PHOTO, mime: "image/png" });
+    box.replies.push({ kind: "reply", step: chat("I can help.") });
+    await telegramSays(c, "7110", tgPhoto(fileId, `My key is ${key}, why does it fail?`));
+
+    const request = boxTurns(box).at(-1);
+    expect(request?.files).toEqual([imageBlock(PHOTO)]);
+    expect(JSON.stringify(request).includes(key)).toBe(false);
+    expect(request?.user).toContain("My key is <a key, removed>, why does it fail?");
+    expect(await holding(c.agent, key)).toEqual([]);
+    expect(JSON.stringify(ledger.rows)).not.toContain(key);
+    expect(await c.received()).toEqual([
+      "I can help.\nI removed what looked like a password or key. Chat apps can read messages, so revoke that key at your provider and make a new one.",
+    ]);
+  });
+
+  test("a Telegram PDF caption with a credential gets the Thai removal and revoke notice", async () => {
+    const { box, c } = await boxPerson("7111", "telegram");
+    const fileId = "thai-caption-with-key";
+    const key = "ghp_" + "abcdefghijklmnopqrstuvwx";
+    box.replies.push({ kind: "reply", step: turn({ actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language: "th" }] }) });
+    await c.say("ขอคุยเป็นภาษาไทย");
+    await c.received();
+    c.channel.files.set(fileId, { bytes: PDF, mime: "application/pdf" });
+    box.replies.push({ kind: "reply", step: chat("ช่วยได้ค่ะ") });
+    await telegramSays(c, "7111", {
+      document: { file_id: fileId, mime_type: "application/pdf", file_size: PDF.byteLength },
+      caption: `คีย์ ${key} ใช้ไม่ได้ค่ะ`,
+    });
+
+    const request = boxTurns(box).at(-1);
+    expect(request?.files).toEqual([pdfBlock(PDF)]);
+    expect(JSON.stringify(request).includes(key)).toBe(false);
+    expect(request?.user).toContain("คีย์ <a key, removed> ใช้ไม่ได้ค่ะ");
+    expect(await holding(c.agent, key)).toEqual([]);
+    expect(await c.received()).toEqual([
+      "ช่วยได้ค่ะ\nลบส่วนที่ดูเหมือนรหัสผ่านหรือคีย์ออกแล้วค่ะ แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ",
+    ]);
+  });
+
+  test.each([
+    ["/forget all", "7410"],
+    ["/forget", "7411"],
+    ["/erase", "7412"],
+  ])("a Telegram photo captioned %s keeps earlier chat and fetches the photo", async (caption, user) => {
+    const { box, c } = await boxPerson(user, "telegram");
+    const previous = "This chat should stay in my history.";
+    box.replies.push({ kind: "reply", step: chat("I'll answer that.") });
+    await c.say(previous);
+    await c.received();
+    expect(await holding(c.agent, previous)).not.toEqual([]);
+
+    const fileId = `tg-privacy-caption-${user}`;
+    c.channel.files.set(fileId, { bytes: PHOTO, mime: "image/png" });
+    box.replies.push({ kind: "reply", step: chat("I can see the photo.") });
+    await telegramSays(c, user, tgPhoto(fileId, caption));
+
+    expect(await holding(c.agent, previous)).not.toEqual([]);
+    expect(c.channel.fetched.map((file) => file.id)).toEqual([fileId]);
+    expect(boxTurns(box).at(-1)?.user).toContain(`Person: [photo] ${caption}`);
+    expect(await c.received()).toEqual(["I can see the photo."]);
   });
 
   test("quick messages answered with one reply carry their photo, whichever comes first", async () => {

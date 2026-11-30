@@ -16,6 +16,7 @@ import {
 import { NOTICES } from "../notices";
 import { checkinWakeup, type NewWakeup } from "../policy/schedule";
 import { localDate } from "../policy/time";
+import { commandText } from "./commands";
 import type { Batch } from "./turn";
 
 export const ADMISSION = { caps: { recruit: 40, joiner: 60 }, invitesPerPerson: 5, inviteChecksPerHour: 5, feedbackPerDay: 5 } as const;
@@ -130,9 +131,8 @@ function codeIn(batch: Batch): InviteCode | null {
 
 export function inviteIn(event: AgentEvent): InviteCode | null {
   if (event.kind === "lifecycle") return event.code ?? null;
-  return event.kind === "message"
-    ? parseInviteCode(/^\/join\s+(\S+)$/i.exec(event.text.trim())?.[1] ?? event.text)
-    : null;
+  const input = commandText(event);
+  return input === null ? null : parseInviteCode(/^\/join\s+(\S+)$/i.exec(input.trim())?.[1] ?? input);
 }
 
 /**

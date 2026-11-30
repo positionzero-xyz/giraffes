@@ -1,6 +1,6 @@
 import { diagnostic, operatorAlertChatMigrated, type Diagnostic, type DrainPhase } from "../diagnostics";
 import { DurableObject } from "cloudflare:workers";
-import { draftKey, isBareApiKey, issueTicket, KEY_REMOVED, redactSecrets, seal, type KeyFields } from "../access/key";
+import { draftKey, issueTicket, seal, type KeyFields } from "../access/key";
 import {
   accessOf,
   devLane,
@@ -45,7 +45,7 @@ import {
 import { boxSessionOwner, boxToken, newBoxSetup, signinTicket, signinUrl, type BoxName, type BoxToken } from "../box/names";
 import { CHANNEL_RETRY_MS, makeChannels, whileWorking, type ChannelRegistry } from "../channels/channel";
 import { FILES, type FetchedFile, type TurnFile } from "../channels/files";
-import { commandOf, type Command } from "./commands";
+import { commandOf, commandText, type Command } from "./commands";
 import { loadConfig, OWN_CAP_RANGE_USD, type BillingConfig, type BoxConfig, type Env, type OperatorChat } from "../config";
 import {
   assertNever,
@@ -90,7 +90,8 @@ import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../poli
 import { ADMISSION, consentIn, inviteIn, planAdmission, planOpenAdmission, planReconsent, STAFF, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
 import { COMPACTION, compactionCommit, planCompaction } from "./compaction";
 import { CorrectionOverflow } from "./correct";
-import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, redactExportLinks, type ExportFile } from "./export";
+import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, type ExportFile } from "./export";
+import { withoutSecrets } from "./inbound";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
 import {
   ACCOUNT_COPY, ACCOUNT_RECEIPT_MS, ACCOUNT_RETRY_MS, ACCOUNT_WIPE_GRACE_MS, ACCOUNT_WIPE_RETRY_MAX_MS, CONSENT_CHALLENGE_MS, ERASE_CHALLENGE, ERASE_DIAGNOSTIC_MS, ERASE_JOB, START_CHALLENGE,
@@ -303,7 +304,8 @@ export class Agent extends DurableObject<Env> {
     const before = this.#store.admission();
     const outdated = this.#consentOutdated(before, envelope.identity.channel);
     const awaitingConsent = outdated || (this.#deps.admission === "open" && !first.admit && before.state !== "removed" && !mayspend(before));
-    const privacy = m.kind === "message" && !m.edited && (!awaitingConsent || this.#store.agent()) ? forgetCommandOf(m.text) : null;
+    const input = commandText(m);
+    const privacy = input !== null && (!awaitingConsent || this.#store.agent()) ? forgetCommandOf(input) : null;
     const safe = m.kind === "message" && (privacy || awaitingConsent)
       ? { ...envelope, event: { ...m, text: privacy ? "/forget" : "", quote: undefined, media: undefined, unreadable: undefined } }
       : outdated && m.kind === "lifecycle" && m.code ? { ...envelope, event: { ...m, code: undefined } } : envelope;
@@ -503,7 +505,7 @@ export class Agent extends DurableObject<Env> {
     readonly digest: string;
   }> {
     const { event, identity } = envelope;
-    const remove = event.kind === "message" && !event.edited && event.text.trim().toLowerCase() === "/erase";
+    const remove = commandText(event)?.trim().toLowerCase() === "/erase";
     const erasing = this.#erasure();
     if (erasing) {
       if (remove) await this.#deliverAccountNotice({
@@ -2464,25 +2466,6 @@ const usd = (micro: MicroUsd): string => (micro / 1_000_000).toFixed(2);
 
 function contactRequiresConsent(event: AgentEvent): boolean {
   return event.kind === "message" || event.kind === "choice" || (event.kind === "lifecycle" && event.change === "follow");
-}
-
-function withoutSecrets(envelope: InboundEnvelope): InboundEnvelope {
-  const e = envelope.event;
-  if (e.kind !== "message") return envelope;
-  const command = commandOf(e);
-  const r = command?.kind === "feedback"
-    ? { text: command.submitted ? "/feedback submitted" : "/feedback", found: false as const }
-    : redactSecrets(redactExportLinks(e.text));
-  if (r.found && r.withheld) return { ...envelope, event: { ...e, text: r.text, quote: undefined, redacted: "withheld" } };
-  const quoted = e.quote?.kind === "text" ? redactSecrets(redactExportLinks(e.quote.text)) : null;
-  const quote = quoted && e.quote?.kind === "text" && quoted.text !== e.quote.text ? { ...e.quote, text: quoted.text } : e.quote;
-  if (r.text === e.text && quote === e.quote) return envelope;
-  const redacted = r.found && !e.edited && r.text.trim() === KEY_REMOVED && isBareApiKey(e.text)
-    ? "key_only"
-    : (r.found && r.revoke) || (quoted?.found && quoted.revoke)
-      ? "revoke"
-      : r.found || quoted?.found;
-  return { ...envelope, event: { ...e, text: r.text, ...(quote ? { quote } : {}), ...(redacted ? { redacted } : {}) } };
 }
 
 function longDate(t: EpochMs, tz: TimeZone, lang: Language): string {

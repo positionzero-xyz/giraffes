@@ -32,13 +32,13 @@ export function devChannel(devMode: boolean): ChannelAdapter {
       const { user, text, id, quote, language, file } = parsed.data;
       const at = (parsed.data.at ?? Date.now()) as EpochMs;
       const reply = { token: `dev:${id}`, expiresAt: (at + REPLY_TTL_MS) as EpochMs };
-      const tap = text.startsWith("/tap ");
+      const tap = file === undefined && text.startsWith("/tap ");
       const b = tap ? parseButton(text.slice("/tap ".length).trim()) : null;
       if (tap && !b) return { kind: "accepted", envelopes: [], ignored: 1 };
       const event: ChannelEvent =
-        text === "/block"
+        file === undefined && text === "/block"
           ? { kind: "lifecycle", change: "block", at }
-          : text === "/follow"
+          : file === undefined && text === "/follow"
             ? { kind: "lifecycle", change: "follow", at, reply }
             : b
               ? { kind: "choice", choice: b.choice, at, reply, ...(b.epoch === 0 ? {} : { epoch: b.epoch }) }

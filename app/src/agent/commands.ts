@@ -35,12 +35,17 @@ const KEY: ReadonlyMap<string, Command> = new Map<string, Command>([
   ["/memory next", { kind: "memory_next" }],
 ]);
 
+export function commandText(e: AgentEvent): string | null {
+  return e.kind === "message" && !e.edited && e.media === undefined && e.unreadable === undefined ? e.text : null;
+}
+
 export function commandOf(e: AgentEvent): Command | null {
   if (e.kind !== "message") return null;
   if (e.redacted === "withheld") return { kind: "withheld_secret" };
   if (e.redacted === "key_only") return { kind: "pasted_key" };
-  if (e.edited || e.redacted || e.media !== undefined || e.unreadable !== undefined) return null;
-  const trimmed = e.text.trim();
+  const input = commandText(e);
+  if (input === null || e.redacted) return null;
+  const trimmed = input.trim();
   const feedback = /^\/feedback(?:\s+([\s\S]+))?$/i.exec(trimmed);
   if (feedback) return { kind: "feedback", submitted: feedback[1] !== undefined };
   const text = trimmed.replace(/\s+/g, " ");

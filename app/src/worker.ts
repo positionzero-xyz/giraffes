@@ -5,6 +5,7 @@ import keyPage from "./access/page.html";
 import { readTicket } from "./access/key";
 import type { KeysConfig } from "./access/access";
 import { EXPORT_PATH } from "./agent/export";
+import { withoutSecrets } from "./agent/inbound";
 import { boundedRequestBody } from "./body";
 import { PROVIDER_IDS, PROVIDERS } from "./model/providers";
 import { NOTICES } from "./notices";
@@ -64,7 +65,7 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
     const adapter = makeChannels(config)[channel];
     const received = await adapter.receive(req);
     if (received.kind === "rejected") return new Response(null, { status: received.status });
-    const queued = await Promise.all(received.envelopes.map((e) => agentStub(env, e.agent).enqueue(e)));
+    const queued = await Promise.all(received.envelopes.map((e) => agentStub(env, e.agent).enqueue(withoutSecrets(e))));
     return queued.includes("unavailable") ? new Response(null, { status: 503 }) : new Response("ok");
   }
 

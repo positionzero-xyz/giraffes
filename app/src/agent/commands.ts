@@ -7,8 +7,8 @@ export type Command =
   | { readonly kind: "key_remove" }
   | { readonly kind: "key_cap"; readonly usd: number }
   | { readonly kind: "key_backup"; readonly on: boolean }
-  /** A message code redacted because it looked like an API key; it never reaches a model. */
   | { readonly kind: "pasted_key" }
+  | { readonly kind: "withheld_secret" }
   | { readonly kind: "plan" }
   | { readonly kind: "feedback"; readonly submitted: boolean }
   | { readonly kind: "export" }
@@ -36,12 +36,13 @@ const KEY: ReadonlyMap<string, Command> = new Map<string, Command>([
 ]);
 
 export function commandOf(e: AgentEvent): Command | null {
-  // A caption is about its photo or file, so a photo captioned "status" is not the status command.
-  if (e.kind !== "message" || e.edited || e.media !== undefined || e.unreadable !== undefined) return null;
+  if (e.kind !== "message") return null;
+  if (e.redacted === "withheld") return { kind: "withheld_secret" };
+  if (e.redacted === "key_only") return { kind: "pasted_key" };
+  if (e.edited || e.redacted || e.media !== undefined || e.unreadable !== undefined) return null;
   const trimmed = e.text.trim();
   const feedback = /^\/feedback(?:\s+([\s\S]+))?$/i.exec(trimmed);
   if (feedback) return { kind: "feedback", submitted: feedback[1] !== undefined };
-  if (e.redacted) return { kind: "pasted_key" };
   const text = trimmed.replace(/\s+/g, " ");
   if (/^(?:\/status|status|what's my status|whats my status|my status|สถานะ|เช็คสถานะ)\??$/i.test(text)) return { kind: "status" };
   const lower = text.toLowerCase();

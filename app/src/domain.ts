@@ -86,13 +86,13 @@ export const UNREADABLE = ["voice", "audio", "video", "sticker", "animation", "f
 export type Unreadable = (typeof UNREADABLE)[number];
 
 export type ChannelEvent =
-  /** `redacted`: code removed what looked like an API key before the message was stored. */
+  /** `redacted`: code removed a possible credential, `revoke` one the person should revoke, or withheld the entire message before storage. */
   | {
       readonly kind: "message";
       /** What the person typed; for a photo or file, its caption, or "". */
       readonly text: string;
       readonly reply?: ReplyHandle;
-      readonly redacted?: true;
+      readonly redacted?: true | "revoke" | "key_only" | "withheld";
       readonly edited?: true;
       readonly messageId?: string;
       readonly quote?: MessageQuote;
@@ -110,7 +110,7 @@ export type ChannelEvent =
       readonly code?: InviteCode;
     }
   /** `epoch`: the forget epoch the button was sent in; absent on a button from before buttons carried one, which is epoch 0. */
-  | { readonly kind: "choice"; readonly choice: Choice; readonly at: EpochMs; readonly reply?: ReplyHandle; readonly epoch?: ForgetEpoch };
+  | { readonly kind: "choice"; readonly choice: InboundChoice; readonly at: EpochMs; readonly reply?: ReplyHandle; readonly epoch?: ForgetEpoch };
 
 const SENT: Readonly<Record<MediaRef["kind"] | Unreadable, string>> = {
   photo: "photo", pdf: "PDF", voice: "voice message", audio: "audio", video: "video", sticker: "sticker", animation: "GIF",
@@ -248,10 +248,12 @@ export type Choice =
   | { readonly kind: "backup"; readonly revision: number | null }
   | { readonly kind: "erase" | "start"; readonly challenge: string };
 
+type InboundChoice = Choice | { readonly kind: "obsolete_consent" };
+
 /**
  * Raised only for a material change to the consent message (what is collected, who receives it, why, or the person's
  * rights). A wording fix keeps it. Raising it asks every admitted person to agree again before their next answer, and a
- * button from an older message is not consent to the new one: its tap parses to nothing and is ignored.
+ * button from an older message cannot grant consent.
  */
 export const CONSENT_VERSION = 2;
 
@@ -286,11 +288,14 @@ export function parseChoice(token: string): Choice | null {
 /** A button's data: its choice token, and after a forget the epoch it was sent in, so a tap on an older button can be refused. */
 export const buttonData = (token: string, epoch: ForgetEpoch): string => (epoch === 0 ? token : `${token}@${epoch}`);
 
-export function parseButton(data: string): { readonly choice: Choice; readonly epoch: ForgetEpoch } | null {
+export function parseButton(data: string): { readonly choice: InboundChoice; readonly epoch: ForgetEpoch } | null {
   const m = /^([^@]+)(?:@([1-9]\d{0,15}))?$/.exec(data);
-  const choice = m ? parseChoice(m[1]) : null;
-  const epoch = Number(m?.[2] ?? 0);
-  return m && choice && Number.isSafeInteger(epoch) ? { choice, epoch: epoch as ForgetEpoch } : null;
+  if (!m) return null;
+  const epoch = Number(m[2] ?? 0);
+  if (!Number.isSafeInteger(epoch)) return null;
+  const choice: InboundChoice | null = parseChoice(m[1]) ??
+    (/^(?:c|start:[a-f0-9]{32})$/.test(m[1]) ? { kind: "obsolete_consent" } : null);
+  return choice && { choice, epoch: epoch as ForgetEpoch };
 }
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });

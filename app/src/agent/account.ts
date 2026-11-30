@@ -83,6 +83,8 @@ type ErasureIdentity = {
   readonly language: Language;
   readonly epoch: ForgetEpoch;
   readonly reply?: ReplyHandle;
+  /** The person was removed from the beta, so the erase keeps one record under this hash. */
+  readonly keptRemoval?: string;
   readonly startedAt?: EpochMs;
   readonly diagnosedAt?: EpochMs;
   readonly nextAt?: EpochMs;
@@ -127,6 +129,7 @@ export const ACCOUNT_COPY = {
     stripeRecords: "If you requested a payment link, Stripe may keep checkout records and historical chat account references, even if you didn’t pay. Stripe may also keep required payment records.",
     stripeRetained: "Stripe refused removal of some editable chat account references, so those references remain in Stripe records.",
     return: "To start fresh, send /start and tap the consent button. If you're invited to the beta, send your invite code.",
+    keptRemoval: "You're no longer in the beta, so Giraffe keeps one record for 2 years to keep the removal in place: a code made from your chat account ID. It can't be turned back into the ID and holds none of your messages.",
   },
   th: {
     confirm: "หยุดใช้ Giraffe และลบข้อมูลบัญชีของคุณอย่างถาวรไหม การเตือน งาน และการเชื่อมต่อ AI จะหยุด หากคุณเป็นเจ้าของแพ็กเกจแบบชำระเงิน แพ็กเกจและสิทธิ์ที่แชร์จะสิ้นสุด ประวัติการชำระเงินและข้อมูลสำรองของผู้ให้บริการอาจยังคงอยู่",
@@ -140,5 +143,6 @@ export const ACCOUNT_COPY = {
     stripeRecords: "หากคุณเคยขอลิงก์ชำระเงิน Stripe อาจเก็บบันทึกการเปิดหน้าชำระเงินและข้อมูลอ้างอิงบัญชีแชตเดิม แม้ว่าคุณจะไม่ได้ชำระเงิน และอาจเก็บบันทึกการชำระเงินที่จำเป็น",
     stripeRetained: "Stripe ปฏิเสธการลบข้อมูลอ้างอิงบัญชีแชตบางส่วนที่แก้ไขได้ ข้อมูลเหล่านั้นจึงยังคงอยู่ในบันทึกของ Stripe",
     return: "หากต้องการเริ่มใหม่ ให้ส่ง /start แล้วกดยินยอม หากได้รับเชิญเข้าร่วมรุ่นทดลอง ให้ส่งรหัสเชิญ",
+    keptRemoval: "คุณไม่ได้อยู่ในรุ่นทดลองแล้ว Giraffe จึงเก็บบันทึกไว้ 1 รายการเป็นเวลา 2 ปีเพื่อให้การนำออกยังมีผล คือรหัสที่แปลงมาจาก ID บัญชีแชตของคุณ ซึ่งแปลงกลับเป็น ID ไม่ได้ และไม่มีข้อความของคุณ",
   },
 } satisfies Record<Language, Readonly<Record<string, string>>>;

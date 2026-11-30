@@ -424,7 +424,7 @@ async function seeded(user: string, opts: { readonly box?: boolean; readonly ext
 }
 
 describe("/forget all", () => {
-  test("clears the chat and every saved item, erases the box last, and sends one receipt", async () => {
+  test("clears the chat and saved content, erases the box last, and sends one receipt", async () => {
     const { c, box } = await seeded("fa-box", { box: true });
     expect((await holding(c.agent, MARKER)).length).toBeGreaterThan(5);
 

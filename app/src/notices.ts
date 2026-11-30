@@ -132,6 +132,9 @@ export type Notices = {
   readonly keyCapSet: (capUsd: string) => string;
   readonly keyCapRange: (minUsd: string, maxUsd: string) => string;
   readonly pastedKey: (link: string | null) => string;
+  readonly pastedSecret: string;
+  readonly revokeKey: string;
+  readonly withheldSecret: string;
   readonly undoReport: (cancelled: number, restored: number, notes: number) => string;
   readonly undoNone: string;
   readonly retryNone: string;
@@ -183,6 +186,8 @@ const keySpendEn = (spentUsd: string, capUsd: string, approximate: boolean) => `
 const keySpendTh = (spentUsd: string, capUsd: string, approximate: boolean) => `เดือนนี้ใช้ไป ${approximate ? "ประมาณ " : ""}$${spentUsd} จากวงเงิน $${capUsd}`;
 const keyBackupEn = (backup: boolean) => (backup ? "It backs up your Claude plan." : "It isn't used while your Claude plan is connected. Send /key backup on to change that.");
 const keyBackupTh = (backup: boolean) => (backup ? "key นี้เป็นตัวสำรองของ Claude ค่ะ" : "ระหว่างที่เชื่อม Claude อยู่ จะไม่ใช้ key นี้ค่ะ ส่ง /key backup on ถ้าอยากให้ใช้เป็นตัวสำรอง");
+const revokeKeyEn = "Chat apps can read messages, so revoke that key at your provider and make a new one.";
+const revokeKeyTh = "แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ";
 
 const en: Notices = {
   dateLocale: "en-GB",
@@ -382,9 +387,12 @@ If you're 20 or older and agree to this use of your data, including sensitive de
   keyCapRange: (min, max) => `The limit must be between $${min} and $${max}, such as /key cap 10.`,
   pastedKey: (link) =>
     [
-      "That looked like an API key, so I removed it from our chat history. Chat apps can read messages, so revoke that key at your provider and make a new one.",
+      `That looked like an API key, so I removed it from our chat history. ${revokeKeyEn}`,
       ...(link ? [`Add the new key on this page instead, never in the chat:\n${link}`] : []),
     ].join("\n"),
+  pastedSecret: "I removed what looked like a password or key.",
+  revokeKey: revokeKeyEn,
+  withheldSecret: "I left this message out because it may contain a password or key. Please send it again without the credential.",
   undoReport: (cancelled, restored, notes) => {
     const parts: string[] = [];
     if (cancelled > 0) parts.push(`cancelled ${cancelled} reminder${cancelled === 1 ? "" : "s"}`);
@@ -625,9 +633,12 @@ ${link}`,
   keyCapRange: (min, max) => `วงเงินต้องอยู่ระหว่าง $${min} ถึง $${max} ค่ะ เช่น /key cap 10`,
   pastedKey: (link) =>
     [
-      "ข้อความนั้นดูเหมือน API key เลยลบออกจากประวัติแชตแล้วค่ะ แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ",
+      `ข้อความนั้นดูเหมือน API key เลยลบออกจากประวัติแชตแล้วค่ะ ${revokeKeyTh}`,
       ...(link ? [`แล้วใส่ key ใหม่ที่หน้านี้แทน อย่าส่งในแชตนะคะ\n${link}`] : []),
     ].join("\n"),
+  pastedSecret: "ลบส่วนที่ดูเหมือนรหัสผ่านหรือคีย์ออกแล้วค่ะ",
+  revokeKey: revokeKeyTh,
+  withheldSecret: "ข้ามข้อความนี้เพราะอาจมีรหัสผ่านหรือคีย์ค่ะ ช่วยส่งข้อความใหม่โดยไม่ใส่รหัสผ่านหรือคีย์นะคะ",
   undoReport: (cancelled, restored, notes) => {
     const parts: string[] = [];
     if (cancelled > 0) parts.push(`ยกเลิก ${cancelled} เตือน`);

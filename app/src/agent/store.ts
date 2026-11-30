@@ -1013,6 +1013,14 @@ export class AgentStore {
     });
   }
 
+  readmit(admitted: AdmissionCommit | null, now: EpochMs): void {
+    this.tx(() => {
+      if (this.admission().state !== "removed") return;
+      if (admitted) this.writeAdmission(admitted, now);
+      else this.sql.exec("DELETE FROM admission");
+    });
+  }
+
   turnContext(
     limitTurns: number,
     limitNotes: number,
@@ -1960,7 +1968,7 @@ export class AgentStore {
       }
       if (
         event.kind !== "message" ||
-        event.redacted === true ||
+        event.redacted !== undefined ||
         typeof event.text !== "string" ||
         event.unreadable !== undefined ||
         (event.text.trim().length === 0 && event.media === undefined) ||
@@ -3029,7 +3037,8 @@ export class AgentStore {
     this.sql.exec("DELETE FROM task_fact");
     this.sql.exec("DELETE FROM task");
     this.sql.exec("UPDATE outbox SET task_id = NULL");
-    for (const setting of [1, 2, 3]) this.resetSetting(setting);
+    // Keep the person's language so the receipt and future replies use it.
+    for (const setting of [2, 3]) this.resetSetting(setting);
   }
 
   /** Deletes exactly the numbered items of the current list, each with every copy that exists because of it. False when a number isn't on it. */

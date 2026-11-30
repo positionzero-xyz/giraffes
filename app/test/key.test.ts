@@ -660,6 +660,8 @@ describe("a key pasted into the chat", () => {
   const awsSecretParts = ["Qz7xP2mK9vL4", "/nB8wR3tY6uI1", "+oE5aS0dF7gH2jK"];
   const webhookPath = ["T0FAKE0001", "B0FAKE0002", "Zq8rT4vW1xY6aB3cD9eF2gH"];
   const appGroups = ["wqzk", "rbtm", "hlvn", "pxjd"];
+  const accessToken = "7f3a9c2e" + "1b8d4f6a";
+  const bareKey = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE";
 
   test.each([
     ["pem", "here is the server key\n", pemLines.join("\n"), "\nplease check", pemLines],
@@ -736,6 +738,10 @@ describe("a key pasted into the chat", () => {
     }
   });
 
+  const revoke = "Chat apps can read messages, so revoke that key at your provider and make a new one.";
+  const thaiRemoved = "ลบส่วนที่ดูเหมือนรหัสผ่านหรือคีย์ออกแล้วค่ะ";
+  const thaiRevoke = "แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ";
+
   test("cleans both the message and its quoted text and appends just one notice in Thai", async () => {
     const model = scripted([
       { kind: "output", value: { actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language: "th" }], tasks: [], about: "" } },
@@ -751,7 +757,7 @@ describe("a key pasted into the chat", () => {
       quote: { kind: "text", text: `PEM: ${pemLines.join("\n")}`, at: c.clock.now() },
     });
 
-    expect(await c.received()).toEqual(["ช่วยได้ค่ะ\nลบส่วนที่ดูเหมือนรหัสผ่านหรือคีย์ออกแล้วค่ะ"]);
+    expect(await c.received()).toEqual([`ช่วยได้ค่ะ\n${thaiRemoved} ${thaiRevoke}`]);
     expect(model.calls[1].user).toContain(`JWT: ${KEY_REMOVED}, ช่วยด้วยค่ะ`);
     expect(model.calls[1].user).toContain(`PEM: ${KEY_REMOVED}`);
     const stored = await doDump(c.agent);
@@ -761,23 +767,28 @@ describe("a key pasted into the chat", () => {
     }
   });
 
-  const revoke = "Chat apps can read messages, so revoke that key at your provider and make a new one.";
-
   test.each([
-    ["github", providerKey, `${NOTICE.pastedSecret} ${revoke}`],
-    ["slack", slackToken, `${NOTICE.pastedSecret} ${revoke}`],
-    ["anthropic", "sk-ant-" + "localonly8240Xv92Kp", `${NOTICE.pastedSecret} ${revoke}`],
-    ["jwt", jwtParts.join("."), NOTICE.pastedSecret],
-    ["aws-key-id", awsKeyId, NOTICE.pastedSecret],
-  ] as const)("a %s credential inside a sentence is removed, and only a provider key adds the advice to revoke it", async (_id, value, notice) => {
+    ["github", "my key is ", providerKey, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["slack", "my key is ", slackToken, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["anthropic", "my key is ", "sk-ant-" + "localonly8240Xv92Kp", ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["pem", "here is the server key\n", pemLines.join("\n"), "\nwhy does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["app-password", "my app password is ", appGroups.join("-"), ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["access-token", "my access token: ", accessToken, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["long-token", "my key is ", bareKey, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["labelled-password", "password: ", "LongAlpha1234", ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["jwt", "my key is ", jwtParts.join("."), ", why does it fail?", NOTICE.pastedSecret],
+    ["aws-key-id", "my key is ", awsKeyId, ", why does it fail?", NOTICE.pastedSecret],
+    ["database-link", "connect with postgres://admin:", "Zq7Kp2/mW4xL9", "@db.example.test:5432/app, why does it fail?", NOTICE.pastedSecret],
+  ] as const)("a %s credential inside a sentence is removed, and the notice says whether to revoke it", async (_id, before, value, after, notice) => {
     const model = scripted([chat("I can help.")]);
     const c = await devChat("embedded-credential", { model, at: "2099-11-04T10:00" });
 
-    await c.say(`my key is ${value}, why does it fail?`);
+    await c.say(before + value + after);
 
     expect(await c.received()).toEqual([`I can help.\n${notice}`]);
-    expect(model.calls[0].user).toContain(`my key is ${KEY_REMOVED}, why does it fail?`);
-    expect(await doDump(c.agent)).not.toContain(value);
+    expect(model.calls[0].user).toContain(before + KEY_REMOVED + after);
+    const stored = await doDump(c.agent);
+    for (const line of value.split("\n")) expect(stored).not.toContain(line);
   });
 
   test("a provider key in the quoted message also brings the revoke advice", async () => {
@@ -799,21 +810,29 @@ describe("a key pasted into the chat", () => {
     expect(await c.received()).toEqual([`${NOTICE.failed}\n${NOTICE.pastedSecret} ${revoke}`]);
   });
 
-  test("in Thai, a provider key inside a sentence gets main's Thai revoke advice", async () => {
+  test.each([
+    ["github", "คีย์ ", providerKey, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["pem", "คีย์เซิร์ฟเวอร์\n", pemLines.join("\n"), "\nใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["app-password", "รหัสผ่านแอป ", appGroups.join("-"), " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["access-token", "access token: ", accessToken, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["long-token", "คีย์ ", bareKey, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["labelled-password", "รหัสผ่าน: ", "LongAlpha1234", " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["database-link", "ต่อฐานข้อมูลไม่ได้ mysql://root:", "Zq7Kp2#mW4xL9", "@10.0.0.5/app ช่วยด้วย", thaiRemoved],
+  ] as const)("in Thai, a %s credential inside a sentence gets the Thai notice, with the revoke advice where it applies", async (_id, before, value, after, notice) => {
     const model = scripted([
       { kind: "output", value: { actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language: "th" }], tasks: [], about: "" } },
       chat("ช่วยได้ค่ะ"),
     ]);
-    const c = await devChat("thai-provider-key", { model, at: "2099-11-04T10:00" });
+    const c = await devChat("thai-embedded-credential", { model, at: "2099-11-04T10:00" });
     await c.say("ขอคุยเป็นภาษาไทย");
     await c.received();
 
-    await c.say(`คีย์ ${providerKey} ใช้ไม่ได้ค่ะ`);
+    await c.say(before + value + after);
 
-    expect(await c.received()).toEqual([
-      "ช่วยได้ค่ะ\nลบส่วนที่ดูเหมือนรหัสผ่านหรือคีย์ออกแล้วค่ะ แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ",
-    ]);
-    expect(await doDump(c.agent)).not.toContain(providerKey);
+    expect(await c.received()).toEqual([`ช่วยได้ค่ะ\n${notice}`]);
+    expect(model.calls[1].user).toContain(before + KEY_REMOVED + after);
+    const stored = await doDump(c.agent);
+    for (const line of value.split("\n")) expect(stored).not.toContain(line);
   });
 
   test.each([
@@ -1034,10 +1053,8 @@ describe("a key pasted into the chat", () => {
     expect(redactSecrets(`password:${" ".repeat(32)}${token}`).found).toBe(false);
   });
 
-  const bareKey = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE";
-
   test.each([".", ":", "=", "/", "@"])("redacts a bare key followed by %s", (punctuation) => {
-    expect(redactSecrets(`${bareKey}${punctuation}`)).toEqual({ text: `${KEY_REMOVED}${punctuation}`, found: true });
+    expect(redactSecrets(`${bareKey}${punctuation}`)).toEqual({ text: `${KEY_REMOVED}${punctuation}`, found: true, revoke: true });
   });
 
   test.each([`${bareKey}.com`, `a.${bareKey}.b`, `https://h/${bareKey}/x`, `${bareKey}/path`])("keeps a host or path intact: %s", (text) => {
@@ -1045,7 +1062,7 @@ describe("a key pasted into the chat", () => {
   });
 
   test("an explicit app-password label wins over following prose, while ordinary prose stays intact", () => {
-    expect(redactSecrets("My app password is abcd efgh ijkl mnop keep it private.")).toEqual({ text: `My app password is ${KEY_REMOVED} keep it private.`, found: true });
+    expect(redactSecrets("My app password is abcd efgh ijkl mnop keep it private.")).toEqual({ text: `My app password is ${KEY_REMOVED} keep it private.`, found: true, revoke: true });
     expect(redactSecrets("They both read each page.")).toEqual({ text: "They both read each page.", found: false });
   });
 

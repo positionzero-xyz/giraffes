@@ -1075,6 +1075,26 @@ describe("a key pasted into the chat", () => {
     });
   });
 
+  test.each([34, 36])("preserves the next sentence after an incomplete %i-character AWS value", (length) => {
+    const value = awsSecretParts.join("").slice(0, length);
+    const sentence = "Please help me read this.";
+    const input = `AWS_SECRET_ACCESS_KEY=${value}\n${sentence}`;
+    expect(redactSecrets(input).text.split("\n")[1]).toBe(sentence);
+  });
+
+  test.each([
+    ["คีย์ลับ AWS: ", "\n", "\nช่วยตรวจการตั้งค่านี้ให้หน่อยได้ไหม"],
+    ["AWS_SECRET_ACCESS_KEY=", "\n> ", "\n> Can you read the original message?"],
+    ["secret key: ", "\n", "\nWhich account owns this sample?"],
+  ])("removes the entire wrapped secret after %s", (label, wrap, question) => {
+    const [first, ...rest] = awsSecretParts;
+    expect(redactSecrets(`${label}${first}${wrap}${rest.join("")}${question}`)).toEqual({
+      text: `${label}${KEY_REMOVED}${question}`,
+      found: true,
+      revoke: true,
+    });
+  });
+
   test.each([".", ":", "=", "/", "@"])("redacts a bare key followed by %s", (punctuation) => {
     expect(redactSecrets(`${bareKey}${punctuation}`)).toEqual({ text: `${KEY_REMOVED}${punctuation}`, found: true, revoke: true });
   });

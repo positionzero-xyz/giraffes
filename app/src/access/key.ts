@@ -230,7 +230,21 @@ const KNOWN_FORMAT = new RegExp(
   ].join("|"),
   "g",
 );
-const AWS_SECRET = new RegExp(String.raw`(?<=${AWS_LABEL}["']?)[A-Za-z0-9/+=]{40,}`, "gi");
+/** A chat app or email can wrap the value onto the next lines; `=` there is only padding, so `DEBUG=true` is not a part. */
+const AWS_SECRET = new RegExp(
+  String.raw`(?<=${AWS_LABEL}["']?)[A-Za-z0-9/+=]*(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9/+]+=*(?![A-Za-z0-9/+=_-]))*`,
+  "gi",
+);
+
+/** Every AWS secret is 40 characters, so the parts are joined until they have them and whatever follows is kept. */
+function awsSecret(span: string): string | null {
+  let length = 0;
+  for (const part of span.matchAll(/[A-Za-z0-9/+=]+/g)) {
+    length += part[0].length;
+    if (length >= 40) return KEY_REMOVED + span.slice(part.index + part[0].length);
+  }
+  return null;
+}
 const STRUCTURED_FRAGMENT = new RegExp(String.raw`${PEM_MARKER}|${JWT_HEADER}`);
 /** Not after a slash, dot or @, so a link's path, a host name or an address is left alone; after = or : it counts. */
 const LONG_TOKEN = /(?<![A-Za-z0-9_\-/.@])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-]|[/=:@.][A-Za-z0-9_-])/g;
@@ -389,7 +403,11 @@ export function redactSecrets(text: string): RedactedText {
       if (m.startsWith("-----BEGIN ") || BARE_PROVIDER_KEY.test(m)) revoke = true;
       return secret(KEY_REMOVED, m);
     })
-    .replace(AWS_SECRET, (m) => ((revoke = true), secret(KEY_REMOVED, m)));
+    .replace(AWS_SECRET, (m) => {
+      const removed = awsSecret(m);
+      if (removed !== null) revoke = true;
+      return secret(removed, m);
+    });
   if (STRUCTURED_FRAGMENT.test(structured)) return { text: KEY_REMOVED, found: true, withheld: true };
 
   const out = structured

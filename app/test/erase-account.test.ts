@@ -127,6 +127,43 @@ test("a Telegram reply in a restarted account omits a quote from before the eras
   model.assertDone();
 });
 
+test("Telegram accepts the first message after consent within the same second and drops an older update", async () => {
+  const user = 10610;
+  const privateChat = { id: user, type: "private" };
+  const model = scripted([chat("Your first reply.")]);
+  const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+  const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
+  await runInDurableObject(stub, (agent) => agent.withDeps({ firstContactConsent: true }));
+  await c.say("/start");
+  const consent = c.channel.delivered.at(-1)?.button;
+  if (!consent) throw new Error("missing consent button");
+
+  const consentSecond = Math.floor(c.clock.now() / 1000);
+  c.clock.set((consentSecond * 1000 + 500) as EpochMs);
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ ok: true }));
+  try {
+    expect((await postTelegramUpdate({
+      update_id: 500,
+      callback_query: { id: "tap", message: { chat: privateChat }, data: consent.data },
+    })).status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
+  await c.settle();
+  await c.received();
+
+  for (const [update_id, text] of [[499, "Before consent"], [501, "After consent"]] as const) {
+    expect((await postTelegramUpdate({ update_id, message: { chat: privateChat, date: consentSecond, text } })).status).toBe(200);
+  }
+  advancePastQuietWindow(c.clock, "After consent", (consentSecond * 1000) as EpochMs);
+  await c.settle();
+  expect(await c.received()).toEqual(["Your first reply."]);
+  expect(model.calls[0]?.user).toContain("After consent");
+  expect(model.calls[0]?.user).not.toContain("Before consent");
+  model.assertDone();
+});
+
 test("an old image erases the workspace but leaves sign-in, so account erasure stays pending", async () => {
   const user = "erase-with-box";
   const volume = "00000000-0000-4000-8000-000000000002";

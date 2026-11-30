@@ -2898,7 +2898,6 @@ export class AgentStore {
       .filter((r) => {
         const event = fromJson<AgentEvent>(r.payload);
         if (!agent || event.kind === "wakeup" || event.kind === "checkin") return true;
-        // A forget that replaces an open list keeps ordinary messages already waiting behind the hold, while new arrivals still use the new cutoff.
         if (keepHeld && event.kind === "message" && !event.edited && event.optionEpoch === undefined &&
             commandOf(event) === null && !event.text.trimStart().startsWith("/")) return false;
         return coveredByForget({ agent: agent.key, identity: agent.identity, key: r.event_key, receivedAt: r.received_at, event }, next);
@@ -2949,7 +2948,7 @@ export class AgentStore {
       case "start":
       case "all":
         if (order === null) throw new Error("a /forget message has no place in its provider's order");
-        this.begin(order, now, f?.phase === "review");
+        this.begin(order, now, f?.phase === "review" || f?.phase === "erase");
         this.clearChat();
         this.keepReply(reply);
         if (cmd.kind === "all") {

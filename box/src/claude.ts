@@ -219,16 +219,16 @@ export const isSessionId = (v: string): boolean => SESSION_ID.test(v);
  */
 export function deleteSessionTranscripts(configDir: string, sessionIds: readonly string[]): boolean {
   const projects = join(configDir, "projects");
-  // Claude Code saves images under <tmp>/claude on Windows and <tmp>/claude-<uid> elsewhere.
-  const imageRoots = readdirSync(tmpdir(), { withFileTypes: true })
-    .filter((e) => e.isDirectory() && /^claude(-\d+)?$/.test(e.name))
-    .map((e) => join(tmpdir(), e.name));
   let deleted = true;
   for (const id of new Set(sessionIds.filter(isSessionId))) {
     try {
       for (const project of readdirSync(projects, { withFileTypes: true })) {
         if (project.isDirectory()) rmSync(join(projects, project.name, `${id}.jsonl`), { force: true });
       }
+      // Claude Code saves images under <tmp>/claude on Windows and <tmp>/claude-<uid> elsewhere.
+      const imageRoots = readdirSync(tmpdir(), { withFileTypes: true })
+        .filter((e) => e.isDirectory() && /^claude(-\d+)?$/.test(e.name))
+        .map((e) => join(tmpdir(), e.name));
       for (const images of imageRoots) {
         for (const project of readdirSync(images, { withFileTypes: true })) {
           if (project.isDirectory()) rmSync(join(images, project.name, id), { recursive: true, force: true });

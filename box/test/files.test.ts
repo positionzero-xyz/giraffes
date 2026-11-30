@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 import { createBox } from "../src/server.ts";
 import { startMock, type RunningMock } from "./mock.ts";
 
@@ -14,7 +15,31 @@ const TOKEN = "b-files-test-token-0123456789abcdefghijklmnop";
 const APPEND = "You are Giraffe, a personal assistant.";
 const REMEMBER = { name: "remember", description: "Remember a fact.", inputSchema: { type: "object", properties: { note: { type: "string" } }, required: ["note"] } };
 
-const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("BOX-PHOTO-MARKER-5e1d")]);
+/** A real 2x2 PNG, because the CLI decodes every image and sends a note in place of one it can't read. */
+function png(marker: string): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(2, 0);
+  header.writeUInt32BE(2, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.from([0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 255, 255, 0]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("tEXt", Buffer.from(`Comment\0${marker}`, "latin1")),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+const PHOTO_MARKER = "BOX-PHOTO-MARKER-5e1d";
+const PNG = png(PHOTO_MARKER);
 const PDF = Buffer.from("%PDF-1.4\nBOX-PDF-MARKER-0b7c\n%%EOF");
 const image = { type: "image", media_type: "image/png", data: PNG.toString("base64") };
 const document = { type: "document", media_type: "application/pdf", data: PDF.toString("base64") };
@@ -23,8 +48,9 @@ const dir = mkdtempSync(join(tmpdir(), "box-files-"));
 const script = join(dir, "script.json");
 const dumps = join(dir, "dumps");
 const stateDir = join(dir, "state");
+const scratch = join(dir, "tmp");
 mkdirSync(stateDir, { recursive: true });
-const server = createBox({ token: TOKEN, cli: [CLI], sessionFile: join(dir, ".giraffe-session"), home: join(dir, "home"), configDir: join(dir, "config"), scratchDirs: [join(dir, "tmp")], stateFile: join(stateDir, "erase.json") });
+const server = createBox({ token: TOKEN, cli: [CLI], sessionFile: join(dir, ".giraffe-session"), home: join(dir, "home"), configDir: join(dir, "config"), scratchDirs: [scratch], stateFile: join(stateDir, "erase.json") });
 let mock: RunningMock | undefined;
 let base = "";
 
@@ -59,6 +85,9 @@ describe("files on an agent turn through the real Claude Code CLI", { skip: exis
     writeFileSync(script, JSON.stringify({ calls: [], text: "" }));
     mkdirSync(dumps);
     mock = await startMock(join(dir, "mock.log"), dumps, script);
+    // On the box the system temp folder is one of the erase's scratch folders; here the CLI's temp is the test's.
+    mkdirSync(scratch, { recursive: true });
+    Object.assign(process.env, { TMPDIR: scratch, TEMP: scratch, TMP: scratch });
     Object.assign(process.env, { CLAUDE_CONFIG_DIR: join(dir, "config"), ANTHROPIC_BASE_URL: `http://127.0.0.1:${mock.port}`, ANTHROPIC_API_KEY: "sk-ant-api03-mock-not-a-key" });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -80,8 +109,22 @@ describe("files on an agent turn through the real Claude Code CLI", { skip: exis
       ["image", "base64", "image/png", image.data],
       ["document", "base64", "application/pdf", document.data],
     ]);
-    assert.equal(blocks.at(-1)?.type, "text");
-    assert.match(blocks.at(-1)?.text ?? "", /what are these\?/);
+    assert.ok(blocks.slice(2).some((b) => b.type === "text" && /what are these\?/.test(b.text ?? "")), JSON.stringify(blocks.slice(2)));
+  });
+
+  it("removes a session's saved images along with its transcript when the Worker rolls the session", async () => {
+    writeFileSync(script, JSON.stringify({ calls: [], text: "A giraffe." }));
+    const marker = "BOX-ROLL-MARKER-77aa";
+    const first = await post("agent/files", body("New\nPerson: [photo]", [{ ...image, data: png(marker).toString("base64") }]));
+    assert.equal(first.status, 200);
+    assert.ok(filesHolding(scratch, marker).length > 0, "the CLI keeps a copy of the photo in its temp folder");
+
+    writeFileSync(script, JSON.stringify({ calls: [], text: "Rolled." }));
+    const rolled = await post("agent", { ...body("New\nPerson: hi", []), files: undefined });
+    assert.equal(rolled.status, 200);
+    assert.notEqual(rolled.body.session.id, first.body.session.id);
+    assert.deepEqual(filesHolding(scratch, marker), []);
+    assert.deepEqual(filesHolding(join(dir, "config"), png(marker).toString("base64")), []);
   });
 
   it("refuses files it would not pass on", async () => {
@@ -101,16 +144,17 @@ describe("files on an agent turn through the real Claude Code CLI", { skip: exis
     writeFileSync(script, JSON.stringify({ calls: [], text: "A giraffe." }));
     const r = await post("agent/files", body("New\nPerson: [photo]", [image]));
     assert.equal(r.status, 200);
-    // The box's own folders, and the temp folders the box gives each CLI run; the mock API's dumps are the far side.
-    const cliTemp = readdirSync(tmpdir()).filter((name) => /^(claude-cwd-|giraffe-tools-)/.test(name)).map((name) => join(tmpdir(), name));
-    const roots = [join(dir, "config"), join(dir, "home"), join(dir, "tmp"), stateDir, join(dir, ".giraffe-session"), ...cliTemp].filter(existsSync);
-    const before = roots.flatMap((root) => filesHolding(root, image.data));
+    // Everything on the box's side; the mock API's dumps and log are the far side of the wire.
+    const roots = [join(dir, "config"), join(dir, "home"), scratch, stateDir, join(dir, ".giraffe-session")];
+    const copies = () => roots.flatMap((root) => [...filesHolding(root, image.data), ...filesHolding(root, PHOTO_MARKER)]);
+    const before = copies();
     assert.ok(before.some((path) => path.endsWith(`${r.body.session.id}.jsonl`)), `the transcript should hold the photo: ${before.join(", ")}`);
-    assert.ok(before.every((path) => path.startsWith(join(dir, "config"))), `only the transcript may hold it: ${before.join(", ")}`);
+    const swept = [join(dir, "config"), scratch];
+    assert.ok(before.every((path) => swept.some((root) => path.startsWith(root))), `every copy is in a folder the erase empties: ${before.join(", ")}`);
 
     const erased = await post("erase", { epoch: 1 });
     assert.equal(erased.status, 200);
-    assert.deepEqual(roots.flatMap((root) => filesHolding(root, image.data)), []);
+    assert.deepEqual(copies(), []);
     assert.deepEqual(roots.flatMap((root) => filesHolding(root, document.data)), []);
   });
 });

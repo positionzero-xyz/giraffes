@@ -206,9 +206,9 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
     }
   }
 
-  async function agent(req: IncomingMessage, res: ServerResponse, once = false): Promise<void> {
+  async function agent(req: IncomingMessage, res: ServerResponse, once = false, files = false): Promise<void> {
     const arrivedAfter = erasesStarted;
-    const parsed = readAgentRequest(await readJson(req), once);
+    const parsed = readAgentRequest(await readJson(req), once, files);
     if (!parsed) return sendJson(res, 400, { error: "bad_request" });
     const abandoned = new AbortController();
     res.on("close", () => {
@@ -327,6 +327,7 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
     ["POST /parse", withBearer(parse)],
     ["POST /agent", withBearer(agent)],
     ["POST /agent/once", withBearer((req, res) => agent(req, res, true))],
+    ["POST /agent/files", withBearer((req, res) => agent(req, res, false, true))],
     ["POST /erase", withBearer(erase)],
     ["GET /signin", (_, res) => void res.writeHead(200, PAGE_HEADERS).end(PAGE)],
     ["POST /signin/start", withTicket((ticket, _, res) => signinStart(ticket, res))],

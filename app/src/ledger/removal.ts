@@ -27,14 +27,16 @@ export function removalHashes(keys: KeysConfig, person: AgentKey): Promise<strin
 
 export type KeptRemoval = { readonly hash: string; readonly at: EpochMs };
 
-export function keepRemoval(db: D1Database, kept: KeptRemoval): D1PreparedStatement[] {
-  return [
-    db.prepare("DELETE FROM beta_removal WHERE kept_until <= ?1").bind(kept.at),
-    db.prepare(
-      `INSERT INTO beta_removal (account_hash, kept_until) VALUES (?1, ?2)
-       ON CONFLICT (account_hash) DO UPDATE SET kept_until = MAX(kept_until, excluded.kept_until)`,
-    ).bind(kept.hash, kept.at + REMOVAL_KEPT_MS),
-  ];
+export function keepRemoval(db: D1Database, kept: KeptRemoval): D1PreparedStatement {
+  return db.prepare(
+    `INSERT INTO beta_removal (account_hash, kept_until) VALUES (?1, ?2)
+     ON CONFLICT (account_hash) DO UPDATE SET kept_until = MAX(kept_until, excluded.kept_until)`,
+  ).bind(kept.hash, kept.at + REMOVAL_KEPT_MS);
+}
+
+/** The hourly cron deletes each record within the hour after its end; until then the lookup already ignores it. */
+export async function pruneRemovals(db: D1Database, now: EpochMs): Promise<void> {
+  await db.prepare("DELETE FROM beta_removal WHERE kept_until <= ?1").bind(now).run();
 }
 
 const list = (hashes: readonly string[], from: number) => hashes.map((_, i) => `?${i + from}`).join(", ");

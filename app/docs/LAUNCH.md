@@ -52,7 +52,7 @@ Every key people save is sealed under `KEY_SECRET`, and each sealed key records 
 1. `npx wrangler secret put KEY_SECRET_PREVIOUS` with the current value.
 2. `npx wrangler secret put KEY_SECRET` with a new value of 32 or more random characters.
 3. Each key opens with the previous secret on its next use and is resealed with the new one in the same step. Leave `KEY_SECRET_PREVIOUS` set until every person has used their assistant at least once; a key nobody used since is still sealed with the old secret.
-4. `npx wrangler secret delete KEY_SECRET_PREVIOUS`.
+4. `npx wrangler secret delete KEY_SECRET_PREVIOUS`. This also ends every beta removal kept after an erase under the old secret, since that record is a hash under it and can't be resealed: those people can start again. If `SELECT COUNT(*) FROM beta_removal` isn't 0, wait until the rows made before step 2 have lapsed (two years after their erase), or accept that.
 
 If a key won't open (the secret was changed without step 1, or deleted), it is marked unreadable together with the fingerprint of the secrets configured at that moment, and the person is told once a day to enter it again. Configure the right secret again, as `KEY_SECRET` or as `KEY_SECRET_PREVIOUS`, and every such key is tried again on its next use, because the configured fingerprint changed.
 

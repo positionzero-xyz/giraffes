@@ -48,6 +48,6 @@ export async function erasePersonLedger(
     query(`DELETE FROM billing_seat WHERE agent_key = ?1 OR subscription_id IN (${ownedSubscriptions})`),
     query("DELETE FROM billing_duplicate WHERE owner_key = ?1"),
     query("DELETE FROM billing_subscription WHERE owner_key = ?1"),
-    ...(kept ? keepRemoval(db, kept) : []),
+    ...(kept ? [keepRemoval(db, kept)] : []),
   ]);
 }

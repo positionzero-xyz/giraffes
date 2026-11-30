@@ -16,6 +16,7 @@ import { privacyPage } from "./privacy";
 import { loadConfig, type Config, type Env } from "./config";
 import { CHANNEL_IDS, parseWakeupKey, personAgentKey, type AgentKey, type ChannelId, type EpochMs } from "./domain";
 import { d1Ledger, type Ledger } from "./ledger/ledger";
+import { pruneRemovals } from "./ledger/removal";
 import { LINE_QUOTA, alertsDue, quotaAlert, type LineQuotaKind, type QuotaReading } from "./policy/quota";
 import { utcMonth } from "./policy/time";
 
@@ -43,6 +44,7 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    await pruneRemovals(env.LEDGER, controller.scheduledTime as EpochMs).catch(() => diagnostic("removal_prune_failed"));
     try {
       const config = loadConfig(env);
       if (config.line) await checkLineQuota(config, config.line.accessToken, env, controller.scheduledTime as EpochMs);

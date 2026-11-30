@@ -1,8 +1,10 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { createExecutionContext, createScheduledController, env, runInDurableObject, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { expect, test } from "vitest";
+import worker from "../src/worker";
+import type { Env } from "../src/config";
 import { parseButton, parseInviteCode, type EpochMs, type InviteCode } from "../src/domain";
 import { NOTICES } from "../src/notices";
-import { chat, devChat, scripted, type DevChat } from "./testkit";
+import { chat, devChat, scripted, TEST_KEY_SECRET, TEST_KEYS, type DevChat } from "./testkit";
 
 const KEPT_EN =
   "You're no longer in the beta, so Giraffe keeps one record for 2 years to keep the removal in place: a code made from your chat account ID. It can't be turned back into the ID and holds none of your messages.";
@@ -134,9 +136,11 @@ test("a removed person's erase receipt names the one record kept, in Thai", asyn
   await c.remove();
 
   const receipt = await erase(c);
+  await c.say("สวัสดีอีกครั้ง");
 
   expect(receipt).toContain(KEPT_TH);
   expect(receipt).not.toContain("หากต้องการเริ่มใหม่");
+  expect(c.channel.delivered.at(-1)?.text).toBe(NOTICES.th.removed);
 });
 
 test("a person who was never removed gets the usual receipt and no record is kept", async () => {
@@ -212,4 +216,90 @@ test("when the kept records can't be read, a new person's first message is refus
   await env.LEDGER.prepare("CREATE TABLE beta_removal (account_hash TEXT PRIMARY KEY, kept_until INTEGER NOT NULL)").run();
   await c.say("hi");
   expect(c.channel.delivered.at(-1)?.text).toBe("Hi.");
+});
+
+test("the hourly job deletes a kept record once its 2 years end, not before", async () => {
+  const c = await devChat("removed-pruned", { model: scripted([chat("Hi.")]), at: "2099-11-04T10:00" });
+  await c.say("hi");
+  await c.remove();
+  await erase(c);
+  const [row] = await keptRows();
+  const keptUntil = Number(row.kept_until);
+  const hourly = async (at: number) => {
+    const ctx = createExecutionContext();
+    await (worker as ExportedHandler<Env>).scheduled!(createScheduledController({ scheduledTime: new Date(at) }), env as Env, ctx);
+    await waitOnExecutionContext(ctx);
+  };
+
+  await hourly(keptUntil - 1);
+  expect(await keptRows()).toHaveLength(1);
+  await hourly(keptUntil);
+  expect(await keptRows()).toEqual([]);
+});
+
+test("a record kept before a KEY_SECRET rotation still counts and is cleared while the old secret is KEY_SECRET_PREVIOUS", async () => {
+  const c = await devChat("removed-rotation", { model: scripted([chat("Hi.")]), at: "2099-11-04T10:00" });
+  await c.say("hi");
+  await c.remove();
+  await erase(c);
+  const rotated = { ...TEST_KEYS, secrets: { current: "another-key-secret-abcdefghijklmnopqrs", previous: TEST_KEY_SECRET } };
+  const after = await devChat("removed-rotation", { model: scripted([chat("Welcome back.")]), at: "2099-11-04T10:10", keys: rotated });
+
+  await after.say("hello again");
+  expect(after.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
+  expect((await after.snapshot()).agent).toBeNull();
+
+  expect(await env.AGENT.get(env.AGENT.idFromName(after.agent)).readmit(after.agent)).toBe("readmitted");
+  expect(await keptRows()).toEqual([]);
+});
+
+test("a dev run without KEY_SECRET still keeps the removal after an erase", async () => {
+  const model = scripted([chat("Hi."), chat("Welcome back.")]);
+  const c = await devChat("removed-no-secret", { model, at: "2099-11-04T10:00", keys: { on: false, defaultCapMicro: TEST_KEYS.defaultCapMicro } });
+  await c.say("hi");
+  await c.remove();
+  await erase(c);
+
+  await c.say("hello again");
+
+  expect(c.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
+  expect(model.calls).toHaveLength(1);
+});
+
+test("if the record can't be written, a removed person's erase waits and retries, and re-admit waits for it", async () => {
+  const c = await devChat("removed-erase-hold", { model: scripted([chat("Hi.")]), at: "2099-11-04T10:00" });
+  await c.say("hi");
+  await c.remove();
+  await env.LEDGER.prepare("DROP TABLE beta_removal").run();
+  later(c);
+  await c.say("/erase");
+  const confirm = c.channel.delivered.at(-1)?.button;
+  if (!confirm) throw new Error("erase confirmation is missing");
+  await press(c, confirm.data);
+
+  expect(c.channel.delivered.at(-1)?.text).not.toContain("deleted your live Giraffe data");
+  const readmit = await SELF.fetch("https://agent.test/dev/readmit", { method: "POST", body: JSON.stringify({ agent: c.agent }) });
+  expect(readmit.status).toBe(409);
+
+  await env.LEDGER.prepare("CREATE TABLE beta_removal (account_hash TEXT PRIMARY KEY, kept_until INTEGER NOT NULL)").run();
+  await c.advanceTo("2099-11-04T10:15");
+
+  expect(c.channel.delivered.at(-1)?.text).toContain(KEPT_EN);
+  expect(await keptRows()).toHaveLength(1);
+});
+
+test("in a beta that needs a code, a re-admitted person who never erased gets back in with an invite code", async () => {
+  const model = scripted([chat("Hi."), chat("Welcome back.")]);
+  const c = await devChat("4402", { model, at: "2099-11-04T10:00", admission: "beta", channel: "telegram" });
+  await askForConsent(c);
+  await join(c, `/join ${await mint("K7P3QZ")}`);
+  await c.say("hello");
+  await c.remove();
+
+  expect(await env.AGENT.get(env.AGENT.idFromName(c.agent)).readmit(c.agent)).toBe("readmitted");
+  await join(c, `/join ${await mint("M4R8TW")}`);
+  await c.say("are you back?");
+
+  expect((await c.snapshot()).admission.state).toBe("admitted");
+  expect(c.channel.delivered.at(-1)?.text).toBe("Welcome back.");
 });

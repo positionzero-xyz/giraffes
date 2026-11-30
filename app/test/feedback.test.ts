@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import { ADMISSION } from "../src/agent/admission";
 import { d1Ledger } from "../src/ledger/ledger";
 import { NOTICES } from "../src/notices";
-import { chat, devChat, local, memoryLedger, scripted, scriptedChannel } from "./testkit";
+import { chat, devChat, local, memoryLedger, NOTICE_URL, scripted, scriptedChannel } from "./testkit";
 
 const at = "2099-11-04T10:00";
 const fakeKey = "sk-fake-feedback-fixture";
@@ -31,8 +31,8 @@ describe("/feedback", () => {
       "INSERT INTO invite_code (code, cohort, half, issuer, created_at) VALUES ('FEED23', 'recruit', 'intl_telegram', 'operator', 0)",
     ).run();
     await c.say("/join FEED23");
-    await c.tap("c");
-    expect(await c.received()).toEqual([NOTICES.en.privacy, NOTICES.en.welcome]);
+    await c.tap("c2");
+    expect(await c.received()).toEqual([NOTICES.en.privacy(NOTICE_URL), NOTICES.en.welcome]);
 
     const receivedAt = local("2099-11-04T09:59");
     await c.say(`/feedback ${text}\nKey: ${fakeKey}`, { at: receivedAt });
@@ -83,6 +83,7 @@ describe("/feedback", () => {
   test("thanks a Thai speaker in Thai without calling a model", async () => {
     const model = scripted([]);
     const c = await devChat("feedback-thai", { at, model, channel: "line" });
+    await c.consent();
 
     await c.say("/feedback แจ้งเตือนมาช้า");
 
@@ -97,6 +98,7 @@ describe("/feedback", () => {
     const model = scripted([]);
     const ledger = memoryLedger();
     const c = await devChat("7392", { at, model, channel, ledger });
+    await c.consent();
 
     await c.say(command);
 

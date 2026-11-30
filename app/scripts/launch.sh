@@ -19,6 +19,24 @@ put() {
 }
 has() { printf '%s' "$existing" | grep -q "\"name\": *\"$1\""; }
 put_once() { if has "$1"; then printf '   kept %s\n' "$1"; else put "$1" "$2"; fi; }
+privacy_secrets() {
+  local controller contact
+  if [ "$dry" = 1 ]; then
+    put PRIVACY_CONTROLLER dry
+    put PRIVACY_CONTACT dry
+    return
+  fi
+  if ! has PRIVACY_CONTROLLER; then
+    read -r -p "Operator's legal name and address as shown on the privacy notice: " controller
+    if [ -z "$controller" ]; then echo "Operator's legal name and address are required." >&2; return 1; fi
+    put PRIVACY_CONTROLLER "$controller"
+  fi
+  if ! has PRIVACY_CONTACT; then
+    read -r -p "Email for privacy requests as shown on the privacy notice: " contact
+    if [ -z "$contact" ]; then echo "A privacy contact email is required." >&2; return 1; fi
+    put PRIVACY_CONTACT "$contact"
+  fi
+}
 need() { command -v "$1" >/dev/null || { echo "$1 is not installed: $2" >&2; exit 1; }; }
 
 need node "https://nodejs.org"
@@ -73,6 +91,11 @@ run fly auth docker
 if [ $dry = 1 ]; then image="registry.fly.io/$images:<sha>"; echo "   would push $image"; else image=$("$repo/box/push.sh" "$images" | tail -1); fi
 echo "   image $image"
 
+if [ $dry = 0 ] && existing=$(npx wrangler secret list 2>/dev/null); then
+  say "Privacy notice (set before deploying, since this version won't start without it)"
+  privacy_secrets
+fi
+
 say "Deploy"
 if [ $dry = 1 ]; then url="https://giraffes.<you>.workers.dev"; echo "   would run: npx wrangler deploy"; else
   url=$(npx wrangler deploy 2>&1 | tee /dev/stderr | grep -oE 'https://[a-z0-9.-]+\.workers\.dev' | head -1)
@@ -83,6 +106,7 @@ say "Secrets"
 if [ $dry = 1 ]; then existing="[]"; else existing=$(npx wrangler secret list 2>/dev/null || echo "[]"); fi
 put_once KEY_SECRET "$(random)"
 put PUBLIC_URL "$url"
+privacy_secrets
 if has FLY_API_TOKEN || [ $dry = 1 ]; then put_once FLY_API_TOKEN dry; else put FLY_API_TOKEN "$(fly tokens create org --org "$org" --name giraffes-worker --expiry 8760h)"; fi
 put_once BOX_SECRET "$(random)"
 put_once BOX_HOST fly

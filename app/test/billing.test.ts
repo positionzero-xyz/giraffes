@@ -867,6 +867,7 @@ describe("checkout and the portal", () => {
       body: { ok: false, error_code: 400, description: "Bad Request: chat not found" } },
   ] as const)("a customer's own $channel reply fails without blocking them", async ({ channel, user, url, body }) => {
     const c = await devChat(user, { channel, model: scripted([]), at: "2099-11-04T10:00" });
+    await c.consent();
     const customer = channel === "line" ? lineChannel({ channelSecret: "fake", accessToken: "fake" })
       : telegramChannel({ botToken: "123:abc", webhookSecret: "fake" });
     await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (agent) => {
@@ -880,7 +881,7 @@ describe("checkout and the portal", () => {
       await c.say("/plan");
       expect(fetch).toHaveBeenCalledTimes(1);
       expect((await c.snapshot()).agent?.status).toBe("active");
-      expect((await c.snapshot()).outbox).toEqual([expect.objectContaining({ status: "dropped" })]);
+      expect((await c.snapshot()).outbox.at(-1)).toMatchObject({ status: "dropped" });
       expect(c.logs("lifecycle").map((event) => event.change)).not.toContain("block");
     } finally {
       fetch.mockRestore();

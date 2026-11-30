@@ -219,29 +219,37 @@ export const proposalId = (task: TaskId, version: number): ProposalId => `${task
  */
 export type Choice =
   | { readonly kind: "accept"; readonly proposal: ProposalId }
-  | { readonly kind: "consent" }
+  | { readonly kind: "consent"; readonly version: typeof CONSENT_VERSION; readonly invite?: InviteCode }
   | { readonly kind: "backup"; readonly revision: number | null }
   | { readonly kind: "erase" | "start"; readonly challenge: string };
 
-/** "a:7.1", "c" or "b:3": short enough for Telegram's 64-byte callback_data and a LINE postback. */
+/**
+ * Raised whenever the consent message changes, so a button from an older message is not consent to the new one.
+ * Its tap parses to nothing and is ignored.
+ */
+export const CONSENT_VERSION = 2;
+
+/** "a:7.1", "c2" or "b:3": short enough for Telegram's 64-byte callback_data and a LINE postback. */
 export function choiceToken(c: Choice): string {
   switch (c.kind) {
     case "accept":
       return `a:${c.proposal}`;
     case "consent":
-      return "c";
+      return `c${CONSENT_VERSION}`;
     case "backup":
       return c.revision === null ? "b" : `b:${c.revision}`;
     case "erase":
-    case "start":
       return `${c.kind}:${c.challenge}`;
+    case "start":
+      return `s${CONSENT_VERSION}:${c.challenge}`;
   }
 }
 
 export function parseChoice(token: string): Choice | null {
-  const account = /^(erase|start):([a-f0-9]{32})$/.exec(token);
+  const account = /^(erase|s\d+):([a-f0-9]{32})$/.exec(token);
+  if (account && account[1] !== "erase" && account[1] !== `s${CONSENT_VERSION}`) return null;
   if (account) return { kind: account[1] === "erase" ? "erase" : "start", challenge: account[2] };
-  if (token === "c") return { kind: "consent" };
+  if (token === `c${CONSENT_VERSION}`) return { kind: "consent", version: CONSENT_VERSION };
   if (token === "b") return { kind: "backup", revision: null };
   const backup = /^b:(\d{1,9})$/.exec(token);
   if (backup) return { kind: "backup", revision: Number(backup[1]) };

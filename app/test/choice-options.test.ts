@@ -250,6 +250,7 @@ describe("choice options from the model", () => {
     const chosen = "เลือกวันเสาร์ที่สองของเดือนนี้";
     const model = scripted([turn({ actions: [send("Which day?")], options: ["Saturday", chosen] }), chat("Booked.")]);
     const c = await devChat("777000222", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     await c.say("when can we meet?");
     expect(await c.received()).toEqual(["Which day?"]);
 
@@ -291,6 +292,7 @@ test("a Telegram tap after /forget ignores erased options and accepts new ones",
     chat("Booked."),
   ]);
   const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+  await c.consent();
   const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
   const seen = stubFetch(() => Response.json({ ok: true, result: true }));
   const adapter = telegram();

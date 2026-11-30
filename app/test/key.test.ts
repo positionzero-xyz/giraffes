@@ -101,6 +101,7 @@ describe("entering a key on the page", () => {
     const c = await devChat("U00000000000000000000000000000a04", {
       model: null, provider, at: "2099-11-04T23:00", channel: "line",
     });
+    await c.consent();
     expect((await submit(await keyLink(c))).status).toBe(200);
     await c.settle();
     await c.received();

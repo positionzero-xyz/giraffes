@@ -19,6 +19,7 @@ test.each([
 ])("status reports a signed-out Claude box and this month's box turns in $lang", async ({ lang, user, state, turns, allowance }) => {
   const box = fakeBox({ signedIn: true });
   const c = await devChat(user, { model: null, at: AT, box: box.deps, channel: channel(lang) });
+  await c.consent();
   await c.say("/claude");
   await c.received();
 
@@ -43,6 +44,7 @@ test.each([
   { lang: "th" as const, user: "status-key-th", keyLine: "API key: OpenCode Go, claude-haiku-5-5, ลงท้ายด้วย 6789", spend: "เดือนนี้ใช้ไป $1.23 จากวงเงิน $5.00" },
 ])("status reports a key's provider, model, spend, and cap in $lang", async ({ lang, user, keyLine, spend }) => {
   const c = await devChat(user, { model: null, at: AT, channel: channel(lang) });
+  await c.consent();
   await c.say("status");
   await c.received();
   await giveKey(c.agent);
@@ -65,6 +67,7 @@ test.each([
 ])("status reports a Claude plan with a backup key in $lang", async ({ lang, user, plan, backup }) => {
   const box = fakeBox({ signedIn: true });
   const c = await devChat(user, { model: null, at: AT, box: box.deps, channel: channel(lang) });
+  await c.consent();
   await c.say("/claude");
   await c.received();
   await giveKey(c.agent, { backup: true });
@@ -80,6 +83,7 @@ test.each([
   { lang: "th" as const, user: "status-none-th", text: "ยังไม่ได้เชื่อม AI อะไรไว้เลยค่ะ ส่ง /claude เพื่อเชื่อมแพ็กเกจ Claude หรือ /key เพื่อใส่ API key" },
 ])("status says when nothing is connected in $lang", async ({ lang, user, text }) => {
   const c = await devChat(user, { model: null, at: AT, channel: channel(lang) });
+  await c.consent();
   await c.say("my status?");
   expect(await c.received()).toEqual([text]);
 });
@@ -90,6 +94,7 @@ test.each([
 ])("a plain-language status question needs no model call in $lang", async ({ lang, user, ask, answer }) => {
   const model = scripted([]);
   const c = await devChat(user, { model, at: AT, channel: channel(lang) });
+  await c.consent();
   await c.say(ask);
   const [text] = await c.received();
   expect(text).toContain(answer);

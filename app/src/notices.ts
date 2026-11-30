@@ -71,7 +71,7 @@ export type Notices = {
   readonly planExpired: string;
   readonly acceptButton: string;
   readonly consentButton: string;
-  readonly privacy: string;
+  readonly privacy: (noticeUrl: string) => string;
   readonly welcome: string;
   readonly waitlist: Readonly<Record<WaitlistReason, string>>;
   readonly alreadyIn: string;
@@ -289,9 +289,12 @@ ${link}`,
   planChanged: "(That plan has changed since, so I didn't accept it. Tap Accept on the newest one.)",
   planExpired: "(That plan is more than 2 days old, so I didn't start it. Ask me again if you still want it.)",
   acceptButton: "Accept plan",
-  consentButton: "I'm 18+ and agree",
-  privacy:
-    "Before we start: I keep our chat and the notes I make about you so I can help you over time. Nobody else reads them. You can ask me to forget a note, or send /erase to stop and delete your account. You need to be 18 or over. Tap the button to agree.",
+  consentButton: "I'm 20+ and agree",
+  privacy: (notice) => `Before we start, Giraffe keeps your chat and saves notes, reminders and tasks to help you. To answer, Giraffe sends your messages and relevant saved information to the AI provider you connect or the one your plan includes. That provider is outside Thailand. LINE or Telegram carries your messages.
+
+Giraffe's operator logs keep your chat ID, times, counts, costs and service status. Chat text stays out of those logs. Read the privacy notice: ${notice}
+
+If you're 20 or older and agree to this use of your data, including sensitive details you choose to share, tap below. Send /erase anytime to stop and delete your account.`,
   welcome: "You're in. Tell me what you'd like a hand with. I may send a morning check-in when I have AI access and something useful to share.",
   waitlist: {
     no_code: "Hi! I'm in a small invite-only beta for now. If you have an invite code, send it here.",
@@ -527,9 +530,12 @@ ${link}`,
   planChanged: "(แผนนั้นเปลี่ยนไปแล้ว เลยยังไม่ได้รับไว้ค่ะ กดยอมรับที่แผนล่าสุดได้เลยนะคะ)",
   planExpired: "(แผนนั้นเก่าเกิน 2 วันแล้ว เลยยังไม่ได้เริ่มค่ะ ถ้ายังอยากได้ บอกอีกครั้งได้เลยนะคะ)",
   acceptButton: "ยอมรับแผนนี้",
-  consentButton: "อายุ 18+ และยอมรับ",
-  privacy:
-    "ก่อนเริ่มนะคะ: เราจะเก็บแชตและโน้ตเกี่ยวกับคุณไว้เพื่อช่วยคุณได้ต่อเนื่อง ไม่มีใครอื่นอ่าน ขอให้ลืมโน้ตเรื่องไหนก็ได้ หรือส่ง /erase เพื่อหยุดและลบข้อมูลบัญชีของคุณ ต้องมีอายุ 18 ปีขึ้นไป กดปุ่มด้านล่างเพื่อยอมรับค่ะ",
+  consentButton: "อายุ 20+ และยอมรับ",
+  privacy: (notice) => `ก่อนเริ่ม Giraffe เก็บแชตและบันทึกโน้ต การเตือน และงานไว้เพื่อช่วยคุณ เวลาตอบ Giraffe จะส่งข้อความและข้อมูลที่เกี่ยวข้องไปยังผู้ให้บริการ AI ที่คุณเชื่อมไว้หรือที่รวมในแพ็กเกจ ซึ่งอยู่ต่างประเทศ ส่วน LINE หรือ Telegram รับส่งข้อความของคุณ
+
+บันทึกการใช้งานของ Giraffe เก็บไอดีแชต เวลา จำนวนครั้ง ค่าใช้จ่าย และสถานะการใช้บริการ โดยไม่เก็บเนื้อหาแชต อ่านประกาศความเป็นส่วนตัว: ${notice}
+
+ถ้าอายุ 20 ปีขึ้นไปและยินยอมให้ใช้ข้อมูลตามนี้ รวมถึงข้อมูลอ่อนไหวที่คุณเลือกบอก กดปุ่มด้านล่างได้เลยค่ะ ส่ง /erase ได้ทุกเมื่อเพื่อหยุดใช้และลบบัญชี`,
   welcome: "เข้าร่วมรุ่นทดลองแล้วค่ะ อยากให้ช่วยเรื่องไหนบอกได้เลย ถ้าใช้ AI ได้และมีเรื่องที่น่าบอก อาจทักไปตอนเช้านะคะ",
   waitlist: {
     no_code: "สวัสดีค่ะ ตอนนี้เปิดให้ใช้เฉพาะคนที่ได้รับเชิญก่อน ถ้ามีรหัสเชิญ ส่งมาที่นี่ได้เลยค่ะ",

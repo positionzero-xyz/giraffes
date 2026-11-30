@@ -140,6 +140,7 @@ describe("replies after a forget", () => {
       chat("Can you clarify?"), chat("I need more context."), chat("I remember the new message."),
     ]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     expect(await say(c, `Remember this: ${MARKER}`)).toEqual([oldText]);
     const originalDate = c.clock.now() / 1000;
     const [page] = await say(c, "/forget");
@@ -180,8 +181,9 @@ describe("replies after a forget", () => {
     const model = scripted([chat(MARKER), chat("Can you clarify?")]);
     const c = await devChat("forget-line-quote", {
       model, at: "2099-11-04T10:00", channel: "line",
-      deliveries: [{ kind: "sent", providerMessages: [{ id, position: 0 }] }],
+      deliveries: [{ kind: "sent" }, { kind: "sent", providerMessages: [{ id, position: 0 }] }],
     });
+    await c.consent();
     expect(await say(c, "What should I remember?")).toEqual([MARKER]);
     expect(await sql(c, "SELECT id FROM line_message")).toEqual([{ id }]);
 
@@ -216,6 +218,7 @@ describe("replies after a forget", () => {
       chat("That list is gone now."),
     ]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     expect(await say(c, `Remember this: ${MARKER}`)).toEqual([`I saved ${MARKER}.`]);
 
     const [page] = await say(c, "/forget");
@@ -273,6 +276,7 @@ describe("replies after a forget", () => {
       chat("That list is gone now."),
     ]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     expect(await say(c, `Remember this: ${MARKER}`)).toEqual([`I saved ${MARKER}.`]);
 
     const [page] = await say(c, "/forget");
@@ -327,6 +331,7 @@ describe("replies after a forget", () => {
       chat("Still need more context."),
     ]);
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     expect(await say(c, `Remember this: ${MARKER}`)).toEqual([`I saved ${MARKER}.`]);
 
     const [page] = await say(c, "/forget");
@@ -498,6 +503,49 @@ describe("the box erase", () => {
     box.replies.push({ kind: "reply", step: chat("Sorry for the wait.") });
     await c.advanceTo("2099-11-04T12:00");
     expect(await c.received()).toEqual([receipt(), "Sorry for the wait."]);
+  });
+
+  test.each(["all", "reopen"])("answers a message held during box erase after a second forget (%s)", async (kind) => {
+    const box = fakeBox({ signedIn: true, volume: VOLUME });
+    const c = await devChat(`held-during-erase-${kind}`, { model: scripted([]), at: "2099-11-04T10:00", box: box.deps });
+    await say(c, "/claude");
+    box.replies.push({ kind: "reply", step: chat(`I heard ${MARKER}.`) });
+    expect(await say(c, `I said ${MARKER}.`)).toEqual([`I heard ${MARKER}.`]);
+    expect(await holding(c.agent, MARKER)).toContain("inbox.payload");
+
+    box.eraseSteps.push(...Array.from({ length: 30 }, () => "fail" as const));
+    const [page] = await say(c, "/forget");
+    expect(await say(c, `/forget ${codeOf(page)} done`)).toEqual([]);
+    expect(await sql(c, "SELECT phase FROM forget")).toEqual([{ phase: "erase" }]);
+
+    const message = "Are you there?";
+    c.clock.set((c.clock.now() + 1000) as EpochMs);
+    const held = { id: "held-during-erase", at: c.clock.now() };
+    await c.say(message, held);
+    expect(await c.received()).toEqual([en.held]);
+
+    if (kind === "all") {
+      expect(await say(c, "/forget all")).toEqual([]);
+    } else {
+      const [replacement] = await say(c, "/forget");
+      expect(await say(c, `/forget ${codeOf(replacement)} done`)).toEqual([]);
+    }
+    expect(box.parses).toHaveLength(1);
+
+    box.eraseSteps.length = 0;
+    const answer = "Sorry for the wait.";
+    box.replies.push({ kind: "reply", step: chat(answer) });
+    await c.advanceTo("2099-11-04T12:00");
+    expect(await c.received()).toEqual([receipt({ deleted: [[], kind === "all" ? "all" : []] }), answer]);
+    expect(box.parses).toHaveLength(2);
+    expect(box.parses[1].user).toContain(message);
+    expect(box.parses[1].agent?.session).toBeNull();
+    expect(JSON.stringify(box.parses[1]).toLowerCase()).not.toContain(MARKER);
+    expect(await holding(c.agent, MARKER)).toEqual([]);
+
+    await c.say(message, held);
+    expect(await c.received()).toEqual([]);
+    expect(box.parses).toHaveLength(2);
   });
 
   test("a box image without erase stays pending", async () => {
@@ -819,6 +867,7 @@ function channelOf(outcome: (msg: OutboundMessage, now: EpochMs) => Delivery): C
 /** The person's first message is a /forget status, which makes their agent without a model, so a test can set them up after. */
 async function onChannel(user: string, channel: "line" | "telegram", adapter: ChannelAdapter & { reset(): void }) {
   const c = await devChat(user, { model: scripted([]), at: "2099-11-04T10:00", channel });
+  await c.consent();
   await runInDurableObject<Agent, void>(stubOf(c.agent), (a) => a.withDeps({ channels: { line: adapter, telegram: adapter, dev: adapter } }));
   const identity: Identity = { channel, channelUserId: user };
   let n = 0;

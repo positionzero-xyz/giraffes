@@ -7,6 +7,7 @@ import type { CheckoutId, StripeReply } from "../src/billing/stripe";
 import { parseInviteCode, personAgentKey, type EpochMs } from "../src/domain";
 import { type SubscriptionId } from "../src/billing/plan";
 import { d1Ledger } from "../src/ledger/ledger";
+import { NOTICES } from "../src/notices";
 import { advancePastQuietWindow, billingOn, chat, devChat, fakeBox, hold, postTelegramUpdate, scripted } from "./testkit";
 
 test("a confirmed account erase clears private state and requires a fresh decision to return", async () => {
@@ -53,12 +54,12 @@ test("a confirmed account erase clears private state and requires a fresh decisi
 
   await c.tap(confirm.data);
   expect(await stub.billingEvent({ id: "late_old", owner: c.agent, subscription: "sub_old" as SubscriptionId })).toBe("ignored");
-  await c.tap("c");
+  await c.say("/tap c");
   expect((await c.snapshot()).agent).toBeNull();
   await c.say("Do you still have my old facts?");
   expect(model.calls).toHaveLength(1);
   const start = c.channel.delivered.at(-1)?.button;
-  expect(start?.label).toBe("Start");
+  expect(start?.label).toBe(NOTICES.en.consentButton);
   if (!start) throw new Error("fresh consent is missing");
   await c.tap(start.data);
   expect(await stub.billingEvent({ id: "late_after_restart", owner: c.agent, subscription: "sub_old" as SubscriptionId })).toBe("ignored");
@@ -88,8 +89,9 @@ test("an old model reply and messages while deletion is pending never reach the 
 test("a Telegram reply in a restarted account omits a quote from before the erase", async () => {
   const user = 10510;
   const oldText = "Your old private fact.";
-  const model = scripted([chat(oldText), chat("Welcome back."), chat("Can you clarify?")]);
+  const model = scripted([chat(oldText), chat("Can you clarify?")]);
   const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+  await c.consent();
   await c.say("Tell me my private fact.");
   expect(await c.received()).toEqual([oldText]);
   const originalDate = c.clock.now() / 1000;
@@ -120,8 +122,8 @@ test("a Telegram reply in a restarted account omits a quote from before the eras
   })).status).toBe(200);
   advancePastQuietWindow(c.clock, "What did you mean by this?", c.clock.now());
   await c.settle();
-  expect(model.calls[2].user).toContain("Person: What did you mean by this?");
-  expect(model.calls[2].user).not.toContain(oldText);
+  expect(model.calls[1].user).toContain("Person: What did you mean by this?");
+  expect(model.calls[1].user).not.toContain(oldText);
   model.assertDone();
 });
 
@@ -352,13 +354,13 @@ test("the fresh consent button preserves the beta invite from a start link", asy
 
   await c.event({ kind: "lifecycle", change: "follow", code, at: c.clock.now() });
   const start = c.channel.delivered.at(-1)?.button;
-  expect(start?.label).toBe("Start");
+  expect(start?.label).toBe(NOTICES.en.consentButton);
   expect(c.channel.delivered.at(-1)?.text).not.toMatch(/start (a new account|fresh)/i);
   if (!start) throw new Error("fresh consent is missing");
   expect((await c.snapshot()).agent).toBeNull();
   await c.tap(start.data);
 
-  expect((await c.snapshot()).admission).toMatchObject({ state: "consenting", code });
+  expect((await c.snapshot()).admission).toMatchObject({ state: "admitted", seat: { code } });
   expect(c.model.calls).toHaveLength(0);
 });
 

@@ -1,4 +1,5 @@
 import type { EpochMs, ForgetEpoch, InboundEnvelope } from "../domain";
+import { CHAT_COMMANDS } from "./commands";
 
 /**
  * Where an event sits in its provider's own order. `seq` orders events that share one `at`: Telegram's update_id within
@@ -73,7 +74,7 @@ export function newForgetCode(): string {
 
 export function forgetCommandOf(text: string): ForgetCommand | null {
   const words = text.trim().split(/\s+/);
-  if (words[0]?.toLowerCase() !== "/forget") return null;
+  if (words[0]?.toLowerCase() !== CHAT_COMMANDS.forget) return null;
   const rest = words.slice(1);
   const one = rest.length === 1 ? rest[0].toLowerCase() : null;
   if (one === "all" || one === "next" || one === "status") return { kind: one };

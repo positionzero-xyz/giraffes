@@ -189,7 +189,8 @@ describe("the Durable Object is the one record of the chat for the box session",
     expect(first.user).toContain("Person: hi, I live in Chiang Mai");
     expect(first.user).toContain("You: From your key.");
     expect(first.user).toContain("Person: now on my plan");
-    expect(first.append).toBe(`${AGENT_SYSTEM}\n\n## Memory\n- Lives in Chiang Mai.`);
+    expect(first.append.startsWith(AGENT_SYSTEM)).toBe(true);
+    expect(first.append.split("\n\n## Memory\n")[1]).toBe("- Lives in Chiang Mai.");
     expect(first.user).not.toContain("Memory");
     expect(provider.seen.filter((s) => (s.body.messages as { content: string }[])[0].content !== COMPACTION_SYSTEM)).toHaveLength(1);
   });
@@ -230,7 +231,8 @@ describe("the Durable Object is the one record of the chat for the box session",
     await c.say("again");
     expect(await c.received()).toEqual(["Hi.", "Again."]);
     for (const p of box.parses) {
-      expect(p.agent?.append).toBe(AGENT_SYSTEM);
+      expect(p.agent?.append.startsWith(AGENT_SYSTEM)).toBe(true);
+      expect(p.agent?.append).not.toContain("## Memory");
       expect(p.user).not.toContain("Memory");
       expect(p.agent?.fresh).not.toContain("Memory");
     }
@@ -256,7 +258,8 @@ describe("the Durable Object is the one record of the chat for the box session",
     const changed = lastBox(box);
     expect(changed.resumed).toBe(true);
     expect(changed.user).toContain(`${MEMORY_UPDATE}\n- Allergic to peanuts.\n- Loves durian.`);
-    expect(changed.append).toBe(`${AGENT_SYSTEM}\n\n## Memory\n- Allergic to peanuts.\n- Loves durian.`);
+    expect(changed.append.startsWith(AGENT_SYSTEM)).toBe(true);
+    expect(changed.append.split("\n\n## Memory\n")[1]).toBe("- Allergic to peanuts.\n- Loves durian.");
     expect(changed.fresh).not.toContain("Memory");
 
     box.replies.push({ kind: "reply", step: chat("Sure.") });

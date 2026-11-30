@@ -16,6 +16,11 @@ export const RETENTION_DAYS = {
   boxDiskCopies: Math.max(...HOST_BACKUP_DAYS.fly.map((d) => d ?? NaN)),
 } as const;
 
+export const PRIVACY_AI_TRANSFER = {
+  en: "To answer you, Giraffe transfers your messages and relevant saved information to an AI provider outside Thailand.",
+  th: "เพื่อตอบคุณ Giraffe ส่งข้อความและข้อมูลที่เกี่ยวข้องไปยังผู้ให้บริการ AI นอกประเทศไทย",
+} as const;
+
 const UPDATED = { en: "Last updated: 30 November 2026", th: "แก้ไขล่าสุด: 30 พฤศจิกายน 2569" } as const;
 
 const escape = (s: string) =>
@@ -63,7 +68,7 @@ function english(controller: string, contact: string): readonly Section[] {
     },
     {
       heading: "Outside Thailand",
-      body: ["To answer you, Giraffe transfers your messages and relevant saved information to an AI provider outside Thailand. Other providers, including Cloudflare, Fly.io, your chat app and the web search provider, may also process data abroad. Data protection in those countries may differ from Thailand's."],
+      body: [`${PRIVACY_AI_TRANSFER.en} Other providers, including Cloudflare, Fly.io, your chat app and the web search provider, may also process data abroad. Data protection in those countries may differ from Thailand's.`],
     },
     {
       heading: "How long",
@@ -128,7 +133,7 @@ function thai(controller: string, contact: string): readonly Section[] {
     },
     {
       heading: "การส่งข้อมูลไปต่างประเทศ",
-      body: ["เพื่อตอบคุณ Giraffe ส่งข้อความและข้อมูลที่เกี่ยวข้องไปยังผู้ให้บริการ AI นอกประเทศไทย ผู้ให้บริการรายอื่น เช่น Cloudflare, Fly.io แอปแชต และผู้ให้บริการค้นหาเว็บ อาจประมวลผลข้อมูลในต่างประเทศเช่นกัน ประเทศเหล่านั้นอาจมีมาตรฐานการคุ้มครองข้อมูลต่างจากไทย"],
+      body: [`${PRIVACY_AI_TRANSFER.th} ผู้ให้บริการรายอื่น เช่น Cloudflare, Fly.io แอปแชต และผู้ให้บริการค้นหาเว็บ อาจประมวลผลข้อมูลในต่างประเทศเช่นกัน ประเทศเหล่านั้นอาจมีมาตรฐานการคุ้มครองข้อมูลต่างจากไทย`],
     },
     {
       heading: "เก็บนานเท่าไร",

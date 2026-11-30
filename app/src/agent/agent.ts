@@ -45,7 +45,7 @@ import {
 import { boxSessionOwner, boxToken, newBoxSetup, signinTicket, signinUrl, type BoxName, type BoxToken } from "../box/names";
 import { CHANNEL_RETRY_MS, makeChannels, whileWorking, type ChannelRegistry } from "../channels/channel";
 import { FILES, type FetchedFile, type TurnFile } from "../channels/files";
-import { commandOf, commandText, type Command } from "./commands";
+import { CHAT_COMMANDS, commandOf, commandText, type Command } from "./commands";
 import { loadConfig, OWN_CAP_RANGE_USD, type BillingConfig, type BoxConfig, type Env, type OperatorChat } from "../config";
 import {
   assertNever,
@@ -93,6 +93,7 @@ import { CorrectionOverflow } from "./correct";
 import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, type ExportFile } from "./export";
 import { withoutSecrets } from "./inbound";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
+import { productFacts } from "./product-facts";
 import {
   ACCOUNT_COPY, ACCOUNT_RECEIPT_MS, ACCOUNT_RETRY_MS, ACCOUNT_WIPE_GRACE_MS, ACCOUNT_WIPE_RETRY_MAX_MS, CONSENT_CHALLENGE_MS, ERASE_CHALLENGE, ERASE_DIAGNOSTIC_MS, ERASE_JOB, START_CHALLENGE,
   digestChallenge, newAccountChallenge, type AccountChallenge, type EraseBilling, type EraseBox,
@@ -505,7 +506,7 @@ export class Agent extends DurableObject<Env> {
     readonly digest: string;
   }> {
     const { event, identity } = envelope;
-    const remove = commandText(event)?.trim().toLowerCase() === "/erase";
+    const remove = commandText(event)?.trim().toLowerCase() === CHAT_COMMANDS.erase;
     const erasing = this.#erasure();
     if (erasing) {
       if (remove) await this.#deliverAccountNotice({
@@ -1350,12 +1351,21 @@ export class Agent extends DurableObject<Env> {
     }
 
     const noticeTrigger: NoticeTrigger = intentOf(first) === "reply" ? "answer" : "background";
-    const shown = await this.#historyThatFits(batch, a, view, plan, claim, noticeTrigger);
-    const box = this.#boxTurn(shown);
+    const facts = productFacts({
+      language: view.language,
+      billing: this.#deps.billing.config,
+      privacyUrl: this.#deps.privacyUrl,
+      canConnectPlan: boxServes(this.#deps.box, a.key) && planAllowsBox(plan.kind),
+      canConnectKey: this.#deps.keys.on,
+      devChannel: a.identity.channel === "dev",
+    });
+    const system = `${TURN_SYSTEM}\n\n${facts}`;
+    const shown = await this.#historyThatFits(batch, a, view, plan, claim, noticeTrigger, { system, facts });
+    const box = this.#boxTurn(shown, facts);
     const access = this.#access(noticeTrigger);
     const catchUpBudget = batch.items[0].catchUp ? access.catchUpBudget(plan, this.#deps.clock.now()) ?? "unavailable" : null;
     const files = sent.files.length > 0 ? { files: sent.files } : {};
-    const call = () => access.call({ purpose: "turn", system: TURN_SYSTEM, prompt: renderUser(shown), plan, box, claim, ...files });
+    const call = () => access.call({ purpose: "turn", system, prompt: renderUser(shown), plan, box, claim, ...files });
     const served = intentOf(first) === "reply" ? await whileWorking(this.#deps.channels[a.identity.channel], a.identity, call) : await call();
     const historyTrimmed = shown.historyLeftOut > 0 || ((served.kind === "ok" || served.kind === "failed") && served.trimmed);
     switch (served.kind) {
@@ -1450,24 +1460,24 @@ export class Agent extends DurableObject<Env> {
     return { batch, files };
   }
 
-  #boxTurn(view: TurnView): BoxTurnPrompt {
+  #boxTurn(view: TurnView, facts: string): BoxTurnPrompt {
     const held = this.#store.boxSession();
-    let overflow: Parameters<typeof renderBoxTurn>[2];
+    let overflow: Parameters<typeof renderBoxTurn>[3];
     if (view.historyLeftOut > 0 && this.#boxLane().state() === "signed_in") {
       const fresh = this.#store.oldestBoxHistory(0);
       overflow = { fresh, unseen: held ? this.#store.oldestBoxHistory(held.seenSeq) : fresh };
     }
-    return renderBoxTurn(view, held, overflow);
+    return renderBoxTurn(view, held, facts, overflow);
   }
 
   /**
    * When unsummarized turns are due to compact or don't fit the prompt the first lane would send, one compaction step
    * runs first, in this drain. If compaction is backing off or fails, each lane fits history to its own prompt.
    */
-  async #historyThatFits(batch: Batch, a: AgentRow, view: TurnView, plan: Plan, claim: Claim, noticeTrigger: NoticeTrigger): Promise<TurnView> {
+  async #historyThatFits(batch: Batch, a: AgentRow, view: TurnView, plan: Plan, claim: Claim, noticeTrigger: NoticeTrigger, prompts: { system: string; facts: string }): Promise<TurnView> {
     if (view.recent.length === 0) return view;
-    const box = this.#boxTurn(view);
-    const fits = this.#access(noticeTrigger).turnFitsWhole({ system: TURN_SYSTEM, prompt: renderUser(view), box, plan });
+    const box = this.#boxTurn(view, prompts.facts);
+    const fits = this.#access(noticeTrigger).turnFitsWhole({ system: prompts.system, prompt: renderUser(view), box, plan });
     const dueTurns = this.#store.compactionInput().turnCount > COMPACTION.triggerTurns;
     if (fits && !dueTurns) return view;
     try {

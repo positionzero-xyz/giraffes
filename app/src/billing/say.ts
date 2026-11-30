@@ -7,7 +7,7 @@ export const INVITE_FOR_MS = 7 * 24 * 60 * 60_000;
 const LINK_NOTE = "<payment link>";
 export const MANAGE_NOTE = "<billing link>";
 
-const LABEL: Readonly<Record<PaidPlan, string>> = { standard: "Standard", plus: "Plus", included: "AI included" };
+export const PLAN_LABELS: Readonly<Record<PaidPlan, string>> = { standard: "Standard", plus: "Plus", included: "AI included" };
 
 export function planStatus(plan: Plan, now: EpochMs, places: Places | null, lang: Language): string {
   const t = NOTICES[lang];
@@ -41,7 +41,7 @@ export function planChanged(before: Plan, after: Plan, now: EpochMs, lang: Langu
   switch (after.kind) {
     case "standard":
     case "included":
-      return t.planActive(LABEL[after.kind]);
+      return t.planActive(PLAN_LABELS[after.kind]);
     case "plus":
       return after.role === "owner" ? t.plusOwnerActive : t.plusMemberActive;
     case "trial":

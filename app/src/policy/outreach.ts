@@ -8,10 +8,13 @@ export const OUTREACH = {
   dailyRoutineBudget: 6,
 } as const;
 
+const quietEnd = `${String(OUTREACH.quietEndHour).padStart(2, "0")}:00` as TimeOfDay;
+export const QUIET_HOURS = `${String(OUTREACH.quietStartHour).padStart(2, "0")}:00–${quietEnd}`;
+
 export function quietUntil(t: EpochMs, tz: TimeZone): EpochMs | null {
   const h = localHour(t, tz);
   if (h >= OUTREACH.quietEndHour && h < OUTREACH.quietStartHour) return null;
-  return nextLocalTime(t, tz, `${String(OUTREACH.quietEndHour).padStart(2, "0")}:00` as TimeOfDay);
+  return nextLocalTime(t, tz, quietEnd);
 }
 
 export type UnaskedVerdict =

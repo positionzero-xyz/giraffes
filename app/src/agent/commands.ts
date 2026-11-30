@@ -1,5 +1,15 @@
 import type { AgentEvent } from "../domain";
 
+export const CHAT_COMMANDS = {
+  connect: "/connect",
+  erase: "/erase",
+  export: "/export",
+  forget: "/forget",
+  key: "/key",
+  memory: "/memory",
+  plan: "/plan",
+} as const;
+
 export type Command =
   | { readonly kind: "claude" }
   | { readonly kind: "claude_remove" }
@@ -21,18 +31,23 @@ export type Command =
   | { readonly kind: "undo" }
   | { readonly kind: "retry" };
 
-const EXACT: ReadonlyMap<string, Command> = new Map(
-  (["claude", "plan", "invite", "leave", "export"] as const).map((kind): [string, Command] => [`/${kind}`, { kind }]),
-);
+const EXACT: ReadonlyMap<string, Command> = new Map<string, Command>([
+  ["/claude", { kind: "claude" }],
+  [CHAT_COMMANDS.connect, { kind: "claude" }],
+  [CHAT_COMMANDS.plan, { kind: "plan" }],
+  ["/invite", { kind: "invite" }],
+  ["/leave", { kind: "leave" }],
+  [CHAT_COMMANDS.export, { kind: "export" }],
+]);
 
 const KEY: ReadonlyMap<string, Command> = new Map<string, Command>([
   ["/claude remove", { kind: "claude_remove" }],
-  ["/key", { kind: "key" }],
+  [CHAT_COMMANDS.key, { kind: "key" }],
   ["/key remove", { kind: "key_remove" }],
   ["/key backup on", { kind: "key_backup", on: true }],
   ["/key backup off", { kind: "key_backup", on: false }],
-  ["/memory", { kind: "memory" }],
-  ["/memory next", { kind: "memory_next" }],
+  [CHAT_COMMANDS.memory, { kind: "memory" }],
+  [`${CHAT_COMMANDS.memory} next`, { kind: "memory_next" }],
 ]);
 
 export function commandText(e: AgentEvent): string | null {

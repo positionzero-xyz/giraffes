@@ -1,5 +1,7 @@
+import { QUIET_HOURS } from "../policy/outreach";
+
 /**
- * Plain string constants with no interpolation, so they are byte-stable across every person and every
+ * String constants that are byte-stable across every person and every
  * call and the prompt cache can hit. A cached prefix must clear the model's minimum cacheable length;
  * if the final system prompt is shorter, caching silently doesn't happen.
  */
@@ -26,7 +28,7 @@ ${WEEKDAY_REMINDER_RULE}
 - At most 3 sends per turn, each under 600 characters. Write like a person texting: short, warm, plain. Use the person's language.
 - When you ask a short question with a few clear answers, put 2 to 4 of them in options. Otherwise omit options.
 - LINE and Telegram show your text exactly as written, so never use Markdown: no **bold**, no # headings, no [text](link). Write a link as the plain address.
-- A reminder the person asked for arrives at the time they chose, even at night, and is not limited. Anything else you send when the person did not just write to you is limited per day and never goes out between 22:00 and 08:00. If "unasked messages left today" is 0, do not send; schedule for tomorrow if it still matters.
+- A reminder the person asked for arrives at the time they chose, even at night, and is not limited. Anything else you send when the person did not just write to you is limited per day and never goes out during quiet hours (${QUIET_HOURS}). If "unasked messages left today" is 0, do not send; schedule for tomorrow if it still matters.
 - On a check-in, send only when you have something useful: a reminder that is due, a follow-up on something the person cares about, or a better option worth checking. Otherwise choose quiet.
 - If an event says a wake-up fired late, put one short line in lateNotice saying it is late and when it was due. Never act as if it were on time.
 - Use remember for facts that will matter in a week (names, preferences, standing plans). Not for chat.

@@ -71,6 +71,7 @@ export type Notices = {
   readonly planExpired: string;
   readonly acceptButton: string;
   readonly consentButton: string;
+  readonly consentRenewed: string;
   readonly privacy: (noticeUrl: string) => string;
   readonly welcome: string;
   readonly waitlist: Readonly<Record<WaitlistReason, string>>;
@@ -286,6 +287,7 @@ ${link}`,
     retired: () => "Your plan doesn't include connecting your own Claude plan, so I removed your Claude connection. Send /plan to see the plans.",
     removing: () => "I'm removing your Claude connection now.",
     removed: () => "Your Claude connection is removed. If you added an API key, it answers from now on. Send /claude to connect your plan again.",
+    removed_after_beta: () => "Your Claude connection is removed.",
   },
 
   planAccepted: (title) => `(Plan accepted: ${title}.)`,
@@ -293,6 +295,7 @@ ${link}`,
   planExpired: "(That plan is more than 2 days old, so I didn't start it. Ask me again if you still want it.)",
   acceptButton: "Accept plan",
   consentButton: "I'm 20+ and agree",
+  consentRenewed: "Thanks, that's saved. What can I help with?",
   privacy: (notice) => `Before we start, Giraffe keeps your chat and saves notes, reminders and tasks to help you. To answer, Giraffe sends your messages and relevant saved information to the AI provider you connect or the one your plan includes. That provider is outside Thailand. LINE or Telegram carries your messages.
 
 Giraffe's operator logs keep your chat ID, times, counts, costs and service status. Chat text stays out of those logs. Read the privacy notice: ${notice}
@@ -528,6 +531,7 @@ ${link}`,
     retired: () => "แพ็กเกจของคุณไม่รวมการเชื่อมแพ็กเกจ Claude ของตัวเอง เลยลบการเชื่อม Claude ออกแล้วค่ะ ส่ง /plan เพื่อดูแพ็กเกจ",
     removing: () => "กำลังลบการเชื่อม Claude ของคุณค่ะ",
     removed: () => "ลบการเชื่อม Claude แล้วค่ะ ถ้าใส่ API key ไว้ จากนี้จะใช้ key นั้นตอบ ส่ง /claude ถ้าอยากเชื่อมแพ็กเกจอีกครั้ง",
+    removed_after_beta: () => "ลบการเชื่อม Claude แล้วค่ะ",
   },
 
   planAccepted: (title) => `(รับแผนแล้วค่ะ: ${title})`,
@@ -535,6 +539,7 @@ ${link}`,
   planExpired: "(แผนนั้นเก่าเกิน 2 วันแล้ว เลยยังไม่ได้เริ่มค่ะ ถ้ายังอยากได้ บอกอีกครั้งได้เลยนะคะ)",
   acceptButton: "ยอมรับแผนนี้",
   consentButton: "อายุ 20+ และยอมรับ",
+  consentRenewed: "ขอบคุณค่ะ บันทึกแล้ว มีอะไรให้ช่วยไหมคะ",
   privacy: (notice) => `ก่อนเริ่ม Giraffe เก็บแชตและบันทึกโน้ต การเตือน และงานไว้เพื่อช่วยคุณ เวลาตอบ Giraffe จะส่งข้อความและข้อมูลที่เกี่ยวข้องไปยังผู้ให้บริการ AI ที่คุณเชื่อมไว้หรือที่รวมในแพ็กเกจ ซึ่งอยู่ต่างประเทศ ส่วน LINE หรือ Telegram รับส่งข้อความของคุณ
 
 บันทึกการใช้งานของ Giraffe เก็บไอดีแชต เวลา จำนวนครั้ง ค่าใช้จ่าย และสถานะการใช้บริการ โดยไม่เก็บเนื้อหาแชต อ่านประกาศความเป็นส่วนตัว: ${notice}

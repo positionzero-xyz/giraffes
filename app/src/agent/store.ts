@@ -923,6 +923,10 @@ export class AgentStore {
     );
   }
 
+  consentVersion(): number | null {
+    return this.sql.exec<{ consent_version: number | null }>("SELECT consent_version FROM admission").toArray()[0]?.consent_version ?? null;
+  }
+
   private startTrial(endsAt: EpochMs | null, now: EpochMs, atConsent = false): void {
     this.sql.exec(
       `INSERT INTO plan (one, trial_ends_at, updated_at) VALUES (1, ?, ?)
@@ -951,9 +955,10 @@ export class AgentStore {
       a.state === "admitted" ? a.at : c.change === null ? (this.admissionAt() ?? now) : now,
       a.state === "waitlisted" ? a.toldOn : null,
     );
+    if (c.change === "consented") this.sql.exec("UPDATE admission SET consent_version = ?", CONSENT_VERSION);
     if (c.ensureCheckin) this.insertWakeup(c.ensureCheckin, "system", now);
     if (c.trialEndsAt !== null) this.startTrial(c.trialEndsAt, now, c.change === "consented");
-    if (c.change !== null) this.logAdmission(c.change, a.state === "waitlisted" ? a.reason : (seat?.cohort ?? null), a.state === "admitted" ? a.at : now);
+    if (c.change !== null) this.logAdmission(c.change, a.state === "waitlisted" ? a.reason : (seat?.cohort ?? null), c.change === "consented" ? c.consentedAt : now);
   }
 
   private admissionAt(): EpochMs | null {
@@ -2034,7 +2039,9 @@ export class AgentStore {
   /** Someone not admitted is answered, but what they wrote is not kept. */
   private clearInboxText(keys: readonly EventKey[]): void {
     this.sql.exec(
-      "UPDATE inbox SET payload = json_remove(json_set(payload, '$.text', ''), '$.quote') WHERE kind = 'message' AND event_key IN (SELECT value FROM json_each(?))",
+      `UPDATE inbox SET payload = CASE kind WHEN 'message' THEN json_remove(json_set(payload, '$.text', ''), '$.quote')
+                                             ELSE json_remove(payload, '$.code') END
+       WHERE kind IN ('message', 'lifecycle') AND event_key IN (SELECT value FROM json_each(?))`,
       JSON.stringify(keys),
     );
   }

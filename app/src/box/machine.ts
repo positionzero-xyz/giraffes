@@ -80,6 +80,7 @@ export const BOX_SAYS = [
   "retired",
   "removing",
   "removed",
+  "removed_after_beta",
 ] as const;
 export type BoxSay = (typeof BOX_SAYS)[number];
 

@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBox } from "../src/server.ts";
 import { agentTurn } from "../src/claude.ts";
 import { startMock, type RunningMock } from "./mock.ts";
@@ -136,6 +136,29 @@ describe("an agent turn through the real Claude Code CLI", { skip: existsSync(CL
     assert.equal(searchRequests.length, 1);
     assert.match(JSON.stringify(searchRequests[0].messages), new RegExp(publicQuery));
     assert.equal(JSON.stringify(searchRequests).includes(privateQuery), false);
+  });
+
+  it("refuses to search when the web hook crashes before deciding", async (t) => {
+    const preload = join(dir, "crash-web-hook.mjs");
+    writeFileSync(preload, `if (process.argv[1]?.endsWith("web-hook.ts")) throw new Error("Web hook failed to start");`);
+    const previous = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = [previous, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(" ");
+    t.after(() => {
+      if (previous === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = previous;
+    });
+
+    const offset = requests().length;
+    writeFileSync(script, JSON.stringify({
+      calls: [{ builtin: true, name: "WebSearch", input: { query: "Bangkok weather tomorrow" } }],
+      text: "Lookup complete.",
+    }));
+    const reply = await postAgent({ ...turnBody({ turn: "New\nPerson: Look that up." }), web: { privateTerms: [], links: [] } });
+    assert.equal(reply.status, 200);
+    const searches = requests().slice(offset).filter((body) => body.tools?.some((tool: { type?: string }) => tool.type?.startsWith("web_search")));
+    assert.equal(searches.length, 0, "a failed hook must never send a search request");
+    const messages = sent().at(-1)?.messages ?? [];
+    assert.ok(messages.some(({ content }) => Array.isArray(content) && content.some((block) => block.type === "tool_result" && block.is_error === true)));
   });
 
   it("returns the search source and stops outside tool content from saving a memory", async () => {

@@ -18,4 +18,8 @@ try {
 } catch {
   // Unreadable policy or tool input leaves the call denied.
 }
-if (process.exitCode === 2) process.stderr.write("Use a short public search query without personal details, or fetch a public URL the person sent in this message.");
+if (process.exitCode === 0) {
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } }));
+} else {
+  process.stderr.write("Use a short public search query without personal details, or fetch a public URL the person sent in this message.");
+}

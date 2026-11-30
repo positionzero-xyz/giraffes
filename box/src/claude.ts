@@ -405,7 +405,9 @@ export function agentArgs(req: AgentRequest, toolsFile: string, session: { reado
     "--strict-mcp-config",
     "--settings", JSON.stringify({ includeGitInstructions: false, hooks }),
     "--mcp-config", JSON.stringify(mcp),
-    "--allowedTools", [...webTools, ...req.tools.map((t) => `${TOOL_PREFIX}${t.name}`)].join(","),
+    // Web tools need an explicit allow decision from PreToolUse.
+    "--allowedTools", req.tools.map((t) => `${TOOL_PREFIX}${t.name}`).join(","),
+    ...(webTools.length > 0 ? ["--permission-mode", "dontAsk"] : []),
     "--setting-sources", "",
     ...(req.ephemeral === true ? ["--no-session-persistence"] : []),
     ...(session.resume ? ["--resume", session.id] : ["--session-id", session.id]),

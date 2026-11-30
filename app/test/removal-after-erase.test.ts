@@ -1,7 +1,7 @@
 import { createExecutionContext, createScheduledController, env, runInDurableObject, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { expect, test } from "vitest";
 import worker from "../src/worker";
-import type { Env } from "../src/config";
+import { loadConfig, type Env } from "../src/config";
 import { parseButton, parseInviteCode, type EpochMs, type InviteCode } from "../src/domain";
 import { NOTICES } from "../src/notices";
 import { chat, devChat, scripted, TEST_KEY_SECRET, TEST_KEYS, type DevChat } from "./testkit";
@@ -59,6 +59,12 @@ async function mint(code: string): Promise<InviteCode> {
 }
 
 const keptRows = async () => (await env.LEDGER.prepare("SELECT * FROM beta_removal").all<Record<string, unknown>>()).results;
+
+const REMOVAL_SECRET = (env as Env).REMOVAL_MARK_SECRET ?? null;
+
+async function setRemovalSecret(c: DevChat, removalSecret: string | null): Promise<void> {
+  await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (agent) => agent.withDeps({ removalSecret }));
+}
 
 test("a removed person who erases and taps Start again is told they are no longer in the beta", async () => {
   const model = scripted([chat("Hi."), chat("Hello."), chat("Welcome back.")]);
@@ -251,6 +257,87 @@ test("a record kept before a KEY_SECRET rotation still counts and is cleared whi
 
   expect(await env.AGENT.get(env.AGENT.idFromName(after.agent)).readmit(after.agent)).toBe("readmitted");
   expect(await keptRows()).toEqual([]);
+});
+
+test("a record kept before a KEY_SECRET rotation still counts after the rotation ends and KEY_SECRET_PREVIOUS is gone", async () => {
+  const c = await devChat("removed-rotated-out", { model: scripted([chat("Hi.")]), at: "2099-11-04T10:00" });
+  await c.say("hi");
+  await c.remove();
+  await erase(c);
+  const rotated = { ...TEST_KEYS, secrets: { current: "another-key-secret-abcdefghijklmnopqrs", previous: null } };
+  const after = await devChat("removed-rotated-out", { model: scripted([chat("Welcome back.")]), at: "2099-11-04T10:10", keys: rotated });
+
+  await after.say("hello again");
+  await after.say("/start");
+
+  expect(after.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
+  expect(after.model.calls).toHaveLength(0);
+  expect((await after.snapshot()).agent).toBeNull();
+  expect(await env.AGENT.get(env.AGENT.idFromName(after.agent)).readmit(after.agent)).toBe("readmitted");
+  expect(await keptRows()).toEqual([]);
+});
+
+test("without REMOVAL_MARK_SECRET, a first message is refused unstored (503), so a kept removal still holds once it is set", async () => {
+  const marked = await devChat("removed-no-mark-secret", { model: scripted([chat("Hi."), chat("Welcome back.")]), at: "2099-11-04T10:00" });
+  await marked.say("hi");
+  await marked.remove();
+  await erase(marked);
+  const stranger = await devChat("new-no-mark-secret", { model: scripted([chat("Hi.")]), at: "2099-11-04T10:00" });
+
+  for (const c of [marked, stranger]) {
+    await setRemovalSecret(c, null);
+    const before = c.channel.delivered.length;
+    expect((await c.post("hello")).status).toBe(503);
+    expect((await c.snapshot()).agent).toBeNull();
+    expect(c.channel.delivered).toHaveLength(before);
+    await setRemovalSecret(c, REMOVAL_SECRET);
+    await c.say("hello");
+  }
+
+  expect(marked.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
+  expect((await marked.snapshot()).agent).toBeNull();
+  expect(stranger.channel.delivered.at(-1)?.text).toBe("Hi.");
+});
+
+test("without REMOVAL_MARK_SECRET, a removed person's erase waits, and finishes with the record kept once it is set", async () => {
+  const c = await devChat("removed-erase-no-secret", { model: scripted([chat("Hi."), chat("Welcome back.")]), at: "2099-11-04T10:00" });
+  await c.say("hi");
+  await c.remove();
+  await setRemovalSecret(c, null);
+  later(c);
+  await c.say("/erase");
+  const confirm = c.channel.delivered.at(-1)?.button;
+  if (!confirm) throw new Error("erase confirmation is missing");
+  await press(c, confirm.data);
+  await c.advanceTo("2099-11-04T10:10");
+
+  expect(c.channel.delivered.at(-1)?.text).not.toContain("deleted your live Giraffe data");
+  expect(await keptRows()).toEqual([]);
+
+  await setRemovalSecret(c, REMOVAL_SECRET);
+  await c.advanceTo("2099-11-04T10:15");
+  await c.say("hello again");
+
+  expect(c.channel.delivered.at(-2)?.text).toContain(KEPT_EN);
+  expect(c.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
+  expect(await keptRows()).toHaveLength(1);
+});
+
+test("without REMOVAL_MARK_SECRET, the operator's re-admit is refused (503) and the person stays removed", async () => {
+  const c = await devChat("readmit-no-secret", { model: scripted([chat("Hi."), chat("Welcome back.")]), at: "2099-11-04T10:00" });
+  await c.say("hi");
+  await c.remove();
+  await setRemovalSecret(c, null);
+
+  const readmit = await SELF.fetch("https://agent.test/dev/readmit", { method: "POST", body: JSON.stringify({ agent: c.agent }) });
+  await c.say("still there?");
+
+  expect(readmit.status).toBe(503);
+  expect(c.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
+});
+
+test("a REMOVAL_MARK_SECRET shorter than 32 characters is refused", () => {
+  expect(() => loadConfig({ MODEL_BACKEND: "scripted", DEV_MODE: "1", REMOVAL_MARK_SECRET: "too-short" } as unknown as Env)).toThrow("REMOVAL_MARK_SECRET");
 });
 
 test("a dev run without KEY_SECRET still keeps the removal after an erase", async () => {

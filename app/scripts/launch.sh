@@ -105,6 +105,7 @@ echo "   worker $url"
 say "Secrets"
 if [ $dry = 1 ]; then existing="[]"; else existing=$(npx wrangler secret list 2>/dev/null || echo "[]"); fi
 put_once KEY_SECRET "$(random)"
+put_once REMOVAL_MARK_SECRET "$(random)"
 put PUBLIC_URL "$url"
 privacy_secrets
 if has FLY_API_TOKEN || [ $dry = 1 ]; then put_once FLY_API_TOKEN dry; else put FLY_API_TOKEN "$(fly tokens create org --org "$org" --name giraffes-worker --expiry 8760h)"; fi
@@ -118,6 +119,7 @@ put_once MAX_BOXES "$max_boxes"
 put_once BILLING off
 echo "   BOX_SECRET is generated once and never shown. Changing it orphans every box, so this script never does."
 echo "   KEY_SECRET seals every API key people save. It is generated once and never shown, and this script never changes it."
+echo "   REMOVAL_MARK_SECRET keeps a beta removal after an erase. Changing it ends every such removal, so this script never does."
 
 tg=$(ask_secret "Telegram bot token from @BotFather")
 if [ -n "$tg" ]; then

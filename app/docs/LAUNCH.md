@@ -23,7 +23,7 @@ bash app/scripts/launch.sh --dry-run
 bash app/scripts/launch.sh
 ```
 
-It logs you in where needed, creates the ledger, builds and pushes the box image to Fly's registry, deploys the Worker, and sets every secret. It generates `BOX_SECRET`, `KEY_SECRET` and the Telegram webhook secret itself and never prints them, and sets `PUBLIC_URL` to the Worker's URL, where the key page and the privacy notice live. It asks for `PRIVACY_CONTROLLER` (the operator's legal name and address) and `PRIVACY_CONTACT` (an email for privacy requests), which the privacy notice shows; on a Worker that already exists it sets them before deploying, because this version won't start without them. Changing `BOX_SECRET` later orphans every box. The Worker won't start without `KEY_SECRET`. Rotate it as below; changing it any other way makes every saved key unreadable until the old secret is configured again. At the end it offers to provision one throwaway box on Fly and delete it, which proves the Fly path for about a cent.
+It logs you in where needed, creates the ledger, builds and pushes the box image to Fly's registry, deploys the Worker, and sets every secret. It generates `BOX_SECRET`, `KEY_SECRET`, `REMOVAL_MARK_SECRET` and the Telegram webhook secret itself and never prints them, and sets `PUBLIC_URL` to the Worker's URL, where the key page and the privacy notice live. It asks for `PRIVACY_CONTROLLER` (the operator's legal name and address) and `PRIVACY_CONTACT` (an email for privacy requests), which the privacy notice shows; on a Worker that already exists it sets them before deploying, because this version won't start without them. Changing `BOX_SECRET` later orphans every box. Changing `REMOVAL_MARK_SECRET` later ends every beta removal kept after an erase, so it is never rotated. The Worker won't start without `KEY_SECRET`. Rotate it as below; changing it any other way makes every saved key unreadable until the old secret is configured again. At the end it offers to provision one throwaway box on Fly and delete it, which proves the Fly path for about a cent.
 
 Run it again whenever you like: it keeps every generated secret, and its dry run prints the same thing twice.
 
@@ -52,7 +52,7 @@ Every key people save is sealed under `KEY_SECRET`, and each sealed key records 
 1. `npx wrangler secret put KEY_SECRET_PREVIOUS` with the current value.
 2. `npx wrangler secret put KEY_SECRET` with a new value of 32 or more random characters.
 3. Each key opens with the previous secret on its next use and is resealed with the new one in the same step. Leave `KEY_SECRET_PREVIOUS` set until every person has used their assistant at least once; a key nobody used since is still sealed with the old secret.
-4. `npx wrangler secret delete KEY_SECRET_PREVIOUS`. This also ends every beta removal kept after an erase under the old secret, since that record is a hash under it and can't be resealed: those people can start again. If `SELECT COUNT(*) FROM beta_removal` isn't 0, wait until the rows made before step 2 have lapsed (two years after their erase), or accept that.
+4. `npx wrangler secret delete KEY_SECRET_PREVIOUS`.
 
 If a key won't open (the secret was changed without step 1, or deleted), it is marked unreadable together with the fingerprint of the secrets configured at that moment, and the person is told once a day to enter it again. Configure the right secret again, as `KEY_SECRET` or as `KEY_SECRET_PREVIOUS`, and every such key is tried again on its next use, because the configured fingerprint changed.
 

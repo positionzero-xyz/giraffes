@@ -277,7 +277,9 @@ async function readmit(req: Request, env: Env): Promise<Response> {
   const body = Removal.safeParse(await req.json().catch(() => null));
   if (!body.success) return new Response("body must be {agent: p:<channel>:<id>}", { status: 400 });
   const agent = body.data.agent as AgentKey;
-  return (await agentStub(env, agent).readmit(agent)) === "readmitted"
+  const outcome = await agentStub(env, agent).readmit(agent);
+  if (outcome === "no-secret") return new Response("REMOVAL_MARK_SECRET is not set, so a kept removal can't be found to clear", { status: 503 });
+  return outcome === "readmitted"
     ? new Response("ok")
     : new Response("their account erase is still running; try again when it ends", { status: 409 });
 }

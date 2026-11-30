@@ -30,6 +30,7 @@ export type Diagnostic = DrainPhase
   | "operator_alert_destination_unavailable"
   | "removal_check_failed"
   | "removal_prune_failed"
+  | "removal_secret_missing"
   | "request_failed"
   | "routine_delivery_budget"
   | "stripe_checkout_expiry_failed"

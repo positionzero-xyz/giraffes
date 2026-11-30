@@ -20,7 +20,11 @@ export default defineConfig(async () => ({
         compatibilityFlags: ["nodejs_compat"],
         durableObjects: { AGENT: { className: "Agent", useSQLite: true } },
         d1Databases: ["LEDGER"],
-        bindings: { MODEL_BACKEND: "scripted", DEV_MODE: "1", KEY_SECRET: "test-key-secret-0123456789abcdef0123", PUBLIC_URL: "https://giraffes.test", PRIVACY_CONTROLLER: "Giraffe Test Co., 1 Test Road, Bangkok", PRIVACY_CONTACT: "privacy@giraffes.test" },
+        bindings: {
+          MODEL_BACKEND: "scripted", DEV_MODE: "1", KEY_SECRET: "test-key-secret-0123456789abcdef0123",
+          REMOVAL_MARK_SECRET: "test-removal-mark-secret-0123456789abcdef", PUBLIC_URL: "https://giraffes.test",
+          PRIVACY_CONTROLLER: "Giraffe Test Co., 1 Test Road, Bangkok", PRIVACY_CONTACT: "privacy@giraffes.test",
+        },
       },
     }),
   ],

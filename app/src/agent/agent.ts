@@ -73,7 +73,7 @@ import {
   type WakeupKey,
 } from "../domain";
 import { erasePersonLedger, prepareLedgerErasure } from "../ledger/erase";
-import { clearRemoval, removalHash, removalHashes, removalKept } from "../ledger/removal";
+import { clearRemoval, removalHash, removalKept } from "../ledger/removal";
 import { d1Ledger, modelCallRow, type Ledger, type LogRow, type OnboardingRoute, type OnboardingStep, type UnaskedStatus } from "../ledger/ledger";
 import { NOTICES, type KeyPageError } from "../notices";
 import { scripted, scriptedConnect, type ScriptedModel, type ScriptStep } from "../model/scripted";
@@ -160,6 +160,7 @@ const boxServes = (deps: BoxDeps | null, agent: AgentKey): deps is BoxDeps => de
 export type AgentDeps = {
   readonly connect: Connect;
   readonly keys: KeysConfig;
+  readonly removalSecret: string | null;
   readonly included: IncludedConfig;
   readonly ledger: Ledger;
   readonly channels: ChannelRegistry;
@@ -261,14 +262,15 @@ export class Agent extends DurableObject<Env> {
 
   /**
    * "stale": a privacy rule covers this event, so nothing of it was stored. "unavailable": nothing was stored because a
-   * new chat account's removal record could not be read, and the channel should deliver the event again.
+   * new chat account's removal record could not be checked, and the channel should deliver the event again.
    */
   async enqueue(given: InboundEnvelope): Promise<"queued" | "duplicate" | "stale" | "unavailable"> {
     const now = this.#deps.clock.now();
     if (!this.#erasure() && this.#store.agent() === null) {
-      const kept = await removalKept(this.env.LEDGER, await removalHashes(this.#deps.keys, given.agent), now).catch(() => null);
+      const secret = this.#deps.removalSecret;
+      const kept = secret === null ? null : await removalKept(this.env.LEDGER, await removalHash(secret, given.agent), now).catch(() => null);
       if (kept === null) {
-        diagnostic("removal_check_failed");
+        diagnostic(secret === null ? "removal_secret_missing" : "removal_check_failed");
         return "unavailable";
       }
       if (kept) {
@@ -595,7 +597,14 @@ export class Agent extends DurableObject<Env> {
       if (current?.kind === "starting") {
         const stored = this.#store.box();
         const box = stored && { name: stored.name, host: stored.host, url: stored.url, setup: stored.setup, incarnation: this.#store.boxVolume() };
-        const kept = this.#store.admission().state === "removed" ? { keptRemoval: await removalHash(this.#deps.keys, current.person) } : {};
+        let kept: { keptRemoval?: string } = {};
+        if (this.#store.admission().state === "removed") {
+          if (this.#deps.removalSecret === null) {
+            diagnostic("removal_secret_missing");
+            return await this.#retryErasure();
+          }
+          kept = { keptRemoval: await removalHash(this.#deps.removalSecret, current.person) };
+        }
         current = {
           ...current, ...kept, kind: "preparing", box, checkouts: this.#store.checkoutIds(),
           startedAt: this.#deps.clock.now(), diagnosedAt: this.#deps.clock.now(),
@@ -1128,9 +1137,10 @@ export class Agent extends DurableObject<Env> {
    * The operator lets a removed person back: the record an erase kept goes, and a removed account is admitted as at
    * first contact, or with a beta that needs a code, is new to it again.
    */
-  async readmit(person: AgentKey): Promise<"readmitted" | "erasing"> {
+  async readmit(person: AgentKey): Promise<"readmitted" | "erasing" | "no-secret"> {
     if (this.#erasure()) return "erasing";
-    await clearRemoval(this.env.LEDGER, await removalHashes(this.#deps.keys, person));
+    if (this.#deps.removalSecret === null) return "no-secret";
+    await clearRemoval(this.env.LEDGER, await removalHash(this.#deps.removalSecret, person));
     if (this.#erasure()) return "erasing";
     const now = this.#deps.clock.now();
     const a = this.#store.agent();
@@ -2422,6 +2432,7 @@ function defaultDeps(env: Env): AgentDeps {
   return {
     connect: connect((input, init) => fetch(input, init)),
     keys: config.keys,
+    removalSecret: config.removalSecret,
     included: config.included,
     ledger,
     channels: makeChannels(config, ledger),

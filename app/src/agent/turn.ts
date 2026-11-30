@@ -565,6 +565,12 @@ function causeOf(view: TurnView): FactCause {
   return { key: view.batch.items[0].key, kind: trigger(view).kind, at: view.now };
 }
 
+function removalNotice(view: TurnView, t: Notices): TrackedText | null {
+  const marks = view.batch.items.map(({ event }) => (event.kind === "message" ? event.redacted : undefined));
+  if (marks.includes("provider_key")) return { text: `${t.pastedSecret} ${t.revokeKey}` };
+  return marks.includes(true) ? { text: t.pastedSecret } : null;
+}
+
 function acceptNotice(t: Notices, r: AcceptReply): TrackedText {
   switch (r.kind) {
     case "accepted":
@@ -859,9 +865,9 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   const said = [...agentTexts, ...(noticeText === null ? [] : [noticeText]), ...(plan === null ? [] : [plan])];
   const requestedReminder = said.length === 0 ? textWithoutModel(view, null) : null;
   const texts = requestedReminder === null ? said : [requestedReminder];
-  const removedSecret = view.batch.items.some(({ event }) => event.kind === "message" && event.redacted === true);
+  const removal = removalNotice(view, t);
   const [answer, ...rest] = texts;
-  const lead = removedSecret ? joinTracked([...(answer === undefined ? [] : [answer]), { text: t.pastedSecret }]) : answer;
+  const lead = removal ? joinTracked([...(answer === undefined ? [] : [answer]), removal]) : answer;
   const delivered = lead === undefined ? texts : [view.batch.items[0].catchUp ? joinTracked([{ text: t.catchUp }, lead]) : lead, ...rest];
 
   const effects = lifecycleEffects(view);
@@ -1020,9 +1026,8 @@ export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit
     const result = joinTracked(lead === null ? confirmed : [lead, ...confirmed]);
     return result.text === "" ? null : result;
   };
-  const removedSecret = !waitForAccess &&
-    view.batch.items.some(({ event }) => event.kind === "message" && event.redacted === true);
-  const said = joined(text !== null && removedSecret ? joinTracked([text, { text: t.pastedSecret }]) : text);
+  const removal = waitForAccess ? null : removalNotice(view, t);
+  const said = joined(text !== null && removal ? joinTracked([text, removal]) : text);
   const turns = keepInHistory && !waitForAccess ? personTurns(view) : [];
   const kept = joined(note === null ? text : { text: note });
   if (keepInHistory && kept !== null) turns.push({ role: "note", ...kept, at: view.now, eventKey: view.batch.items[0].key });

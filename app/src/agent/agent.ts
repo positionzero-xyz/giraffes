@@ -2340,7 +2340,9 @@ function withoutSecrets(envelope: InboundEnvelope): InboundEnvelope {
   if (r.text === e.text && quote === e.quote) return envelope;
   const redacted = r.found && !e.edited && r.text.trim() === KEY_REMOVED && isBareApiKey(e.text)
     ? "key_only"
-    : r.found || quoted?.found;
+    : (r.found && r.providerKey) || (quoted?.found && quoted.providerKey)
+      ? "provider_key"
+      : r.found || quoted?.found;
   return { ...envelope, event: { ...e, text: r.text, ...(quote ? { quote } : {}), ...(redacted ? { redacted } : {}) } };
 }
 

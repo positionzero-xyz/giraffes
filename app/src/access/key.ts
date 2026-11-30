@@ -213,12 +213,15 @@ const JWT_HEADER = String.raw`(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}`;
 const AWS_LABEL = String.raw`\baws[_ ]secret(?:[_ ]access[_ ]key)?[ \t]*[:=][ \t]*`;
 const SLACK_TOKEN = String.raw`(?:xox[abposre]|xapp)-[A-Za-z0-9-]{10,}`;
 const PROVIDER_KEY = String.raw`(?:sk-ant-|sk-or-|oc_sk_|sk-|sk_live_|sk_test_|rk_live_|rk_test_|gh[pousr]_|github_pat_|glpat-|gsk_|hf_|xai-|AIza)[A-Za-z0-9_-]{16,}`;
+const DB_SCHEME = String.raw`\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb)(?:\+[A-Za-z0-9]+)*`;
 
 // These formats can be recognized inside URLs and across punctuation, before the token heuristics run.
 const KNOWN_FORMAT = new RegExp(
   [
     String.raw`-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----(?:(?!${PEM_MARKER})[\s\S])*?-----END \1-----`,
     String.raw`${JWT_HEADER}\.(?:[A-Za-z0-9_-]*\.(?:[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-]|\.[A-Za-z0-9_.-])`,
+    // A database password may hold an unencoded #, / or ?, so it runs to the last @ of the link; Thai after the link is not ASCII and stays.
+    String.raw`(?<=${DB_SCHEME}:\/\/[^\s:/@?#]*:)[!-~]+(?=@)`,
     String.raw`(?<=\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:/@?#]*:)[^\s/?#]+(?=@)`,
     String.raw`(?<![A-Za-z0-9_-])${SLACK_TOKEN}`,
     String.raw`(?<=\bhooks\.slack\.com\/services\/)[A-Za-z0-9_\/-]+`,
@@ -374,13 +377,17 @@ function longSecret(match: string, offset: number, text: string): string | null 
 
 type RedactedText =
   | { readonly text: string; readonly found: false }
-  | { readonly text: string; readonly found: true; readonly withheld?: true };
+  | { readonly text: string; readonly found: true; readonly withheld?: true; readonly providerKey?: true };
 
 export function redactSecrets(text: string): RedactedText {
   let found = false;
+  let providerKey = false;
   const secret = (replacement: string | null, original: string) => (replacement === null ? original : ((found = true), replacement));
   const structured = text
-    .replace(KNOWN_FORMAT, (m) => secret(KEY_REMOVED, m))
+    .replace(KNOWN_FORMAT, (m) => {
+      if (BARE_PROVIDER_KEY.test(m)) providerKey = true;
+      return secret(KEY_REMOVED, m);
+    })
     .replace(AWS_SECRET, (m) => secret(KEY_REMOVED, m));
   if (STRUCTURED_FRAGMENT.test(structured)) return { text: KEY_REMOVED, found: true, withheld: true };
 
@@ -393,5 +400,5 @@ export function redactSecrets(text: string): RedactedText {
     .replace(GROUPED_APP_PASSWORD, (m, offset, whole) => secret(groupedAppPassword(m, offset, whole), m))
     .replace(CONTEXT_TOKEN, (m, offset, whole) => secret(shortSecret(m, offset, whole), m))
     .replace(LONG_TOKEN, (m, offset, whole) => secret(longSecret(m, offset, whole), m));
-  return { text: out, found };
+  return providerKey ? { text: out, found: true, providerKey: true } : { text: out, found };
 }

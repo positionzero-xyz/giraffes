@@ -15,7 +15,7 @@ import type { BoxHost, FlyBoxRetirement, HostResult } from "../src/box/host";
 import { boxName, signinTicket, type BoxName, type BoxToken } from "../src/box/names";
 import type { ChannelAdapter } from "../src/channels/channel";
 import type { AdmissionMode } from "../src/agent/admission";
-import { eventKey, parseChoice, personAgentKey, type AgentKey, type ChannelEvent, type EpochMs, type Identity, type LocalDateTime, type MicroUsd, type OutboundMessage, type ProviderMessageReference } from "../src/domain";
+import { eventKey, parseButton, personAgentKey, type AgentKey, type ChannelEvent, type EpochMs, type Identity, type LocalDateTime, type MicroUsd, type OutboundMessage, type ProviderMessageReference } from "../src/domain";
 import { d1Ledger, type Ledger, type LogRow } from "../src/ledger/ledger";
 import { scripted, scriptedConnect, type ScriptStep, type ScriptedModel } from "../src/model/scripted";
 import type { QuotaReading } from "../src/policy/quota";
@@ -253,6 +253,8 @@ export type DevChat = {
   say(text: string, opts?: { readonly id?: string; readonly at?: EpochMs }): Promise<void>;
   /** The person taps a button whose data is `data`, such as "a:1.1". */
   tap(data: string): Promise<void>;
+  /** A LINE or Telegram person under open admission taps the consent button; the welcome is read and dropped. */
+  consent(): Promise<void>;
   /** Any channel event, past the webhook, such as a Telegram follow with its start code. */
   event(e: ChannelEvent): Promise<void>;
   remove(): Promise<void>;
@@ -343,9 +345,14 @@ export async function devChat(
       await chat.settle();
     },
     async tap(data) {
-      const choice = parseChoice(data);
-      if (!choice) throw new Error(`not a button: ${data}`);
-      await chat.event({ kind: "choice", choice, at: clock.now() });
+      const button = parseButton(data);
+      if (!button) throw new Error(`not a button: ${data}`);
+      await chat.event({ kind: "choice", ...button, at: clock.now() });
+    },
+    async consent() {
+      if (identity.channel === "dev") return;
+      await chat.tap("c2");
+      await chat.received();
     },
     async event(e) {
       const id = `e${++messageIds}`;
@@ -682,6 +689,10 @@ export function fakeBox(
   };
   return Object.assign(box, { deps });
 }
+
+export const NOTICE_URL = "https://giraffes.test/privacy";
+
+export const PRIVACY_VARS = { PRIVACY_CONTROLLER: "Giraffe Test Co., 1 Test Road, Bangkok", PRIVACY_CONTACT: "privacy@giraffes.test" } as const;
 
 export const STRIPE_VARS = {
   ADMISSION: "open",

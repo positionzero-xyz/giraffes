@@ -78,8 +78,9 @@ describe("a correction", () => {
     } };
     const c = await devChat("correct-old-quote", {
       model, at: "2099-11-04T10:00", channel,
-      deliveries: [{ kind: "sent", providerMessages: [{ id, position: 0 }] }],
+      deliveries: [{ kind: "sent" }, { kind: "sent", providerMessages: [{ id, position: 0 }] }],
     });
+    await c.consent();
     advance = () => c.clock.set((c.clock.now() + 10) as EpochMs);
     expect(await later(c, "Remember the city Zanzibar.")).toEqual(["The city is Zanzibar."]);
     const at = c.clock.now();
@@ -105,6 +106,7 @@ describe("a correction", () => {
       chat("I see."),
     ]);
     const c = await devChat("correct-unrelated-quote", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     await later(c, "Remember Zanzibar.");
     const at = c.clock.now();
     await later(c, "Change the name.");
@@ -408,21 +410,22 @@ describe("don't remember", () => {
     const c = await devChat("unsaved-legacy-delivery", {
       model, at: "2099-11-04T10:00", channel: "telegram",
     });
+    await c.consent();
     advance = () => c.clock.set((c.clock.now() + 10) as EpochMs);
     expect(await later(c, "Don't remember this: " + SECRET)).toEqual(["Got it."]);
 
     await runInDurableObject(stubOf(c.agent), (_, { storage }) => {
       const { sql } = storage;
       sql.exec(`INSERT INTO turn (role, text, at, event_key, transient)
-        SELECT 'agent', 'Got it.', created_at - 10, event_key, 1 FROM outbox`);
-      sql.exec(`UPDATE outbox SET texts = '["Got it."]', transient = 1`);
+        SELECT 'agent', 'Got it.', created_at - 10, event_key, 1 FROM outbox WHERE transient = 1`);
+      sql.exec(`UPDATE outbox SET texts = '["Got it."]' WHERE transient = 1`);
       expect(sql.exec("SELECT o.created_at - t.at AS delay FROM outbox o JOIN turn t USING (event_key) WHERE t.role = 'agent'").one())
         .toEqual({ delay: 10 });
       rewindQuoteRewrites(sql);
       const beforeBackfill = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN quote_rewrites_before"));
       sql.exec("UPDATE meta SET v = ? WHERE k = 'schema_version'", String(beforeBackfill));
       migrate(storage);
-      expect(sql.exec("SELECT transient, texts FROM outbox").one()).toEqual({ transient: 1, texts: "[]" });
+      expect(sql.exec("SELECT transient, texts FROM outbox WHERE transient = 1").one()).toEqual({ transient: 1, texts: "[]" });
       expect(sql.exec("SELECT * FROM turn WHERE transient = 1").toArray()).toEqual([]);
     });
   });
@@ -435,6 +438,7 @@ describe("don't remember", () => {
       at: "2099-11-04T10:00",
       channel: "telegram",
     });
+    await c.consent();
     expect(await later(c, text)).toEqual([reply]);
     for (const value of [text, reply]) {
       expect(await holding(c.agent, createHash("sha256").update(value).digest("hex"))).toEqual([]);
@@ -472,8 +476,9 @@ describe("don't remember", () => {
     const model = scripted([turn({ actions: [dontRemember(), send("Got it.")] }), chat("Okay."), chat("I see.")]);
     const c = await devChat("unsaved-telegram-ids", {
       model, at: "2099-11-04T10:00", channel: "telegram",
-      deliveries: [{ kind: "sent", providerMessages: [{ id: replyId, position: 0 }] }],
+      deliveries: [{ kind: "sent" }, { kind: "sent", providerMessages: [{ id: replyId, position: 0 }] }],
     });
+    await c.consent();
     const at = c.clock.now();
     const original = { kind: "message" as const, messageId: privateId, text: "Don't remember this: " + SECRET };
     await c.event(original);
@@ -497,6 +502,7 @@ describe("don't remember", () => {
         { compaction: [{ kind: "output", value: { summary: "The person chats about the weather." } }] },
       );
       const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+      await c.consent();
       const original = { chat: { id: user, type: "private" }, message_id: 81, date: c.clock.now() / 1000 };
       const editedText = "The revised hint is " + SECRET;
 
@@ -555,11 +561,11 @@ describe("don't remember", () => {
       chat("Ordinary follow-up answered."),
     ], { compaction: [{ kind: "output", value: { summary: "The person chats about the weather." } }] });
     const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     const original = { chat: { id: user, type: "private" }, message_id: 81, date: c.clock.now() / 1000 };
     const update = { update_id: 41, message: { ...original, text: originalText } };
     const edit = { update_id: 42, edited_message: { ...original, edit_date: original.date, text: editedText } };
 
-    let drain: Promise<void> | undefined;
     try {
       await c.post("Hold this turn.");
       await expect.poll(() => model.calls.length).toBe(1);
@@ -569,15 +575,18 @@ describe("don't remember", () => {
       expect(await sql(c, "SELECT event_key, status FROM inbox WHERE event_key IN ('tg:41', 'tg:42') ORDER BY event_key"))
         .toEqual([{ event_key: "tg:41", status: "pending" }, { event_key: "tg:42", status: "pending" }]);
       if (failCommit) {
-        drain = c.alarm();
         await sql(c, `CREATE TRIGGER fail_private_commit BEFORE UPDATE OF status ON inbox
           WHEN NEW.status = 'done' AND NEW.event_key = 'tg:42' BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END`);
+        await runInDurableObject(stubOf(c.agent), (agent) => {
+          const drain = agent.alarm();
+          model.release();
+          return drain;
+        });
       }
     } finally {
       model.release();
     }
     if (failCommit) {
-      await drain;
       expect(await sql(c, "SELECT status, attempts FROM inbox WHERE event_key IN ('tg:41', 'tg:42') ORDER BY event_key"))
         .toEqual([{ status: "processing", attempts: 1 }, { status: "processing", attempts: 1 }]);
       expect(await sql(c, "SELECT text FROM turn WHERE event_key IN ('tg:41', 'tg:42')")).toEqual([]);
@@ -612,6 +621,7 @@ describe("don't remember", () => {
   test("clears the quote on a transient turn and drops a later quote of that message", async () => {
     const model = scripted([turn({ actions: [dontRemember(), send("Got it.")] }), chat("I see.")]);
     const c = await devChat("unsaved-telegram-quote", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
     const text = "Don't remember this: " + SECRET;
     const at = c.clock.now();
     await c.event({ kind: "message", text, quote: { kind: "text", at: local("2099-11-04T09:59"), text: "An earlier note" } });
@@ -630,8 +640,9 @@ describe("don't remember", () => {
     const model = scripted([turn({ actions: [dontRemember(), send("Got it, " + SECRET + ".")] }), chat("I see.")]);
     const c = await devChat("unsaved-line-quote", {
       model, at: "2099-11-04T10:00", channel: "line",
-      deliveries: [{ kind: "sent", providerMessages: [{ id, position: 0 }] }],
+      deliveries: [{ kind: "sent" }, { kind: "sent", providerMessages: [{ id, position: 0 }] }],
     });
+    await c.consent();
     expect(await later(c, "Don't remember this: " + SECRET)).toEqual(["Got it, " + SECRET + "."]);
 
     await c.event({ kind: "message", text: "About that message", quote: { kind: "reference", id } });
@@ -741,6 +752,7 @@ describe("don't remember", () => {
     const user = 10515;
     const box = fakeBox({ signedIn: true });
     const c = await devChat(String(user), { model: scripted([]), at: "2099-11-04T10:00", channel: "telegram", box: box.deps });
+    await c.consent();
     await c.say("/claude");
     await c.received();
     const editedText = "Don't remember the revised hint: " + SECRET;

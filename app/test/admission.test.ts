@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { planAdmission, type AdmissionView } from "../src/agent/admission";
+import { planAdmission, planOpenAdmission, STAFF, type AdmissionView } from "../src/agent/admission";
 import type { InboxItem } from "../src/agent/turn";
 import type { Admission, AgentEvent, EpochMs, EventKey, InviteCode, LocalDate, TimeZone } from "../src/domain";
 import { NOTICES } from "../src/notices";
+import { NOTICE_URL } from "./testkit";
 
 const t = NOTICES.en;
 const NOW = Date.parse("2099-11-04T10:00:00+07:00") as EpochMs;
@@ -11,15 +12,34 @@ const code = "K7P3QZ" as InviteCode;
 
 const message = (text: string): AgentEvent => ({ kind: "message", text });
 const follow = (withCode?: InviteCode): AgentEvent => (withCode ? { kind: "lifecycle", change: "follow", at: NOW, code: withCode } : { kind: "lifecycle", change: "follow", at: NOW });
-const consent: AgentEvent = { kind: "choice", choice: { kind: "consent" }, at: NOW };
+const consent: AgentEvent = { kind: "choice", choice: { kind: "consent", version: 2 }, at: NOW };
 
 function view(admission: Admission, event: AgentEvent, now: EpochMs = NOW): AdmissionView {
   const item: InboxItem = { key: "tg:1" as EventKey, event, attempts: 1, receivedAt: now };
-  return { now, tz: "Asia/Bangkok" as TimeZone, language: "en", checkinLocal: "09:00", admission, batch: { items: [item] } };
+  return { now, tz: "Asia/Bangkok" as TimeZone, language: "en", checkinLocal: "09:00", admission, batch: { items: [item] }, privacyUrl: NOTICE_URL, trialEndsAt: null };
 }
 
 const stranger: Admission = { state: "stranger" };
 const consenting: Admission = { state: "consenting", code, at: NOW };
+
+test("open admission only changes to admitted on consent, across every starting state", () => {
+  const states: readonly Admission[] = [
+    stranger, consenting, { state: "waitlisted", reason: "no_code", toldOn: TODAY },
+    { state: "removed", at: NOW }, { state: "admitted", seat: STAFF, at: NOW },
+  ];
+  const events = [message("hi"), follow(), { kind: "lifecycle", change: "block", at: NOW } as const, consent];
+  for (const state of states) {
+    for (const event of events) {
+      const trialEndsAt = (NOW + 14 * 24 * 60 * 60_000) as EpochMs;
+      const step = planOpenAdmission({ ...view(state, event), trialEndsAt });
+      if (step.kind !== "commit") throw new Error("Open admission asked for an invite");
+      const joins = state.state !== "admitted" && state.state !== "removed" && event === consent;
+      expect(step.commit.next).toEqual(joins ? { state: "admitted", seat: STAFF, at: NOW } : state);
+      expect(step.commit.change).toBe(joins ? "consented" : null);
+      expect(step.commit.trialEndsAt).toBe(joins ? trialEndsAt : null);
+    }
+  }
+});
 
 describe("a code is checked when it is presented", () => {
   test("a follow with a code, /join CODE and a bare code each ask D1 to check it", () => {
@@ -33,15 +53,15 @@ describe("a code is checked when it is presented", () => {
     const step = planAdmission(view(stranger, follow(code)), { kind: "checked", check: { kind: "ok", cohort: "recruit", half: "intl_telegram" } });
     expect(step).toEqual({
       kind: "commit",
-      commit: { next: { state: "consenting", code, at: NOW }, change: "consenting", ensureCheckin: null },
-      text: t.privacy,
+      commit: { next: { state: "consenting", code, at: NOW }, change: "consenting", ensureCheckin: null, trialEndsAt: null },
+      text: t.privacy(NOTICE_URL),
       consent: true,
     });
   });
 
   test("both consent notices name the account delete command", () => {
-    expect(NOTICES.en.privacy).toContain("/erase");
-    expect(NOTICES.th.privacy).toContain("/erase");
+    expect(NOTICES.en.privacy(NOTICE_URL)).toContain("/erase");
+    expect(NOTICES.th.privacy(NOTICE_URL)).toContain("/erase");
   });
 
   test("a bad, used or full code waitlists the person and says why", () => {
@@ -49,7 +69,7 @@ describe("a code is checked when it is presented", () => {
       const step = planAdmission(view(stranger, message(code)), { kind: "checked", check: { kind } });
       expect(step, kind).toEqual({
         kind: "commit",
-        commit: { next: { state: "waitlisted", reason: kind, toldOn: TODAY }, change: "waitlisted", ensureCheckin: null },
+        commit: { next: { state: "waitlisted", reason: kind, toldOn: TODAY }, change: "waitlisted", ensureCheckin: null, trialEndsAt: null },
         text: t.waitlist[kind],
         consent: false,
       });
@@ -62,16 +82,16 @@ describe("without a code", () => {
     const first = planAdmission(view(stranger, follow()), null);
     expect(first).toEqual({
       kind: "commit",
-      commit: { next: { state: "waitlisted", reason: "no_code", toldOn: TODAY }, change: "waitlisted", ensureCheckin: null },
+      commit: { next: { state: "waitlisted", reason: "no_code", toldOn: TODAY }, change: "waitlisted", ensureCheckin: null, trialEndsAt: null },
       text: t.waitlist.no_code,
       consent: false,
     });
     const told: Admission = { state: "waitlisted", reason: "no_code", toldOn: TODAY };
-    expect(planAdmission(view(told, message("hello?")), null)).toEqual({ kind: "commit", commit: { next: told, change: null, ensureCheckin: null }, text: null, consent: false });
+    expect(planAdmission(view(told, message("hello?")), null)).toEqual({ kind: "commit", commit: { next: told, change: null, ensureCheckin: null, trialEndsAt: null }, text: null, consent: false });
     const tomorrow = (NOW + 24 * 60 * 60 * 1000) as EpochMs;
     expect(planAdmission(view(told, message("hello?"), tomorrow), null)).toEqual({
       kind: "commit",
-      commit: { next: { ...told, toldOn: "2099-11-05" }, change: null, ensureCheckin: null },
+      commit: { next: { ...told, toldOn: "2099-11-05" }, change: null, ensureCheckin: null, trialEndsAt: null },
       text: t.waitlist.no_code,
       consent: false,
     });
@@ -94,6 +114,7 @@ describe("the seat is claimed at consent", () => {
         next: { state: "admitted", seat, at: NOW },
         change: "consented",
         ensureCheckin: { key: "daily-checkin", kind: "checkin", origin: "system", note: "Daily check-in", dueAt: Date.parse("2099-11-05T09:00:00+07:00") },
+        trialEndsAt: null,
       },
       text: t.welcome,
       consent: false,
@@ -108,8 +129,8 @@ describe("the seat is claimed at consent", () => {
   test("anything else while consenting shows the privacy notice again and changes nothing", () => {
     expect(planAdmission(view(consenting, message("what is this?")), null)).toEqual({
       kind: "commit",
-      commit: { next: consenting, change: null, ensureCheckin: null },
-      text: t.privacy,
+      commit: { next: consenting, change: null, ensureCheckin: null, trialEndsAt: null },
+      text: t.privacy(NOTICE_URL),
       consent: true,
     });
   });
@@ -119,7 +140,7 @@ test("a removed person gets a fixed reply and stays removed", () => {
   const removed: Admission = { state: "removed", at: NOW };
   expect(planAdmission(view(removed, message(code)), null)).toEqual({
     kind: "commit",
-    commit: { next: removed, change: null, ensureCheckin: null },
+    commit: { next: removed, change: null, ensureCheckin: null, trialEndsAt: null },
     text: t.removed,
     consent: false,
   });

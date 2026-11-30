@@ -24,6 +24,7 @@ import {
   local,
   memoryLedger,
   openTask,
+  PRIVACY_VARS,
   propose,
   stripeChange,
   quiet,
@@ -196,7 +197,7 @@ const token = "box-token" as BoxToken;
 const posts = (rs: readonly FlyRequest[]) => rs.filter((r) => r.method === "POST").map((r) => [r.path, r.body]);
 
 describe("the static host shares one Claude login", () => {
-  const live = (vars: Record<string, string>): Env => ({ MODEL_BACKEND: "live", KEY_SECRET: TEST_KEY_SECRET, PUBLIC_URL: "https://giraffes.test", ...vars }) as unknown as Env;
+  const live = (vars: Record<string, string>): Env => ({ MODEL_BACKEND: "live", KEY_SECRET: TEST_KEY_SECRET, PUBLIC_URL: "https://giraffes.test", ...PRIVACY_VARS, ...vars }) as unknown as Env;
   const shared = { BOX_HOST: "static", BOX_SECRET, BOX_STATIC_URL: "https://box.example.test" };
 
   test("outside DEV_MODE it needs BOX_STATIC_OWNER, which must be an agent key", () => {
@@ -1289,6 +1290,7 @@ describe("connecting a Claude plan", () => {
     const retry = { retryable: true, detail: "503" };
     const box = fakeBox({ host: [retry, retry, retry, retry] });
     const c = await devChat(ids[0], { model: null, at: "2099-11-04T10:00", box: box.deps, channel });
+    await c.consent();
     await c.say("/claude");
     expect(await c.received()).toEqual([boxMessage("setting_up", lang, null).text]);
     expect((await c.snapshot()).box?.state).toBe("provisioning");
@@ -1303,6 +1305,7 @@ describe("connecting a Claude plan", () => {
   test.each(NOT_READY)("in $lang, a request after the box is gone gets the not-ready notice, and /claude sets it up and sends a link", async ({ lang, channel, ids, text }) => {
     const box = fakeBox({ host: [{ retryable: false, detail: "POST /apps: 400" }] });
     const c = await devChat(ids[1], { model: null, at: "2099-11-04T10:00", box: box.deps, channel });
+    await c.consent();
     await c.say("/claude");
     expect(await c.received()).toEqual([boxMessage("setting_up", lang, null).text, boxMessage("setup_failed", lang, null).text]);
     expect((await c.snapshot()).box).toBeNull();
@@ -1319,6 +1322,7 @@ describe("connecting a Claude plan", () => {
   test.each(NOT_READY)("in $lang, a request after the box is gone gets the not-ready notice, and /claude confirms a sign-in the box already has", async ({ lang, channel, ids, text }) => {
     const box = fakeBox({ host: [{ retryable: false, detail: "POST /apps: 400" }], signedIn: true });
     const c = await devChat(ids[2], { model: null, at: "2099-11-04T10:00", box: box.deps, channel });
+    await c.consent();
     await c.say("/claude");
     await c.received();
     expect((await c.snapshot()).box).toBeNull();
@@ -1949,7 +1953,8 @@ describe("confirming disk deletion on automatic reclaim", () => {
 
     if (who === "operator") {
       await runInDurableObject(stub, (_, { storage }) => { storage.sql.exec("DELETE FROM admission"); });
-      await c.say("hello");
+      await c.tap("c2");
+      await c.received();
     }
     await c.say("/claude");
     expect(await c.received()).toEqual([say("setting_up")]);

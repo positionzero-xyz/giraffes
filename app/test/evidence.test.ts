@@ -123,6 +123,7 @@ describe("a task completes only on evidence", () => {
       turn({ actions: [quiet()] }),
     ]);
     const c = await devChat(user, { model, at: "2099-11-04T10:00", channel });
+    await c.consent();
     await c.say("plan me a weekend in Chiang Mai");
     await c.received();
     await c.advanceTo("2099-11-06T11:00");

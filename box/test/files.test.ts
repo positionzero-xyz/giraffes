@@ -15,8 +15,8 @@ const TOKEN = "b-files-test-token-0123456789abcdefghijklmnop";
 const APPEND = "You are Giraffe, a personal assistant.";
 const REMEMBER = { name: "remember", description: "Remember a fact.", inputSchema: { type: "object", properties: { note: { type: "string" } }, required: ["note"] } };
 
-/** A real 2x2 PNG, because the CLI decodes every image and sends a note in place of one it can't read. */
-function png(marker: string): Buffer {
+/** A real PNG, 2x2 unless given a size, because the CLI decodes every image and sends a note in place of one it can't read. */
+function png(marker: string, width = 2, height = 2): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
     const length = Buffer.alloc(4);
@@ -26,10 +26,11 @@ function png(marker: string): Buffer {
     return Buffer.concat([length, body, crc]);
   };
   const header = Buffer.alloc(13);
-  header.writeUInt32BE(2, 0);
-  header.writeUInt32BE(2, 4);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
   header.set([8, 2, 0, 0, 0], 8);
-  const rows = Buffer.from([0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 255, 255, 0]);
+  const row = (y: number) => Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, y % 2 === 0 ? 0x40 : 0xc0)]);
+  const rows = width === 2 && height === 2 ? Buffer.from([0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 255, 255, 0]) : Buffer.concat(Array.from({ length: height }, (_, y) => row(y)));
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),
@@ -125,6 +126,34 @@ describe("files on an agent turn through the real Claude Code CLI", { skip: exis
     assert.notEqual(rolled.body.session.id, first.body.session.id);
     assert.deepEqual(filesHolding(scratch, marker), []);
     assert.deepEqual(filesHolding(join(dir, "config"), png(marker).toString("base64")), []);
+  });
+
+  const newestBlocks = () => {
+    const user = lastSent().messages.filter((m) => m.role === "user").at(-1);
+    return (Array.isArray(user?.content) ? user.content : []) as { type: string; text?: string; source?: { media_type: string; data: string } }[];
+  };
+
+  it("shrinks a photo wider than 2000 px before it reaches the API, and passes a smaller one unchanged", async () => {
+    writeFileSync(script, JSON.stringify({ calls: [], text: "A wide photo." }));
+    const wide = png("WIDE", 3000, 40).toString("base64");
+    assert.equal((await post("agent/files", body("New\nPerson: [photo]", [{ ...image, data: wide }]))).status, 200);
+    const sentWide = newestBlocks().find((b) => b.type === "image");
+    assert.equal(sentWide?.source?.media_type, "image/png");
+    const width = Buffer.from(sentWide?.source?.data ?? "", "base64").readUInt32BE(16);
+    assert.ok(width <= 2000, `sent ${width} px wide`);
+
+    const narrow = png("NARROW", 1900, 40).toString("base64");
+    assert.equal((await post("agent/files", body("New\nPerson: [photo]", [{ ...image, data: narrow }]))).status, 200);
+    assert.equal(newestBlocks().find((b) => b.type === "image")?.source?.data, narrow);
+  });
+
+  it("sends only the CLI's own note for an image it can't decode (an open gap: the model answers without the photo)", async () => {
+    writeFileSync(script, JSON.stringify({ calls: [], text: "ok" }));
+    const broken = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(600, 0x5a)]).toString("base64");
+    assert.equal((await post("agent/files", body("New\nPerson: [photo]", [{ type: "image", media_type: "image/jpeg", data: broken }]))).status, 200);
+    const blocks = newestBlocks();
+    assert.equal(blocks.some((b) => b.type === "image"), false);
+    assert.match(blocks[0]?.text ?? "", /^\[Image could not be processed/);
   });
 
   it("refuses files it would not pass on", async () => {

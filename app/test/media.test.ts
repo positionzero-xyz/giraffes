@@ -1,12 +1,12 @@
 import { createHmac } from "node:crypto";
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import worker from "../src/worker";
 import { lineChannel } from "../src/channels/line";
 import { telegramChannel } from "../src/channels/telegram";
 import { boxClient } from "../src/box/client";
 import type { BoxToken } from "../src/box/names";
-import type { EpochMs } from "../src/domain";
+import { CONSENT_VERSION, type EpochMs } from "../src/domain";
 import { NOTICES } from "../src/notices";
 import { FORGET_TEXT } from "../src/agent/forget-text";
 import {
@@ -197,6 +197,27 @@ describe("photos and PDFs reach the box as content blocks", () => {
     expect(boxTurns(box).at(-1)?.user).toContain("Person: [photo] is this ripe?");
   });
 
+  test("a photo sent while the forget's box erase is still pending is held and then reaches the box with its file", async () => {
+    const { box, c } = await boxPerson("7107", "telegram");
+    c.channel.files.set("tg-held-erase", { bytes: PHOTO, mime: "image/png" });
+    box.eraseSteps.push("fail");
+    await c.say("/forget all");
+    expect(box.erases).toEqual([1]);
+    c.clock.set((c.clock.now() + 1000) as EpochMs);
+    await telegramSays(c, "7107", tgPhoto("tg-held-erase", "is this ripe?"));
+    expect(c.channel.fetched).toEqual([]);
+
+    box.replies.push({ kind: "reply", step: chat("Yes, it's ripe.") });
+    for (let i = 0; i < 6 && box.erases.length < 2; i++) {
+      c.clock.set((c.clock.now() + 5 * 60_000) as EpochMs);
+      await c.settle();
+    }
+    expect(box.erases).toEqual([1, 1]);
+    expect((await c.received()).at(-1)).toBe("Yes, it's ripe.");
+    expect(c.channel.fetched.map((f) => f.id)).toEqual(["tg-held-erase"]);
+    expect(boxTurns(box).at(-1)?.files).toEqual([imageBlock(PHOTO)]);
+  });
+
   test("/retry after a photo sends the photo again, not a stand-in for it", async () => {
     const { box, c } = await boxPerson("7106", "telegram");
     c.channel.files.set("tg-retry", { bytes: PHOTO, mime: "image/png" });
@@ -373,6 +394,36 @@ describe("only a pointer to the file is kept, and privacy rules cover it", () =>
     await c.received();
     await telegramSays(c, "7403", tgPhoto("tg-stranger"));
     expect(c.channel.fetched.map((f) => f.id)).toEqual(["tg-stranger"]);
+  });
+
+  test("nothing is fetched or kept for someone who agreed only to an older notice, until they agree again", async () => {
+    const { box, c } = await boxPerson("7405", "telegram");
+    await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_agent, { storage }) => {
+      storage.sql.exec("UPDATE admission SET consent_version = ?", CONSENT_VERSION - 1);
+    });
+    c.channel.files.set("tg-old-consent", { bytes: PHOTO, mime: "image/png" });
+    await telegramSays(c, "7405", tgPhoto("tg-old-consent", "what is this?"));
+    const button = c.channel.delivered.at(-1)?.button;
+    expect(button?.label).toBe(NOTICES.en.consentButton);
+    expect(c.channel.fetched).toEqual([]);
+    expect(await holding(c.agent, "tg-old-consent")).toEqual([]);
+
+    if (!button) throw new Error("no consent button");
+    await c.tap(button.data);
+    await c.received();
+    box.replies.push({ kind: "reply", step: chat("A giraffe.") });
+    await telegramSays(c, "7405", tgPhoto("tg-old-consent"));
+    expect(c.channel.fetched.map((f) => f.id)).toEqual(["tg-old-consent"]);
+  });
+
+  test("nothing is fetched or kept for a stranger under the invite-only beta", async () => {
+    const box = fakeBox({ signedIn: true });
+    const c = await devChat("7406", { model: scripted([]), at: "2099-11-04T10:00", box: box.deps, channel: "telegram", admission: "beta" });
+    c.channel.files.set("tg-beta-stranger", { bytes: PHOTO, mime: "image/png" });
+    await telegramSays(c, "7406", tgPhoto("tg-beta-stranger", "hi"));
+    expect((await c.received()).length).toBeGreaterThan(0);
+    expect(c.channel.fetched).toEqual([]);
+    expect(await holding(c.agent, "tg-beta-stranger")).toEqual([]);
   });
 
   test("nothing is fetched or kept for a removed person", async () => {

@@ -154,7 +154,6 @@ export type OutboxTriggerKind = AgentEventKind | "background";
 type SavedReference = SavedCursor & { readonly snapshot: string | null };
 
 export type OutboxRow = Omit<OutboundMessage, "texts" | "document"> & {
-  readonly eventKey: EventKey;
   /** Set on the forget's own messages: its pages, notices and receipt, which may go out during its hold. */
   readonly privacy: Privacy | null;
   readonly epoch: ForgetEpoch | null;
@@ -294,7 +293,6 @@ type WakeupCols = {
 const WAKEUP_COLS = "id, key, kind, origin, note, due_at, task_id, bookkeeping, repeat, repeat_anchor, time_zone";
 type OutboxCols = {
   id: OutboxId;
-  event_key: EventKey;
   trigger_kind: OutboxTriggerKind;
   intent: Intent;
   texts: string;
@@ -2078,7 +2076,7 @@ export class AgentStore {
       ).rowsWritten;
       if (changed === 0 || notice === null) return;
       this.insertOutbox(crypto.randomUUID() as OutboxId, eventKey.watch(watch.id), {
-        texts: [notice], intent: "unasked", purpose: "unlinked", triggerKind: "wakeup",
+        texts: [notice], intent: "requested", triggerKind: "background",
         replyOnly: false, taskId: null, choice: null, options: null, spans: [interpolated(notice, watch.key).spans ?? []],
       }, now);
     });
@@ -2173,7 +2171,7 @@ export class AgentStore {
     const { epoch, op } = this.forget();
     return this.sql
       .exec<OutboxCols>(
-        `SELECT id, event_key, trigger_kind, intent, texts, reply_token, reply_expires, admitted_day, in_doubt, attempts, task_id, purpose, choice, options, reply_only,
+        `SELECT id, trigger_kind, intent, texts, reply_token, reply_expires, admitted_day, in_doubt, attempts, task_id, purpose, choice, options, reply_only,
                 saved_snapshot, saved_item, saved_offset, privacy, epoch,
                 EXISTS (SELECT 1 FROM export_request WHERE outbox_id = o.id) AS export_requested, (${ROUTINE_OUTBOX}) AS routine
          FROM outbox o WHERE status = 'pending' AND ready_at <= ? AND (? = 0 OR epoch = ?) ORDER BY created_at, rowid LIMIT ?`,
@@ -2189,7 +2187,6 @@ export class AgentStore {
           id: r.id,
           to: agent.identity,
           intent: r.intent,
-          eventKey: r.event_key,
           triggerKind: r.trigger_kind,
           admittedDay: r.admitted_day,
           routine: r.routine === 1,

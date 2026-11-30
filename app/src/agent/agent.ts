@@ -2240,8 +2240,6 @@ export class Agent extends DurableObject<Env> {
     if (row.attempts >= MAX_DELIVERY_ATTEMPTS) return this.#store.drop(row.id, "failed", now, unaskedLog("failed", row.admittedDay), "pending");
     if (a.status === "blocked") return this.#store.drop(row.id, "blocked", now, unaskedLog("dropped_blocked", null), "pending");
     if (row.privacy === "receipt" && row.inDoubt && row.to.channel === "telegram") return this.#store.drop(row.id, "failed", now, [], "pending");
-    const watchWithoutRetryKey = row.eventKey.startsWith("watch:") && row.to.channel === "telegram";
-    if (watchWithoutRetryKey && row.inDoubt) return this.#store.drop(row.id, "failed", now, unaskedLog("failed", row.admittedDay), "pending");
 
     if (row.triggerKind === "background") {
       const until = quietUntil(now, a.tz);
@@ -2306,7 +2304,7 @@ export class Agent extends DurableObject<Env> {
     }
     if (!claim.live()) return;
     const delivery = await this.#deps.channels[row.to.channel].deliver({
-      ...row, texts, ...(document ? { document } : {}), ...(watchWithoutRetryKey ? { sendAtMostOnce: true } : {}),
+      ...row, texts, ...(document ? { document } : {}),
     }, now, claim.live);
     const after = this.#deps.clock.now();
     if (row.routine) this.#store.finishRoutineDelivery(row.id, delivery.kind === "sent" || delivery.kind === "in_doubt" ? after : null);
@@ -2327,9 +2325,6 @@ export class Agent extends DurableObject<Env> {
         // A receipt that may have gone out isn't sent twice, since Telegram has no idempotency key; /forget status offers it.
         if (row.privacy === "receipt" && (delivery.kind === "in_doubt" || row.to.channel === "telegram")) {
           return this.#store.drop(row.id, "failed", after, [], "sending");
-        }
-        if (watchWithoutRetryKey && delivery.kind === "in_doubt") {
-          return this.#store.drop(row.id, "failed", after, unaskedLog("failed", day), "sending");
         }
         if (row.attempts + 1 < MAX_DELIVERY_ATTEMPTS) {
           return delivery.kind === "in_doubt" ? this.#store.rescheduleInDoubt(row.id, at) : this.#store.reschedule(row.id, at, "sending");

@@ -183,7 +183,6 @@ export type ReplyOptions =
  * must go out in one call.
  */
 export type OutboundMessage = {
-  readonly sendAtMostOnce?: boolean;
   readonly id: OutboxId;
   readonly to: Identity;
   readonly texts: readonly [string, ...string[]];

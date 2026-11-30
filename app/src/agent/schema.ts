@@ -819,7 +819,14 @@ const PAGE_WATCH = `
     BEGIN UPDATE saved_items SET revision = revision + 1; END;
 `;
 
-export const MIGRATIONS: readonly string[] = [...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH];
+const REQUESTED_WATCH_NOTICES = `
+  UPDATE outbox SET intent = 'requested', trigger_kind = 'background', admitted_day = NULL, purpose = NULL
+  WHERE event_key GLOB 'watch:*' AND intent = 'unasked';
+`;
+
+export const MIGRATIONS: readonly string[] = [
+  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES,
+];
 
 export function migrate(storage: DurableObjectStorage): void {
   const sql = storage.sql;
@@ -849,6 +856,7 @@ export function migrate(storage: DurableObjectStorage): void {
       sql.exec(CLEAR_PRIVATE_HISTORY);
       apply(ADD_CONSENT_VERSION);
       apply(PAGE_WATCH);
+      apply(REQUESTED_WATCH_NOTICES);
       record(MIGRATIONS.length);
     });
     return;

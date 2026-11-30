@@ -1,6 +1,5 @@
 import { expect, test } from "vitest";
 import { ACCOUNT_COPY } from "../src/agent/account";
-import { DEFAULT_AMOUNTS } from "../src/billing/setup";
 import { OUTREACH } from "../src/policy/outreach";
 import { billingOn, chat, devChat, fakeBox, fakeProvider, giveKey, NOTICE_URL, send } from "./testkit";
 
@@ -36,9 +35,8 @@ test.each([17, 31])("the key provider gets English facts with the configured %i-
   expect(facts).toContain("Giraffe is an AI assistant");
   expect(facts).toContain("/block");
   expect(facts).toContain(`${trialDays}-day trial`);
-  expect(facts).toContain(`Standard ${DEFAULT_AMOUNTS.standard / 100} THB/month`);
-  expect(facts).toContain(`Plus ${DEFAULT_AMOUNTS.plus / 100} THB/month`);
-  expect(facts).toContain(`extra Plus seat ${DEFAULT_AMOUNTS.seat / 100} THB/month`);
+  expect(facts).toContain("Plans: Standard, Plus.");
+  expect(facts).not.toMatch(/\d+\s*(THB|baht|บาท)|฿/i);
   expect(facts).not.toContain("AI included");
   expect(facts).toContain("outside Thailand");
   expect(facts).not.toContain("/connect");

@@ -1,5 +1,4 @@
 import { PLAN_LABELS } from "../billing/say";
-import { DEFAULT_AMOUNTS } from "../billing/setup";
 import { offeredPlans } from "../billing/stripe";
 import { DEV_BLOCK_COMMAND } from "../channels/dev";
 import type { BillingConfig } from "../config";
@@ -21,18 +20,11 @@ export function productFacts(input: {
 }): string {
   const { language, billing, privacyUrl, canConnectPlan, canConnectKey, devChannel } = input;
   const th = language === "th";
-  const perMonth = th ? "บาท/เดือน" : "THB/month";
-  const amount = (name: keyof typeof DEFAULT_AMOUNTS) => `${DEFAULT_AMOUNTS[name] / 100} ${perMonth}`;
-  const plans = billing.on ? offeredPlans(billing.stripe) : [];
-  const prices = plans.flatMap((plan) => [
-    `${PLAN_LABELS[plan]} ${amount(plan)}`,
-    ...(plan === "plus" && billing.rules.plusSeats < billing.rules.plusMaxSeats
-      ? [`${th ? "ที่นั่ง Plus เพิ่ม" : "extra Plus seat"} ${amount("seat")}`] : []),
-  ]).join(", ");
+  const plans = billing.on ? offeredPlans(billing.stripe).map((plan) => PLAN_LABELS[plan]).join(", ") : "";
   const days = billing.rules.trialDays;
   const price = billing.on ? (th
-    ? `ราคาเริ่มต้นที่ใช้ตั้งค่าระบบ ${prices} ส่ง ${c.plan} เพื่อดูราคาจริงในหน้าชำระเงิน${days > 0 ? ` ผู้มีสิทธิ์ทดลองใช้ได้ ${days} วัน` : ""}`
-    : `Billing setup defaults: ${prices}. Use ${c.plan} for actual checkout prices.${days > 0 ? ` Eligible accounts start on a ${days}-day trial.` : ""}`)
+    ? `แพ็กเกจ: ${plans} ส่ง ${c.plan} เพื่อดูราคาและสมัคร ห้ามบอกราคาเอง${days > 0 ? ` ผู้มีสิทธิ์ทดลองใช้ได้ ${days} วัน` : ""}`
+    : `Plans: ${plans}. Send ${c.plan} to see prices and sign up; never state a price yourself.${days > 0 ? ` Eligible accounts start on a ${days}-day trial.` : ""}`)
     : (th ? `Giraffe รุ่นทดลองฟรี ส่ง ${c.plan} เพื่อดูแพ็กเกจของคุณ` : `Giraffe is free in this beta. Send ${c.plan} to see your plan.`);
 
   return (th ? [

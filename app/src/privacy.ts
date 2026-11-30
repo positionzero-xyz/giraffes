@@ -13,7 +13,10 @@ export const RETENTION_DAYS = {
   handledIncoming: days(DEDUPE_WINDOW_MS),
   unusedBox: days(BOX.reclaimAfterMs),
   boxAfterPlanEnds: days(BOX.retireAfterMs),
+  boxDiskCopies: Math.max(...HOST_BACKUP_DAYS.fly.map((d) => d ?? NaN)),
 } as const;
+
+const UPDATED = { en: "Last updated: 30 November 2026", th: "แก้ไขล่าสุด: 30 พฤศจิกายน 2569" } as const;
 
 const escape = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
@@ -52,6 +55,7 @@ function english(controller: string, contact: string): readonly Section[] {
         "Cloudflare stores Giraffe's data and runs the service.",
         "The AI you connect receives your messages and what Giraffe has saved, each time it answers: your own AI provider account, or your Claude plan through a private machine on Fly.io. On a plan where Giraffe pays for the AI, it is an AI provider Giraffe chose. Each provider handles data under its own terms.",
         "Fly.io runs the private machine for people who connect a Claude plan. Claude Code's files from your chats stay on it until the machine is removed.",
+        "When Giraffe searches the web for you, it sends the search words to a web search provider. Search providers keep a record of the searches they receive, under their own policies.",
         "LINE (LY Corporation) or Telegram carries every message, under its own terms.",
         "Stripe processes payments.",
         "Authorities, when the law requires it.",
@@ -59,7 +63,7 @@ function english(controller: string, contact: string): readonly Section[] {
     },
     {
       heading: "Outside Thailand",
-      body: ["To answer you, Giraffe transfers your messages and relevant saved information to an AI provider outside Thailand. Other providers, including Cloudflare, Fly.io and your chat app, may also process data abroad. Data protection in those countries may differ from Thailand's."],
+      body: ["To answer you, Giraffe transfers your messages and relevant saved information to an AI provider outside Thailand. Other providers, including Cloudflare, Fly.io, your chat app and the web search provider, may also process data abroad. Data protection in those countries may differ from Thailand's."],
     },
     {
       heading: "How long",
@@ -69,7 +73,7 @@ function english(controller: string, contact: string): readonly Section[] {
         `Incoming messages, after Giraffe has handled them: removed at the first cleanup after ${r.handledIncoming} days. A first-contact consent button expires after ${days(CONSENT_CHALLENGE_MS)} days. Giraffe keeps the information needed to verify that button until it is used, replaced or expires.`,
         `The summary, notes, reminders, tasks, plans, settings and usage records are kept while you use the service and can be removed with /erase. Cloudflare restore copies can remain for up to ${HOST_BACKUP_DAYS.durableObject} days. Providers may retain their own copies, and Stripe may keep required payment records.`,
         `A download prepared with /export expires after ${days(EXPORT_LIFETIME_MS)} day.`,
-        `The private machine for a Claude plan, and its files: until you remove the connection. Giraffe also removes it if nobody ever signs in to it, no sooner than about ${r.unusedBox} days after the first sign-in link, and about ${r.boxAfterPlanEnds} days after it finds that your plan no longer includes it. Giraffe checks that when it handles a message, reminder or check-in for you.`,
+        `The private machine for a Claude plan, and its files: until you remove the connection. Giraffe also removes it if nobody ever signs in to it, no sooner than about ${r.unusedBox} days after the first sign-in link, and about ${r.boxAfterPlanEnds} days after it finds that your plan no longer includes it. Giraffe checks that when it handles a message, reminder or check-in for you. After the machine is removed, Fly.io restore copies of its disk can remain for up to ${r.boxDiskCopies} days.`,
       ],
     },
     {
@@ -116,6 +120,7 @@ function thai(controller: string, contact: string): readonly Section[] {
         "Cloudflare เก็บข้อมูลและให้บริการระบบของ Giraffe",
         "AI ที่คุณเชื่อมไว้ได้รับข้อความและสิ่งที่ Giraffe บันทึกไว้ทุกครั้งที่ตอบ: บัญชีผู้ให้บริการ AI ของคุณเอง หรือแพ็กเกจ Claude ผ่านเครื่องส่วนตัวบน Fly.io ในแพ็กเกจที่ Giraffe เป็นผู้จ่ายค่า AI จะเป็นผู้ให้บริการ AI ที่ Giraffe เลือก แต่ละรายจัดการข้อมูลตามเงื่อนไขของตัวเอง",
         "Fly.io ให้บริการเครื่องส่วนตัวสำหรับผู้ที่เชื่อมแพ็กเกจ Claude ไฟล์ของ Claude Code จากแชตของคุณจะอยู่ในเครื่องนั้นจนกว่าจะลบเครื่อง",
+        "เมื่อ Giraffe ค้นหาข้อมูลบนเว็บให้คุณ Giraffe จะส่งคำค้นหาไปยังผู้ให้บริการค้นหาเว็บ ซึ่งเก็บบันทึกการค้นหาที่ได้รับไว้ตามนโยบายของตัวเอง",
         "LINE (LY Corporation) หรือ Telegram รับส่งทุกข้อความตามเงื่อนไขของตัวเอง",
         "Stripe ประมวลผลการชำระเงิน",
         "หน่วยงานรัฐ เมื่อกฎหมายกำหนด",
@@ -123,7 +128,7 @@ function thai(controller: string, contact: string): readonly Section[] {
     },
     {
       heading: "การส่งข้อมูลไปต่างประเทศ",
-      body: ["เพื่อตอบคุณ Giraffe ส่งข้อความและข้อมูลที่เกี่ยวข้องไปยังผู้ให้บริการ AI นอกประเทศไทย ผู้ให้บริการรายอื่น เช่น Cloudflare, Fly.io และแอปแชต อาจประมวลผลข้อมูลในต่างประเทศเช่นกัน ประเทศเหล่านั้นอาจมีมาตรฐานการคุ้มครองข้อมูลต่างจากไทย"],
+      body: ["เพื่อตอบคุณ Giraffe ส่งข้อความและข้อมูลที่เกี่ยวข้องไปยังผู้ให้บริการ AI นอกประเทศไทย ผู้ให้บริการรายอื่น เช่น Cloudflare, Fly.io แอปแชต และผู้ให้บริการค้นหาเว็บ อาจประมวลผลข้อมูลในต่างประเทศเช่นกัน ประเทศเหล่านั้นอาจมีมาตรฐานการคุ้มครองข้อมูลต่างจากไทย"],
     },
     {
       heading: "เก็บนานเท่าไร",
@@ -133,7 +138,7 @@ function thai(controller: string, contact: string): readonly Section[] {
         `ข้อความขาเข้า หลังจาก Giraffe จัดการแล้ว: ลบในการล้างข้อมูลครั้งแรกหลัง ${r.handledIncoming} วัน ปุ่มยินยอมสำหรับผู้ใช้ใหม่หมดอายุใน ${days(CONSENT_CHALLENGE_MS)} วัน Giraffe เก็บข้อมูลที่ใช้ตรวจสอบปุ่มนี้จนกว่าจะกดปุ่ม ได้รับปุ่มใหม่ หรือปุ่มหมดอายุ`,
         `Giraffe เก็บสรุป โน้ต การเตือน งาน แผน การตั้งค่า และบันทึกการใช้งานไว้ระหว่างที่ใช้บริการ คุณลบได้ด้วย /erase สำเนาสำหรับกู้คืนของ Cloudflare อาจอยู่ได้ถึง ${HOST_BACKUP_DAYS.durableObject} วัน ผู้ให้บริการอาจเก็บสำเนาของตน และ Stripe อาจเก็บบันทึกการชำระเงินที่จำเป็น`,
         `ไฟล์ที่เตรียมด้วย /export หมดอายุใน ${days(EXPORT_LIFETIME_MS)} วัน`,
-        `เครื่องส่วนตัวสำหรับแพ็กเกจ Claude และไฟล์ในเครื่อง: จนกว่าคุณจะลบการเชื่อม นอกจากนี้ Giraffe จะลบเองถ้าไม่เคยมีการเข้าสู่ระบบเลย โดยไม่เร็วกว่าประมาณ ${r.unusedBox} วันหลังส่งลิงก์เข้าสู่ระบบครั้งแรก และประมาณ ${r.boxAfterPlanEnds} วันหลังจาก Giraffe พบว่าแพ็กเกจของคุณไม่รวมบริการนี้แล้ว ซึ่ง Giraffe ตรวจทุกครั้งที่จัดการข้อความ การเตือน หรือการทักทายให้คุณ`,
+        `เครื่องส่วนตัวสำหรับแพ็กเกจ Claude และไฟล์ในเครื่อง: จนกว่าคุณจะลบการเชื่อม นอกจากนี้ Giraffe จะลบเองถ้าไม่เคยมีการเข้าสู่ระบบเลย โดยไม่เร็วกว่าประมาณ ${r.unusedBox} วันหลังส่งลิงก์เข้าสู่ระบบครั้งแรก และประมาณ ${r.boxAfterPlanEnds} วันหลังจาก Giraffe พบว่าแพ็กเกจของคุณไม่รวมบริการนี้แล้ว ซึ่ง Giraffe ตรวจทุกครั้งที่จัดการข้อความ การเตือน หรือการทักทายให้คุณ หลังลบเครื่องแล้ว สำเนาสำหรับกู้คืนของดิสก์ที่ Fly.io อาจอยู่ได้อีกถึง ${r.boxDiskCopies} วัน`,
       ],
     },
     {
@@ -148,8 +153,8 @@ function thai(controller: string, contact: string): readonly Section[] {
   ];
 }
 
-const render = (lang: string, title: string, sections: readonly Section[]) =>
-  `<section lang="${lang}"><h1>${title}</h1>${sections
+const render = (lang: keyof typeof UPDATED, title: string, sections: readonly Section[]) =>
+  `<section lang="${lang}"><h1>${title}</h1><p>${UPDATED[lang]}</p>${sections
     .map((s) => `<h2>${s.heading}</h2>${s.body.map((p) => `<p>${p}</p>`).join("")}`)
     .join("")}</section>`;
 

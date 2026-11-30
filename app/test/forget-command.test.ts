@@ -120,6 +120,33 @@ describe("replies after a forget", () => {
     model.assertDone();
   });
 
+  test.each([false, true])("a held dev message is answered once after /forget all, without the chat before it (list reopened: %s)", async (reopen) => {
+    const model = scripted([
+      turn({ actions: [{ type: "remember", note: MARKER }, send(`I saved ${MARKER}.`)] }),
+      chat("Tomorrow looks sunny."),
+    ]);
+    const c = await devChat(`held-weather-all-${reopen}`, { model, at: "2099-11-04T10:00" });
+    expect(await say(c, `Remember this: ${MARKER}`)).toEqual([`I saved ${MARKER}.`]);
+    const [page] = await say(c, "/forget");
+    const weather = "What's the weather today?";
+    c.clock.set((c.clock.now() + 1000) as EpochMs);
+    const held = { id: "weather", at: c.clock.now() };
+    await c.say(weather, held);
+    expect(await c.received()).toEqual([en.reviewOpen(codeOf(page))]);
+    if (reopen) await say(c, "/forget");
+
+    expect(await say(c, "/forget all")).toEqual([receipt(), "Tomorrow looks sunny."]);
+    expect(model.calls).toHaveLength(2);
+    expect(model.calls[1].user).toContain(`Person: ${weather}`);
+    expect(model.calls[1].user.toLowerCase()).not.toContain(MARKER);
+    expect(await holding(c, MARKER)).toEqual([]);
+
+    await c.say(weather, held);
+    expect(await c.received()).toEqual([]);
+    expect(model.calls).toHaveLength(2);
+    model.assertDone();
+  });
+
   test("a Telegram reply cannot bring a forgotten message into the prompt", async () => {
     const user = 10502;
     const oldText = `I saved ${MARKER}.`;

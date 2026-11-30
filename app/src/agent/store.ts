@@ -2512,7 +2512,7 @@ export class AgentStore {
     return this.tx(() => this.begin(trigger, now));
   }
 
-  private begin(trigger: ProviderOrder, now: EpochMs, refreshReview = false): { readonly op: string; readonly epoch: ForgetEpoch } {
+  private begin(trigger: ProviderOrder, now: EpochMs, keepHeld = false): { readonly op: string; readonly epoch: ForgetEpoch } {
     const f = this.forget();
     const op = crypto.randomUUID();
     const epoch = (f.epoch + 1) as ForgetEpoch;
@@ -2528,8 +2528,8 @@ export class AgentStore {
       .filter((r) => {
         const event = fromJson<AgentEvent>(r.payload);
         if (!agent || event.kind === "wakeup" || event.kind === "checkin") return true;
-        // Refreshing a list keeps ordinary messages already waiting behind the hold, while new arrivals still use the new cutoff.
-        if (refreshReview && event.kind === "message" && !event.edited && event.optionEpoch === undefined &&
+        // A forget that replaces an open list keeps ordinary messages already waiting behind the hold, while new arrivals still use the new cutoff.
+        if (keepHeld && event.kind === "message" && !event.edited && event.optionEpoch === undefined &&
             commandOf(event) === null && !event.text.trimStart().startsWith("/")) return false;
         return coveredByForget({ agent: agent.key, identity: agent.identity, key: r.event_key, receivedAt: r.received_at, event }, next);
       })
@@ -2579,7 +2579,7 @@ export class AgentStore {
       case "start":
       case "all":
         if (order === null) throw new Error("a /forget message has no place in its provider's order");
-        this.begin(order, now, cmd.kind === "start" && f?.phase === "review");
+        this.begin(order, now, f?.phase === "review");
         this.clearChat();
         this.keepReply(reply);
         if (cmd.kind === "all") {

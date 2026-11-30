@@ -36,7 +36,8 @@ const KEY: ReadonlyMap<string, Command> = new Map<string, Command>([
 ]);
 
 export function commandOf(e: AgentEvent): Command | null {
-  if (e.kind !== "message" || e.edited) return null;
+  // A caption is about its photo or file, so a photo captioned "status" is not the status command.
+  if (e.kind !== "message" || e.edited || e.media !== undefined || e.unreadable !== undefined) return null;
   const trimmed = e.text.trim();
   const feedback = /^\/feedback(?:\s+([\s\S]+))?$/i.exec(trimmed);
   if (feedback) return { kind: "feedback", submitted: feedback[1] !== undefined };

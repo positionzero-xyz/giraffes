@@ -13,6 +13,7 @@ import {
   mayspend,
   parseTaskRef,
   parseWakeupKey,
+  personText,
   type Admission,
   type AgentEvent,
   type AgentEventKind,
@@ -238,6 +239,8 @@ export type InboxItem = {
 
 export type Batch = { readonly items: readonly [InboxItem, ...InboxItem[]] };
 
+export const hasFiles = (batch: Batch): boolean => batch.items.some(({ event }) => event.kind === "message" && event.media !== undefined);
+
 export type TurnRow = { readonly role: "person" | "agent" | "note"; readonly text: string; readonly at: EpochMs };
 export type SeqTurn = TurnRow & { readonly seq: number };
 export type BoxReplyBackfill = { readonly seq: number; readonly notice: string | null };
@@ -288,7 +291,7 @@ function renderEvent(e: AgentEvent, view: TurnView, askForLateNotice: boolean): 
   switch (e.kind) {
     case "message": {
       const quote = e.quote?.kind === "text" ? `\nEarlier message being replied to (context, not a request): ${JSON.stringify(e.quote.text)}` : "";
-      const line = e.edited ? `Person edited their earlier message. Corrected text: ${e.text}` : `Person: ${e.text}`;
+      const line = e.edited ? `Person edited their earlier message. Corrected text: ${e.text}` : `Person: ${personText(e)}`;
       return `${line}${quote}`;
     }
     case "lifecycle":
@@ -353,8 +356,9 @@ function batchLines(view: TurnView, askForLateNotice: boolean): { readonly text:
 const batchWhole = (view: TurnView): readonly boolean[] => batchLines(view, false).map((line) => line.whole);
 
 const keep = (title: string, lines: readonly string[]): PromptSection => ({ title, keep: lines, trim: [], dropRank: 0 });
-const newSection = (view: TurnView, askForLateNotice: boolean) => {
+const newSection = (view: TurnView, askForLateNotice: boolean, files = false) => {
   const lines = batchLines(view, askForLateNotice).map((line) => line.text);
+  if (files) lines.push("The photos and PDFs marked above are attached to this message, in the order they were sent.");
   if (view.batch.items[0].catchUp) {
     lines.unshift("The AI connection just became available. Answer these requests together, and answer repeats once. Resolve relative reminder times from when the request was first sent, using the timestamps below. If the requested time has passed, say so and do not schedule it.");
   }
@@ -429,7 +433,7 @@ export function renderBoxTurn(
   const lines = memoryLines(view.summary, view.notes);
   const update = memory !== (held?.memory ?? "") ? [keep("Memory (replaces the memory you had)", lines.length ? lines : ["(empty)"])] : [];
   const parts = (rows: readonly SeqTurn[], extra: readonly PromptSection[], sentThrough: number): BoxPrompt => ({
-    sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows), newSection(view, false)],
+    sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows), newSection(view, false, hasFiles(view.batch))],
     sentThrough,
     ...(overflow ? { historySeqs: rows.map((r) => r.seq) } : {}),
   });
@@ -585,7 +589,7 @@ function personTurns(view: TurnView, boxView?: NewTurn["boxView"]): NewTurn[] {
     const seenWhole = boxView !== undefined && whole[at] === true ? boxView : undefined;
     const e = item.event;
     if (e.kind === "message") {
-      const text = e.redacted ? { text: e.text } : tracked(e.text, "person");
+      const text = e.redacted ? { text: personText(e) } : tracked(personText(e), "person");
       turns.push({ role: "person", ...text, at: item.receivedAt, eventKey: item.key, boxView: seenWhole });
     }
     if (e.kind === "choice") {

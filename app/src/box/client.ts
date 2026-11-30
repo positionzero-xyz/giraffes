@@ -1,4 +1,6 @@
+import { Buffer } from "node:buffer";
 import { z } from "zod";
+import type { TurnFile } from "../channels/files";
 import { readBridgeReply, UNREADABLE_REPLY, type JsonSchema, type WireResult } from "../model/client";
 import type { Fetch } from "./host";
 import type { BoxToken } from "./names";
@@ -23,6 +25,8 @@ export type BoxAgentRequest = {
   readonly tools: readonly unknown[];
   /** True for a one-off session the box must delete after the turn. */
   readonly ephemeral?: boolean;
+  /** Photos and PDFs for the person's own turn, sent on the files route, which an older image answers 404. */
+  readonly files?: readonly TurnFile[];
   readonly at?: BoxAt;
 };
 
@@ -34,7 +38,9 @@ export type BoxReply =
   | { readonly kind: "signed_out" }
   | { readonly kind: "stale" }
   | { readonly kind: "unauthorized" }
-  | { readonly kind: "unavailable"; readonly detail: string };
+  | { readonly kind: "unavailable"; readonly detail: string }
+  /** The box's image has no files route yet, so it can't read this turn's photos and PDFs. */
+  | { readonly kind: "no_files" };
 
 export type BoxErase =
   | { readonly kind: "erased"; readonly box: string; readonly floor: number; readonly scope?: "account" }
@@ -76,6 +82,13 @@ const reason = (err: unknown) => (err instanceof Error ? `${err.name}: ${err.mes
 
 const atFields = (at: BoxAt | undefined) => (at ? { box: at.box, epoch: at.epoch } : {});
 
+/** A file as the box passes it to Claude: the content block's type, its media type and its bytes in base64. */
+const fileBlock = (f: TurnFile) => ({
+  type: f.kind === "pdf" ? "document" : "image",
+  media_type: f.mime,
+  data: Buffer.from(f.bytes.buffer, f.bytes.byteOffset, f.bytes.byteLength).toString("base64"),
+});
+
 export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; readonly healthMs: number } = BOX_TIMEOUTS): BoxClient {
   return {
     async health(url, token) {
@@ -100,8 +113,8 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
       }),
 
     // A box image without the one-off route answers it 404, so a one-off never runs in the person's session there.
-    agent: (url, token, { at, ...req }) =>
-      post(url, token, req.ephemeral === true ? "agent/once" : "agent", JSON.stringify({ ...req, ...atFields(at) }), (raw) => {
+    agent: (url, token, { at, files = [], ...req }) =>
+      post(url, token, req.ephemeral === true ? "agent/once" : files.length > 0 ? "agent/files" : "agent", JSON.stringify({ ...req, ...(files.length > 0 ? { files: files.map(fileBlock) } : {}), ...atFields(at) }), (raw) => {
         const body = AgentBody.safeParse(raw);
         if (!body.success) return null;
         const { usage, stop, session, ...structured } = body.data;
@@ -139,7 +152,7 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
   async function post(
     url: string,
     token: BoxToken,
-    path: "parse" | "agent" | "agent/once",
+    path: "parse" | "agent" | "agent/once" | "agent/files",
     body: string,
     read: (raw: unknown) => { readonly reply: Extract<WireResult, { kind: "reply" }>; readonly session?: SessionUsed } | null,
   ): Promise<BoxReply> {
@@ -159,6 +172,7 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
     if (res.status === 409) return { kind: "signed_out" };
     if (res.status === 412 && Stale.safeParse(jsonOrNull(text)).success) return { kind: "stale" };
     if (res.status === 401) return { kind: "unauthorized" };
+    if (res.status === 404 && path === "agent/files") return { kind: "no_files" };
     if (!res.ok) return { kind: "unavailable", detail: `${path} ${res.status}` };
     return { kind: "reply", ...(read(jsonOrNull(text)) ?? { reply: UNREADABLE_REPLY }) };
   }

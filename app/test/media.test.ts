@@ -39,7 +39,8 @@ type Person = { readonly box: FakeBox; readonly provider: ReturnType<typeof fake
 
 /** A LINE or Telegram person who agreed to the notice and connected their Claude plan, so their turns run on the box. */
 async function boxPerson(user: string, channel: "line" | "telegram", opts: { readonly backup?: boolean; readonly connect?: boolean } = {}): Promise<Person> {
-  const box = fakeBox({ signedIn: true });
+  // A volume id lets a forget confirm the box's erase.
+  const box = fakeBox({ signedIn: true, volume: "5b0d2c7e-8f3a-4c1d-9e6b-2a7f4d8c1e90" });
   const provider = fakeProvider([]);
   const ledger = memoryLedger();
   const c = await devChat(user, { model: scripted([]), provider, ledger, at: "2099-11-04T10:00", box: box.deps, channel });
@@ -204,6 +205,8 @@ describe("photos and PDFs reach the box as content blocks", () => {
     expect(await c.received()).toEqual(["A cat?"]);
 
     await c.say("/retry");
+    advancePastQuietWindow(c.clock, "the retried photo", c.clock.now());
+    await c.settle();
     expect(await c.received()).toEqual(["A giraffe."]);
     expect(c.channel.fetched.map((f) => f.id)).toEqual(["tg-retry", "tg-retry"]);
     expect(boxTurns(box).at(-1)?.files).toEqual([imageBlock(PHOTO)]);
@@ -272,9 +275,10 @@ describe("what Giraffe can't read gets one fixed notice and no model call", () =
     const { box, c } = await boxPerson("7301", "telegram");
     box.noFilesRoute = true;
     c.channel.files.set("tg-old-box", { bytes: PHOTO, mime: "image/png" });
+    const before = boxTurns(box).length;
     await telegramSays(c, "7301", tgPhoto("tg-old-box"));
     expect(await c.received()).toEqual([unreadable("en")]);
-    expect(boxTurns(box).every((t) => t.path !== "/agent")).toBe(true);
+    expect(boxTurns(box).length).toBe(before);
   });
 
   test("when the box fails on a photo turn, the backup key is never sent a stand-in for it", async () => {
@@ -357,8 +361,9 @@ describe("only a pointer to the file is kept, and privacy rules cover it", () =>
   });
 
   test("nothing is fetched or kept for someone who has not agreed to the current notice", async () => {
-    const { c } = await boxPerson("7403", "telegram", { connect: false });
+    const { box, c } = await boxPerson("7403", "telegram", { connect: false });
     c.channel.files.set("tg-stranger", { bytes: PHOTO, mime: "image/png" });
+    box.replies.push({ kind: "reply", step: chat("A giraffe.") });
     await telegramSays(c, "7403", tgPhoto("tg-stranger", "hello"));
     expect(c.channel.fetched).toEqual([]);
     expect(await holding(c.agent, "tg-stranger")).toEqual([]);

@@ -17,7 +17,7 @@ The run never writes under `app/`. `gv prepare` writes a copy of `app/wrangler.j
 
 ## Launch
 
-1. `$GV prepare bridge` (real model through your `claude` login) or `$GV prepare scripted` (no model, see Backends). It refuses if a port is taken. Defaults are worker 8797, bridge 8799, inspector 9339, chosen to stay off the README's 8787/8789. Override with `WORKER_PORT`, `BRIDGE_PORT`, `INSPECTOR_PORT` on the `prepare` line. It also applies the ordered migrations in `app/src/ledger/migrations/` to the local D1, where the agent flushes its turn, model-call and lifecycle rows and the gate views read them (before `mvp/model-access` it also held the spend leases every model call needs). It writes `KEY_SECRET` and `PUBLIC_URL` into `.dev.vars` for the `/key` page, and a re-prepare keeps the secret.
+1. `$GV prepare bridge` (real model through your `claude` login) or `$GV prepare scripted` (no model, see Backends). It refuses if a port is taken. Defaults are worker 8797, bridge 8799, inspector 9339, chosen to stay off the README's 8787/8789. Override with `WORKER_PORT`, `BRIDGE_PORT`, `INSPECTOR_PORT` on the `prepare` line. It also applies the ordered migrations in `app/src/ledger/migrations/` to the local D1, where the agent flushes its turn, model-call and lifecycle rows and the gate views read them (before `mvp/model-access` it also held the spend leases every model call needs). It writes `KEY_SECRET` and `PUBLIC_URL` into `.dev.vars` for the `/key` page, and `REMOVAL_MARK_SECRET`, without which a new person's first message answers 503. A re-prepare keeps both secrets.
 2. Start each long-lived process with the Bash tool's `run_in_background`, never a trailing `&`:
    - `RUN_DIR=... $GV worker`
    - `RUN_DIR=... $GV bridge` (bridge backend only)

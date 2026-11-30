@@ -2,6 +2,7 @@ import { devLane, type IncludedConfig, type KeysConfig } from "./access/access";
 import type { Agent } from "./agent/agent";
 import { ADMISSION_MODES, type AdmissionMode } from "./agent/admission";
 import type { PlanRules } from "./billing/plan";
+import { diagnostic } from "./diagnostics";
 import type { AgentKey, Identity, MicroUsd } from "./domain";
 import { SecretKey } from "./model/client";
 import { isProviderId, PROVIDERS } from "./model/providers";
@@ -15,6 +16,7 @@ export interface Env {
 
   KEY_SECRET?: string;
   KEY_SECRET_PREVIOUS?: string;
+  REMOVAL_MARK_SECRET?: string;
   OWN_KEY_CAP_USD?: string;
   INCLUDED?: string;
   INCLUDED_PROVIDER?: string;
@@ -89,6 +91,8 @@ export type Config = {
   /** `live` serves each person on their own access; `bridge` and `scripted` add a dev lane for everyone, behind DEV_MODE. */
   readonly model: { readonly backend: "live" } | { readonly backend: "bridge"; readonly bridgeUrl: string } | { readonly backend: "scripted" };
   readonly keys: KeysConfig;
+  /** Hashes the record a removed person's erase keeps. While it is null, whatever needs that record is refused or waits. */
+  readonly removalSecret: string | null;
   /** Our own quota on a paid plan; off unless INCLUDED=on. */
   readonly included: IncludedConfig;
   readonly line: { readonly channelSecret: string; readonly accessToken: string } | null;
@@ -220,6 +224,15 @@ function keysConfig(env: Env, publicUrl: string | null, model: Config["model"]):
   return { on: true, secrets: { current: env.KEY_SECRET, previous: present(env.KEY_SECRET_PREVIOUS) ? env.KEY_SECRET_PREVIOUS : null }, publicUrl, defaultCapMicro };
 }
 
+function removalSecret(env: Env): string | null {
+  if (!present(env.REMOVAL_MARK_SECRET)) return null;
+  if (env.REMOVAL_MARK_SECRET.length < MIN_KEY_SECRET_CHARS) {
+    diagnostic("removal_mark_secret_too_short", MIN_KEY_SECRET_CHARS);
+    return null;
+  }
+  return env.REMOVAL_MARK_SECRET;
+}
+
 function includedConfig(env: Env, model: Config["model"]): IncludedConfig {
   if (model.backend === "bridge") return devLane(model.bridgeUrl);
   const mode = present(env.INCLUDED) ? env.INCLUDED : "off";
@@ -346,6 +359,7 @@ export function loadConfig(env: Env): Config {
     publicUrl,
     model,
     keys: keysConfig(env, publicUrl, model),
+    removalSecret: removalSecret(env),
     included: includedConfig(env, model),
     line,
     telegram,

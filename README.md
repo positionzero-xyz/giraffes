@@ -35,7 +35,7 @@ To chat on the local dev page without any model account, use the scripted backen
 
 ```sh
 cd app
-printf 'MODEL_BACKEND=scripted\nDEV_MODE=1\n' > .dev.vars
+printf 'MODEL_BACKEND=scripted\nDEV_MODE=1\nREMOVAL_MARK_SECRET=dev-removal-mark-secret-not-for-deploys\n' > .dev.vars
 npx wrangler d1 migrations apply giraffes-ledger --local
 npx wrangler dev                                   # http://localhost:8787
 curl -X POST http://localhost:8787/dev/script \

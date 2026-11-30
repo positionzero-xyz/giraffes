@@ -1778,7 +1778,8 @@ export class Agent extends DurableObject<Env> {
       this.#store.forgetClaudePlan();
       const current = this.#store.box();
       const t = current ? onRemove(current, this.#deps.clock.now()) : { box: null, say: "removed" as const };
-      const m = boxMessage(t.say, view.language, null);
+      const say = t.say === "removed" && view.admission.state === "removed" ? "removed_after_beta" : t.say;
+      const m = boxMessage(say, view.language, null);
       this.#commit(planWithoutModel(view, { kind: "command", text: m.text, note: m.note }), view, agent, { kind: "none" }, t.box);
       if (current?.host === "fly" && current.state === "provisioning" && this.#store.box()?.state === "reclaiming") {
         this.#saveNeverServedRetirement(current);

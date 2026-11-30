@@ -73,16 +73,23 @@ function view(over: Partial<TurnView> = {}): TurnView {
 
 const message = (text: string) => ({ key: eventKey.dev(`m${++n}`), event: { kind: "message", text } as const, attempts: 1, receivedAt: NOW });
 
-/** A provider on the OpenAI wire that answers turns and compactions alike, and records what each was sent. */
-function answering(opts: { readonly failCompaction?: boolean } = {}) {
-  const seen: { purpose: "turn" | "compaction"; user: string; bytes: number }[] = [];
+/**
+ * A provider on the OpenAI wire that answers turns and compactions alike, and records what each was sent.
+ * `malformedFirst`: each turn is first answered with text that isn't JSON, so it needs its repair.
+ */
+function answering(opts: { readonly failCompaction?: boolean; readonly malformedFirst?: boolean } = {}) {
+  const seen: { purpose: "turn" | "compaction"; user: string; bytes: number; repair: boolean }[] = [];
   let turns = 0;
   const f = async (_url: string, init?: RequestInit): Promise<Response> => {
     const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
     const [system, user] = body.messages;
     const purpose = system.content === COMPACTION_SYSTEM ? "compaction" : "turn";
-    seen.push({ purpose, user: user.content, bytes: bytesOf(system.content) + bytesOf(user.content) });
+    const repair = body.messages.length > 2;
+    seen.push({ purpose, user: user.content, bytes: bytesOf(system.content) + bytesOf(user.content), repair });
     if (purpose === "compaction" && opts.failCompaction) return Response.json({ error: "down" }, { status: 500 });
+    if (purpose === "turn" && opts.malformedFirst && !repair) {
+      return Response.json({ choices: [{ message: { content: "not json" }, finish_reason: "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 10 } });
+    }
     const value = purpose === "compaction" ? { summary: `สรุป ${seen.length}` } : { actions: [send(`Reply ${turns++}.`)], tasks: [], about: "" };
     return Response.json({ choices: [{ message: { content: JSON.stringify(value) }, finish_reason: "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 100 } });
   };
@@ -293,8 +300,8 @@ describe("compaction before a turn on the smallest route", () => {
 
 describe("Thai memory at its caps on the smallest route", () => {
   const longNote = (i: number) => `${String(i).padStart(2, "0")} ${THAI.repeat(TURN.maxNoteChars - 3)}`;
-  const withSummary = async (user: string, notes = 0) => {
-    const provider = answering();
+  const withSummary = async (user: string, notes = 0, opts: Parameters<typeof answering>[0] = {}) => {
+    const provider = answering(opts);
     const c = await devChat(user, { model: null, provider, at: "2099-11-04T10:00" });
     await giveKey(c.agent, ALIBABA_KEY);
     await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_a, state) => {
@@ -303,6 +310,15 @@ describe("Thai memory at its caps on the smallest route", () => {
     });
     return { provider, c };
   };
+
+  test("leaves room for a repair when its end is cut, so a reply that isn't JSON is repaired rather than failed", async () => {
+    const { provider, c } = await withSummary("tsr", 0, { malformedFirst: true });
+    for (let i = 0; i < 3; i++) await c.say(`${i} ${THAI.repeat(700)}`);
+
+    expect(await c.received()).toEqual(["Reply 0.", "Reply 1.", "Reply 2."]);
+    expect(provider.seen.map((s) => [s.purpose, s.repair])).toEqual([0, 1, 2].flatMap(() => [["turn", false], ["turn", true]]));
+    for (const s of provider.seen) expect(s.user.split("## Memory\n")[1].split("\n")[0].endsWith("…")).toBe(true);
+  });
 
   test("long notes are cut to their first 300 bytes before the conversation is dropped, so it stays whole and no compaction runs", async () => {
     const { provider, c } = await withSummary("tsn", 20);

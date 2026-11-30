@@ -15,6 +15,7 @@ import {
   jsonSchemaOf,
   looseUser,
   readAttempt,
+  REPAIR_ROOM_BYTES,
   runParse,
   type Attempt,
   type Connect,
@@ -385,7 +386,7 @@ export class ModelAccess {
   /** Null: even with every trimmable line dropped, the prompt doesn't fit the route. */
   #fit(route: Route, mode: SchemaMode, req: CallRequest<Purpose>): { readonly user: string; readonly historyCut: number } | null {
     const budget = userBudget(route, mode, req.purpose, req.system);
-    const fitted = fitSections(req.prompt, budget);
+    const fitted = fitSections(req.prompt, budget, mode === "loose" ? REPAIR_ROOM_BYTES : 0);
     return bytesOf(fitted.text) <= budget ? { user: fitted.text, historyCut: fitted.historyCut } : null;
   }
 

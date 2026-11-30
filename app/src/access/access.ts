@@ -15,6 +15,7 @@ import {
   jsonSchemaOf,
   looseUser,
   readAttempt,
+  REPAIR_ROOM_BYTES,
   runParse,
   type Attempt,
   type Connect,
@@ -304,7 +305,7 @@ export class ModelAccess {
     return `key:${utcMonth(now)}:${key.key.revision}:${key.key.capMicro}`;
   }
 
-  /** True when the first lane can take this turn's whole user prompt without trimming history. */
+  /** True when the first lane can take this turn's user prompt without trimming history. */
   turnFitsWhole(req: { readonly system: string; readonly prompt: PromptParts; readonly box: BoxTurnPrompt; readonly plan: Plan }): boolean {
     const [lane] = this.#access(req.plan).lanes;
     if (!lane) return true;
@@ -314,7 +315,9 @@ export class ModelAccess {
       const prompt = req.box.session === null ? req.box.fresh : req.box.turn;
       return bytesOf(renderPrompt(prompt)) <= budget;
     }
-    return bytesOf(renderPrompt(req.prompt)) <= userBudget(route, mode, "turn", req.system);
+    const budget = userBudget(route, mode, "turn", req.system);
+    const fitted = fitSections(req.prompt, budget);
+    return fitted.historyCut === 0 && bytesOf(fitted.text) <= budget;
   }
 
   /**
@@ -383,7 +386,7 @@ export class ModelAccess {
   /** Null: even with every trimmable line dropped, the prompt doesn't fit the route. */
   #fit(route: Route, mode: SchemaMode, req: CallRequest<Purpose>): { readonly user: string; readonly historyCut: number } | null {
     const budget = userBudget(route, mode, req.purpose, req.system);
-    const fitted = fitSections(req.prompt, budget);
+    const fitted = fitSections(req.prompt, budget, mode === "loose" ? REPAIR_ROOM_BYTES : 0);
     return bytesOf(fitted.text) <= budget ? { user: fitted.text, historyCut: fitted.historyCut } : null;
   }
 

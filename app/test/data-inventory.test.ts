@@ -76,6 +76,7 @@ const d1 = {
   admission_log: { identity: "id agent_key", operational: "change reason channel at" },
   agent: { identity: "id agent_key", operational: "channel first_seen_at" },
   beta: { operational: "one starts_at" },
+  beta_removal: { identity: "account_hash", operational: "kept_until" },
   billing_duplicate: { identity: "owner_key subscription_ids", operational: "found_at" },
   billing_invite: { secret: "code", identity: "subscription_id used_by", operational: "created_at expires_at used_at" },
   billing_seat: { identity: "agent_key subscription_id", operational: "joined_at left_at" },
@@ -148,7 +149,8 @@ test("ledger erase covers every person table and removes indirect enrollment and
   const remaining = personAgentKey({ channel: "telegram", channelUserId: "200" });
   const shared = ["beta", "line_quota", "line_quota_alert", "line_reply_quota_alert", "line_reply_usage"];
   const indirect = ["billing_duplicate", "billing_invite", "billing_seat", "billing_subscription", "enrollment", "invite_code"];
-  expect([...personLedgerTables, ...indirect, ...shared].sort()).toEqual(Object.keys(d1).sort());
+  const keptAfterErase = ["beta_removal"];
+  expect([...personLedgerTables, ...indirect, ...shared, ...keptAfterErase].sort()).toEqual(Object.keys(d1).sort());
 
   const db = env.LEDGER;
   await db.batch([

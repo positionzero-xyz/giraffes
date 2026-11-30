@@ -1686,6 +1686,7 @@ describe("dev runs", () => {
     expect((await post("/dev/fire", { user: "lok", key: "call-clinic" })).status).toBe(404);
     expect((await post("/dev/script", { user: "lok", turns: [] })).status).toBe(404);
     expect((await post("/dev/remove", { agent: c.agent })).status).toBe(404);
+    expect((await post("/dev/readmit", { agent: c.agent })).status).toBe(404);
     expect((await post("/webhook/dev", { user: "lok", text: "hi", id: "x1" })).status).toBe(404);
     for (const path of ["/dev", "/dev/transcript?user=lok"]) expect((await worker.fetch(new Request(`https://agent.test${path}`), live)).status).toBe(404);
     expect((await c.snapshot()).pendingWakeups.map((w) => w.key)).toContain("call-clinic");

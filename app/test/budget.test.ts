@@ -1,26 +1,51 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, test } from "vitest";
 import { COMPACTION, CompactionOutputSchema, compactionCommit, planCompaction } from "../src/agent/compaction";
+import { productFacts } from "../src/agent/product-facts";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "../src/agent/prompt";
 import { OUTPUTS } from "../src/agent/purposes";
 import { AgentStore } from "../src/agent/store";
 import { TASKS } from "../src/agent/tasks";
-import { planTurn, renderUser, TURN, type TurnView } from "../src/agent/turn";
+import { memoryBlock, planTurn, renderBoxTurn, renderUser, TURN, type TurnView } from "../src/agent/turn";
 import { eventKey, type AgentKey, type EpochMs, type TaskId, type TaskRef, type WakeupId, type WakeupKey } from "../src/domain";
 import { jsonSchemaOf, looseUser, runParse, type Meter, type ModelClient, type WireResult } from "../src/model/client";
-import { bytesOf, renderPrompt } from "../src/model/prompt";
+import { bytesOf, fitPrompt, renderPrompt } from "../src/model/prompt";
 import { PROVIDER_IDS, PROVIDERS } from "../src/model/providers";
 import { routeFor } from "../src/model/routes";
 import { NOTICES } from "../src/notices";
 import { SCHEDULE } from "../src/policy/schedule";
 import { DEFAULT_TIME_ZONE } from "../src/policy/time";
-import { devChat, giveKey, local, send } from "./testkit";
+import { billingOn, devChat, giveKey, local, send } from "./testkit";
 
 const THAI = "ก";
 const NOW = local("2099-11-04T10:00");
 const ALIBABA = routeFor({ kind: "key", provider: "alibaba", model: "qwen3.7-flash" }, "turn");
 const ALIBABA_KEY = { provider: "alibaba", key: "sk-alibaba-0123456789", mode: "loose" } as const;
 const turnBudget = (route = ALIBABA) => route.promptBytes - bytesOf(TURN_SYSTEM) - bytesOf(looseUser("", jsonSchemaOf(OUTPUTS.turn)));
+
+/** Every section a turn keeps whole at its cap in Thai, and memory at its caps. */
+function fullThai(over: Partial<TurnView> = {}): TurnView {
+  const pending = Array.from({ length: SCHEDULE.maxPendingReminders }, (_, i) => ({
+    id: i as WakeupId,
+    key: `reminder-${i}-with-a-long-key` as WakeupKey,
+    kind: "reminder" as const,
+    origin: "person" as const,
+    note: THAI.repeat(TURN.maxReminderNoteBytes / 3),
+    dueAt: NOW,
+    task: null,
+    bookkeeping: false,
+    repeat: null,
+  }));
+  const openTasks = Array.from({ length: TASKS.maxOpen }, (_, i) => ({
+    id: i as TaskId,
+    ref: `task-${i}` as TaskRef,
+    kind: "plan" as const,
+    title: THAI.repeat(TASKS.maxTitleBytes / 3),
+    proposal: null,
+  }));
+  const notes = Array.from({ length: TURN.recentNotes }, (_, i) => `${String(i).padStart(2, "0")} ${THAI.repeat(TURN.maxNoteChars - 3)}`);
+  return view({ summary: THAI.repeat(COMPACTION.maxSummaryChars), notes, pending, openTasks, batch: { items: [message("")] }, ...over });
+}
 
 let n = 0;
 function view(over: Partial<TurnView> = {}): TurnView {
@@ -70,9 +95,9 @@ function doTurns(agent: AgentKey): Promise<string[]> {
   );
 }
 
-describe("every cap that guards a prompt budget is in UTF-8 bytes", () => {
-  test("a Thai note the model writes is cut to its cap in bytes, not characters", () => {
-    const thai = THAI.repeat(TURN.maxNoteBytes);
+describe("caps that guard a prompt budget", () => {
+  test("a Thai memory note is cut to its cap in characters, the same as English, and a reminder note to its cap in bytes", () => {
+    const thai = THAI.repeat(TURN.maxNoteChars + 1);
     const commit = planTurn(
       {
         actions: [
@@ -85,24 +110,26 @@ describe("every cap that guards a prompt budget is in UTF-8 bytes", () => {
       },
       view(),
     );
-    expect(bytesOf(commit.notes[0])).toBeLessThanOrEqual(TURN.maxNoteBytes);
-    expect(bytesOf(commit.wakeupsAdd[0].note)).toBeLessThanOrEqual(TURN.maxNoteBytes);
+    expect(commit.notes[0]).toBe(`${THAI.repeat(TURN.maxNoteChars - 1)}…`);
+    expect(bytesOf(commit.wakeupsAdd[0].note)).toBeLessThanOrEqual(TURN.maxReminderNoteBytes);
   });
 
   test("a Thai note cut to its cap keeps each letter with its vowel and tone marks", () => {
-    const note = `ก${"กี่".repeat(TURN.maxNoteBytes)}`;
+    const note = `ก${"กี่".repeat(TURN.maxNoteChars)}`;
     const commit = planTurn({ actions: [{ type: "remember", note }, { type: "send", text: "ok" }], tasks: [], about: "" }, view());
 
     const kept = commit.notes[0].slice(0, -1);
     expect(commit.notes[0].endsWith("…")).toBe(true);
-    expect(bytesOf(commit.notes[0])).toBeLessThanOrEqual(TURN.maxNoteBytes);
+    expect(commit.notes[0].length).toBeLessThanOrEqual(TURN.maxNoteChars);
     expect(note.startsWith(kept)).toBe(true);
     expect(note[kept.length]).toBe("ก");
   });
 
-  test("a summary over its cap in bytes is refused, even under the old character cap", () => {
-    expect(CompactionOutputSchema.safeParse({ summary: THAI.repeat(COMPACTION.maxSummaryBytes / 3 + 1) }).success).toBe(false);
-    expect(CompactionOutputSchema.safeParse({ summary: THAI.repeat(COMPACTION.maxSummaryBytes / 3) }).success).toBe(true);
+  test("a Thai summary may be as many characters as an English one, and the compaction prompt asks for the limit the schema enforces", () => {
+    expect(CompactionOutputSchema.safeParse({ summary: THAI.repeat(COMPACTION.maxSummaryChars) }).success).toBe(true);
+    expect(CompactionOutputSchema.safeParse({ summary: THAI.repeat(COMPACTION.maxSummaryChars + 1) }).success).toBe(false);
+    expect(COMPACTION_SYSTEM).toContain("At most 4,000 characters.");
+    expect(JSON.stringify(jsonSchemaOf(OUTPUTS.compaction))).toContain("At most 4,000 characters.");
   });
 
   test("a task title is cut to its cap in bytes", () => {
@@ -111,32 +138,39 @@ describe("every cap that guards a prompt budget is in UTF-8 bytes", () => {
   });
 
   test("the sections a turn keeps whole, at their caps in Thai, leave room for a message on every route", () => {
-    const pending = Array.from({ length: SCHEDULE.maxPendingReminders }, (_, i) => ({
-      id: i as WakeupId,
-      key: `reminder-${i}-with-a-long-key` as WakeupKey,
-      kind: "reminder" as const,
-      origin: "person" as const,
-      note: THAI.repeat(TURN.maxNoteBytes / 3),
-      dueAt: NOW,
-      task: null,
-      bookkeeping: false,
-      repeat: null,
-    }));
-    const openTasks = Array.from({ length: TASKS.maxOpen }, (_, i) => ({
-      id: i as TaskId,
-      ref: `task-${i}` as TaskRef,
-      kind: "plan" as const,
-      title: THAI.repeat(TASKS.maxTitleBytes / 3),
-      proposal: null,
-    }));
-    const full = view({ summary: THAI.repeat(COMPACTION.maxSummaryBytes / 3), pending, openTasks, batch: { items: [message("")] } });
-    const fixed = bytesOf(renderPrompt(renderUser(full)));
+    // A budget of 0 leaves only what no route can drop: the summary cut as far as it may be, and every kept section.
+    const fixed = bytesOf(fitPrompt(renderUser(fullThai()), 0));
     for (const provider of PROVIDER_IDS) {
       for (const model of Object.keys(PROVIDERS[provider].models)) {
         const route = routeFor({ kind: "key", provider, model }, "turn");
         expect(turnBudget(route) - fixed, `${provider}:${model}`).toBeGreaterThanOrEqual(1_000);
       }
     }
+    const said = THAI.repeat(333);
+    const fitted = fitPrompt(renderUser(fullThai({ batch: { items: [message(said)] } })), turnBudget());
+    expect(bytesOf(fitted)).toBeLessThanOrEqual(turnBudget());
+    expect(fitted).toContain(said);
+  });
+
+  test("the box leaves room for a message when memory at its caps in Thai travels twice, with every kept section at its caps", () => {
+    const facts = Math.max(...(["th", "en"] as const).flatMap((language) => [true, false].map((devChannel) => bytesOf(productFacts({
+      language, billing: billingOn().config, privacyUrl: "https://giraffes.test/privacy", canConnectPlan: true, canConnectKey: true, devChannel,
+    })))));
+    const v = fullThai();
+    const memory = memoryBlock(v.summary, v.notes);
+    expect(memory).toContain(v.summary);
+    expect(bytesOf(memory)).toBeLessThanOrEqual(TURN.boxMemoryBytes);
+    const box = renderBoxTurn(v, { id: "s", seenSeq: 0, memory: "older", replyBackfill: [] }, "f".repeat(facts));
+    const room = routeFor({ kind: "box", provider: "claude" }, "turn").promptBytes - bytesOf(box.append);
+    expect(renderPrompt(box.turn)).toContain(`## Memory (replaces the memory you had)\n${memory.slice("## Memory\n".length)}\n\n`);
+    expect(room - bytesOf(fitPrompt(box.turn, 0))).toBeGreaterThanOrEqual(1_000);
+    expect(room - bytesOf(fitPrompt(box.fresh, 0))).toBeGreaterThanOrEqual(1_000);
+  });
+
+  test("English memory at its caps reaches the box whole", () => {
+    const summary = "s".repeat(COMPACTION.maxSummaryChars);
+    const notes = Array.from({ length: TURN.recentNotes }, (_, i) => `${i} ${"n".repeat(TURN.maxNoteChars - 3)}`);
+    expect(memoryBlock(summary, notes)).toBe(`## Memory\n${[summary, ...notes.map((n) => `- ${n}`)].join("\n")}`);
   });
 
   test("the newest message is shown whole, however long, and earlier ones in its batch are cut to the batch cap in bytes", () => {
@@ -254,6 +288,65 @@ describe("compaction before a turn on the smallest route", () => {
     expect(last.user).toContain(say(7));
     expect(c.logs("turn").at(-1)?.historyTrimmed).toBe(true);
     expect(c.logs("turn")[0].historyTrimmed).toBe(false);
+  });
+});
+
+describe("Thai memory at its caps on the smallest route", () => {
+  const longNote = (i: number) => `${String(i).padStart(2, "0")} ${THAI.repeat(TURN.maxNoteChars - 3)}`;
+  const withSummary = async (user: string, notes = 0) => {
+    const provider = answering();
+    const c = await devChat(user, { model: null, provider, at: "2099-11-04T10:00" });
+    await giveKey(c.agent, ALIBABA_KEY);
+    await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_a, state) => {
+      state.storage.sql.exec("UPDATE memory SET summary = ?", THAI.repeat(COMPACTION.maxSummaryChars));
+      for (let i = 0; i < notes; i++) state.storage.sql.exec("INSERT INTO memory_note (text, created_at, event_key) VALUES (?, 0, 'test')", longNote(i));
+    });
+    return { provider, c };
+  };
+
+  test("long notes are cut to their first 300 bytes before the conversation is dropped, so it stays whole and no compaction runs", async () => {
+    const { provider, c } = await withSummary("tsn", 20);
+    for (let i = 0; i < 3; i++) await c.say(`${i} ${THAI.repeat(300)}`);
+
+    expect(provider.seen.map((s) => s.purpose)).toEqual(["turn", "turn", "turn"]);
+    expect(c.logs("turn").map((l) => l.historyTrimmed)).toEqual([false, false, false]);
+    const last = provider.seen[2];
+    expect(last.bytes).toBeLessThanOrEqual(ALIBABA.promptBytes);
+    expect(last.user).toContain(`0 ${THAI.repeat(300)}`);
+    const shown = last.user.split("\n").filter((line) => /^- \d\d /.test(line));
+    expect(shown).toHaveLength(20);
+    expect(shown[0].endsWith("…")).toBe(true);
+    expect(bytesOf(shown[0])).toBeLessThanOrEqual(2 + TURN.noteShownBytes);
+    for (const [i, line] of shown.entries()) {
+      const whole = `- ${longNote(i)}`;
+      expect(line === whole || (line.endsWith("…") && whole.startsWith(line.slice(0, -1))), `note ${i}`).toBe(true);
+      expect(bytesOf(line)).toBeGreaterThan(TURN.noteShownBytes - 3);
+    }
+  });
+
+  test("gives way to a long message: its end is cut, its first 4,000 bytes stay, and the message is answered", async () => {
+    const { provider, c } = await withSummary("tsm");
+    const long = THAI.repeat(1_500);
+    await c.say(long);
+
+    expect(await c.received()).toEqual(["Reply 0."]);
+    const [sent] = provider.seen;
+    expect(sent.bytes).toBeLessThanOrEqual(ALIBABA.promptBytes);
+    expect(sent.user).toContain(long);
+    const shown = sent.user.split("## Memory\n")[1].split("\n")[0];
+    expect(shown.endsWith("…")).toBe(true);
+    expect(bytesOf(shown)).toBeGreaterThan(TURN.summaryShownBytes);
+    expect(bytesOf(shown)).toBeLessThan(bytesOf(THAI.repeat(COMPACTION.maxSummaryChars)));
+  });
+
+  test("gives way to the conversation, so no compaction runs while the conversation fits beside its first 4,000 bytes", async () => {
+    const { provider, c } = await withSummary("tsc");
+    for (let i = 0; i < 3; i++) await c.say(`${i} ${THAI.repeat(1_000)}`);
+
+    expect(provider.seen.map((s) => s.purpose)).toEqual(["turn", "turn", "turn"]);
+    expect(c.logs("turn").map((l) => l.historyTrimmed)).toEqual([false, false, false]);
+    for (const s of provider.seen) expect(s.bytes).toBeLessThanOrEqual(ALIBABA.promptBytes);
+    expect(provider.seen[2].user).toContain(`0 ${THAI.repeat(1_000)}`);
   });
 });
 

@@ -114,7 +114,7 @@ describe("a correction", () => {
     expect(model.calls[2].user).toContain('context, not a request): "Nothing else to add."');
   });
 
-  test("removes the wrong words when a rewritten note would exceed its byte cap", async () => {
+  test("removes the wrong words when a rewritten note would exceed its cap", async () => {
     const note = "fox ".repeat(75).trimEnd();
     const replacement = "aardvark".repeat(37);
     const model = scripted([
@@ -129,6 +129,32 @@ describe("a correction", () => {
     expect(await sql(c, "SELECT text FROM memory_note")).toEqual([]);
     expect(await holding(c.agent, "fox")).toEqual([]);
     expect(c.logs("rejection")).toEqual(expect.arrayContaining([expect.objectContaining({ reason: "too_long" })]));
+  });
+
+  test("rewrites a Thai note longer than 300 bytes while it stays within 300 characters", async () => {
+    const note = `Sister ${WRONG} ${"ก".repeat(270)}`;
+    const model = scripted([
+      turn({ actions: [{ type: "remember", note }, send("Noted.")] }),
+      turn({ actions: [correct(WRONG, `${WRONG} Island`), send("Updated.")] }),
+    ]);
+    const c = await devChat("correct-thai-note", { model, at: "2099-11-04T10:00" });
+    await later(c, "Remember my sister.");
+
+    expect(await later(c, "It's the island.")).toEqual(["Updated."]);
+    expect(await sql(c, "SELECT text FROM memory_note")).toEqual([{ text: `Sister ${WRONG} Island ${"ก".repeat(270)}` }]);
+  });
+
+  test("still refuses to grow a Thai reminder note past its 300 bytes", async () => {
+    const note = `Call ${WRONG} ${"ก".repeat(92)}`;
+    const model = scripted([
+      turn({ actions: [schedule("call-sister", "2099-11-05T09:00", note), send("Set.")] }),
+      turn({ actions: [correct(WRONG, `${WRONG} Island Town`), send("Updated.")] }),
+    ]);
+    const c = await devChat("correct-thai-reminder", { model, at: "2099-11-04T10:00" });
+    await later(c, "Remind me to call my sister.");
+
+    expect(await later(c, "It's the island town.")).toEqual(["I removed the incorrect information, but couldn't save the replacement."]);
+    expect(await sql(c, "SELECT note FROM wakeup WHERE kind = 'reminder'")).toEqual([{ note: `Call  ${"ก".repeat(92)}` }]);
   });
 
   test("refuses a replacement over 300 bytes even if the saved summary could hold it", async () => {

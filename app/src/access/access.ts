@@ -304,7 +304,7 @@ export class ModelAccess {
     return `key:${utcMonth(now)}:${key.key.revision}:${key.key.capMicro}`;
   }
 
-  /** True when the first lane can take this turn's whole user prompt without trimming history. */
+  /** True when the first lane can take this turn's user prompt without trimming history. */
   turnFitsWhole(req: { readonly system: string; readonly prompt: PromptParts; readonly box: BoxTurnPrompt; readonly plan: Plan }): boolean {
     const [lane] = this.#access(req.plan).lanes;
     if (!lane) return true;
@@ -314,7 +314,9 @@ export class ModelAccess {
       const prompt = req.box.session === null ? req.box.fresh : req.box.turn;
       return bytesOf(renderPrompt(prompt)) <= budget;
     }
-    return bytesOf(renderPrompt(req.prompt)) <= userBudget(route, mode, "turn", req.system);
+    const budget = userBudget(route, mode, "turn", req.system);
+    const fitted = fitSections(req.prompt, budget);
+    return fitted.historyCut === 0 && bytesOf(fitted.text) <= budget;
   }
 
   /**

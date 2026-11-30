@@ -121,11 +121,11 @@ const cappedWords = (limit: number, size: (text: string) => number = (text) => t
   ({ limit, size, where });
 
 export const CAPPED_WORD_COLUMNS = {
-  memory: { summary: cappedWords(COMPACTION.maxSummaryBytes, bytesOf) },
-  memory_note: { text: cappedWords(TURN.maxNoteBytes, bytesOf) },
+  memory: { summary: cappedWords(COMPACTION.maxSummaryChars) },
+  memory_note: { text: cappedWords(TURN.maxNoteChars) },
   proposal: { text: cappedWords(TASKS.maxPlanChars) },
   task: { title: cappedWords(TASKS.maxTitleBytes, bytesOf) },
-  wakeup: { note: cappedWords(TURN.maxNoteBytes, bytesOf, REMINDER_WORDS) },
+  wakeup: { note: cappedWords(TURN.maxReminderNoteBytes, bytesOf, REMINDER_WORDS) },
 };
 
 export type AgentRow = {
@@ -1367,7 +1367,7 @@ export class AgentStore {
         return text === e.text ? v : JSON.stringify({ ...e, text });
       }
       if (e.kind === "wakeup" && !e.bookkeeping && e.key !== undefined && e.note !== undefined) {
-        return JSON.stringify({ ...e, key: keys.get(e.key) ?? e.key, note: replace(e.note, TURN.maxNoteBytes, bytesOf) });
+        return JSON.stringify({ ...e, key: keys.get(e.key) ?? e.key, note: replace(e.note, TURN.maxReminderNoteBytes, bytesOf) });
       }
       return v;
     });

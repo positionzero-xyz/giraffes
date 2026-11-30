@@ -16,15 +16,18 @@ export const COMPACTION = {
   promptTurns: KEEP_TURNS + 2 * FOLD_TURNS,
   maxNotes: 40,
   foldNotes: 40,
-  maxSummaryBytes: 4_000,
+  /** In characters as JavaScript counts them, so Thai gets as many as English, and the longest is 12,000 bytes. */
+  maxSummaryChars: 4_000,
 } as const;
+
+export const summaryLimit = `At most ${COMPACTION.maxSummaryChars.toLocaleString("en-US")} characters.`;
 
 export const CompactionOutputSchema = z.object({
   summary: z
     .string()
     .min(1)
-    .describe(`At most ${COMPACTION.maxSummaryBytes} bytes of UTF-8: about ${COMPACTION.maxSummaryBytes} English or ${Math.floor(COMPACTION.maxSummaryBytes / 3)} Thai characters.`)
-    .refine((s) => bytesOf(s) <= COMPACTION.maxSummaryBytes, `At most ${COMPACTION.maxSummaryBytes} bytes of UTF-8.`),
+    .describe(summaryLimit)
+    .refine((s) => s.length <= COMPACTION.maxSummaryChars, summaryLimit),
 });
 
 export type CompactionInput = {

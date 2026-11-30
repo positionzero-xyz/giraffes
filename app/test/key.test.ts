@@ -776,6 +776,7 @@ describe("a key pasted into the chat", () => {
     ["access-token", "my access token: ", accessToken, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
     ["long-token", "my key is ", bareKey, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
     ["labelled-password", "password: ", "LongAlpha1234", ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["aws-secret", "my config says aws_secret_access_key = ", awsSecretParts.join(""), ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
     ["jwt", "my key is ", jwtParts.join("."), ", why does it fail?", NOTICE.pastedSecret],
     ["aws-key-id", "my key is ", awsKeyId, ", why does it fail?", NOTICE.pastedSecret],
     ["database-link", "connect with postgres://admin:", "Zq7Kp2/mW4xL9", "@db.example.test:5432/app, why does it fail?", NOTICE.pastedSecret],
@@ -817,6 +818,7 @@ describe("a key pasted into the chat", () => {
     ["access-token", "access token: ", accessToken, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
     ["long-token", "คีย์ ", bareKey, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
     ["labelled-password", "รหัสผ่าน: ", "LongAlpha1234", " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["aws-secret", "ตั้งค่า aws_secret_access_key = ", awsSecretParts.join(""), " แล้วใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
     ["database-link", "ต่อฐานข้อมูลไม่ได้ mysql://root:", "Zq7Kp2#mW4xL9", "@10.0.0.5/app ช่วยด้วย", thaiRemoved],
   ] as const)("in Thai, a %s credential inside a sentence gets the Thai notice, with the revoke advice where it applies", async (_id, before, value, after, notice) => {
     const model = scripted([

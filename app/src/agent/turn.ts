@@ -567,7 +567,7 @@ function causeOf(view: TurnView): FactCause {
 
 function removalNotice(view: TurnView, t: Notices): TrackedText | null {
   const marks = view.batch.items.map(({ event }) => (event.kind === "message" ? event.redacted : undefined));
-  if (marks.includes("provider_key")) return { text: `${t.pastedSecret} ${t.revokeKey}` };
+  if (marks.includes("revoke")) return { text: `${t.pastedSecret} ${t.revokeKey}` };
   return marks.includes(true) ? { text: t.pastedSecret } : null;
 }
 

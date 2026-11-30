@@ -377,18 +377,19 @@ function longSecret(match: string, offset: number, text: string): string | null 
 
 type RedactedText =
   | { readonly text: string; readonly found: false }
-  | { readonly text: string; readonly found: true; readonly withheld?: true; readonly providerKey?: true };
+  | { readonly text: string; readonly found: true; readonly withheld?: true; readonly revoke?: true };
 
+/** `revoke`: a removed value is one to revoke and replace; a JWT, a link's password, a webhook path or an AWS key ID alone is not. */
 export function redactSecrets(text: string): RedactedText {
   let found = false;
-  let providerKey = false;
+  let revoke = false;
   const secret = (replacement: string | null, original: string) => (replacement === null ? original : ((found = true), replacement));
   const structured = text
     .replace(KNOWN_FORMAT, (m) => {
-      if (BARE_PROVIDER_KEY.test(m)) providerKey = true;
+      if (m.startsWith("-----BEGIN ") || BARE_PROVIDER_KEY.test(m)) revoke = true;
       return secret(KEY_REMOVED, m);
     })
-    .replace(AWS_SECRET, (m) => secret(KEY_REMOVED, m));
+    .replace(AWS_SECRET, (m) => ((revoke = true), secret(KEY_REMOVED, m)));
   if (STRUCTURED_FRAGMENT.test(structured)) return { text: KEY_REMOVED, found: true, withheld: true };
 
   const out = structured
@@ -400,5 +401,5 @@ export function redactSecrets(text: string): RedactedText {
     .replace(GROUPED_APP_PASSWORD, (m, offset, whole) => secret(groupedAppPassword(m, offset, whole), m))
     .replace(CONTEXT_TOKEN, (m, offset, whole) => secret(shortSecret(m, offset, whole), m))
     .replace(LONG_TOKEN, (m, offset, whole) => secret(longSecret(m, offset, whole), m));
-  return providerKey ? { text: out, found: true, providerKey: true } : { text: out, found };
+  return revoke || out !== structured ? { text: out, found: true, revoke: true } : { text: out, found };
 }

@@ -57,6 +57,7 @@ import {
   CONSENT_VERSION,
   newInviteCode,
   type Admission,
+  type AgentEvent,
   type AgentEventKind,
   type AgentKey,
   type EpochMs,
@@ -84,7 +85,7 @@ import { admitUnasked, OUTREACH, quietUntil, type UnaskedVerdict } from "../poli
 import { inLineReserve, type QuotaReading } from "../policy/quota";
 import { checkinWakeup, fireAt, nextAlarm, planFiring, SCHEDULE, type PendingWakeup } from "../policy/schedule";
 import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../policy/time";
-import { ADMISSION, consentIn, inviteIn, planAdmission, planOpenAdmission, STAFF, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
+import { ADMISSION, consentIn, inviteIn, planAdmission, planOpenAdmission, planReconsent, STAFF, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
 import { COMPACTION, compactionCommit, planCompaction } from "./compaction";
 import { CorrectionOverflow } from "./correct";
 import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, redactExportLinks, type ExportFile } from "./export";
@@ -281,10 +282,12 @@ export class Agent extends DurableObject<Env> {
     };
     const m = envelope.event;
     const before = this.#store.admission();
-    const awaitingOpenConsent = this.#deps.admission === "open" && !first.admit && before.state !== "removed" && !mayspend(before);
-    const privacy = m.kind === "message" && !m.edited && (!awaitingOpenConsent || this.#store.agent()) ? forgetCommandOf(m.text) : null;
-    const safe = m.kind === "message" && (privacy || awaitingOpenConsent)
-      ? { ...envelope, event: { ...m, text: privacy ? "/forget" : "", quote: undefined } } : envelope;
+    const outdated = this.#consentOutdated(before, envelope.identity.channel);
+    const awaitingConsent = outdated || (this.#deps.admission === "open" && !first.admit && before.state !== "removed" && !mayspend(before));
+    const privacy = m.kind === "message" && !m.edited && (!awaitingConsent || this.#store.agent()) ? forgetCommandOf(m.text) : null;
+    const safe = m.kind === "message" && (privacy || awaitingConsent)
+      ? { ...envelope, event: { ...m, text: privacy ? "/forget" : "", quote: undefined } }
+      : outdated && m.kind === "lifecycle" && m.code ? { ...envelope, event: { ...m, code: undefined } } : envelope;
     const stored = this.#store.enqueue(safe, first, now, privacy);
     if (stored !== "inserted") return stored;
     if (privacy?.kind === "start" || privacy?.kind === "all") this.#devDeliveryTexts.clear();
@@ -1015,7 +1018,10 @@ export class Agent extends DurableObject<Env> {
     const keys = this.#deps.keys;
     const t = this.#store.ticket(nonceHash);
     const a = this.#store.agent();
-    if (!keys.on || !a || !t || t.expiresAt <= now || !mayspend(this.#store.admission())) return { ok: false, error: "expired" };
+    const admission = this.#store.admission();
+    if (!keys.on || !a || !t || t.expiresAt <= now || !mayspend(admission) || this.#consentOutdated(admission, a.identity.channel)) {
+      return { ok: false, error: "expired" };
+    }
     if (t.status === "validating") return { ok: false, error: "busy" };
     if (t.status !== "issued") return this.#storedOutcome(t.outcome);
     const draft = draftKey(fields, { devMode: loadConfig(this.env).devMode });
@@ -1235,6 +1241,15 @@ export class Agent extends DurableObject<Env> {
     };
   }
 
+  #consentOutdated(admission: Admission, channel: InboundEnvelope["identity"]["channel"]): boolean {
+    return mayspend(admission) && (channel !== "dev" || this.#deps.firstContactConsent) && this.#store.consentVersion() !== CONSENT_VERSION;
+  }
+
+  #reconsent(view: TurnView, a: AgentRow, consentedAt: EpochMs | null): void {
+    const step = planReconsent({ ...view, privacyUrl: this.#deps.privacyUrl }, consentedAt);
+    this.#commit(planWithoutModel(view, { ...step, kind: "admission" }), view, a.key, { kind: "none" });
+  }
+
   async #turn(batch: Batch, claim: Claim, catchUpPlan: Plan | null): Promise<void> {
     const a = this.#agent();
     const item = batch.items[0];
@@ -1243,6 +1258,9 @@ export class Agent extends DurableObject<Env> {
     const view = this.#view(batch, a);
     const bypass = bypassModel(view);
     if (bypass) return this.#commit(planWithoutModel(view, bypass), view, a.key, { kind: "none" });
+    if (contactRequiresConsent(first) && this.#consentOutdated(view.admission, a.identity.channel)) {
+      return this.#reconsent(view, a, consentIn(batch)?.at ?? null);
+    }
     if (this.#deps.admission === "open" && view.admission.state !== "removed" && !mayspend(view.admission)) return this.#admission(view, a);
     if (command?.kind === "memory" || command?.kind === "memory_next") {
       return this.#store.queueSavedPage({
@@ -1371,7 +1389,7 @@ export class Agent extends DurableObject<Env> {
   async #catchUpAccess(now: EpochMs): Promise<CatchUpAccess | null> {
     if (this.#store.held() || !this.#store.hasWaitingRequests(now)) return null;
     const a = this.#store.agent();
-    if (a?.status !== "active") return null;
+    if (a?.status !== "active" || this.#consentOutdated(this.#store.admission(), a.identity.channel)) return null;
     const plan = await this.#planNow(a.key, now);
     const budget = this.#access().catchUpBudget(plan, now);
     return budget !== null && this.#store.hasWaitingRequests(now, budget) ? { plan, budget } : null;
@@ -2007,6 +2025,9 @@ export class Agent extends DurableObject<Env> {
   #commitPoison(batch: Batch): void {
     const a = this.#agent();
     const view = this.#view(batch, a);
+    if (contactRequiresConsent(batch.items[0].event) && this.#consentOutdated(view.admission, a.identity.channel)) {
+      return this.#reconsent(view, a, null);
+    }
     this.#commit(planWithoutModel(view, { kind: "poison" }), view, a.key, { kind: "none" });
   }
 
@@ -2325,6 +2346,10 @@ const DROPPED: Readonly<Record<Extract<UnaskedVerdict, { verdict: "drop" }>["rea
 };
 
 const usd = (micro: MicroUsd): string => (micro / 1_000_000).toFixed(2);
+
+function contactRequiresConsent(event: AgentEvent): boolean {
+  return event.kind === "message" || event.kind === "choice" || (event.kind === "lifecycle" && event.change === "follow");
+}
 
 function withoutSecrets(envelope: InboundEnvelope): InboundEnvelope {
   const e = envelope.event;

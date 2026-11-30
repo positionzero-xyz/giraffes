@@ -113,6 +113,7 @@ describe("the seat is claimed at consent", () => {
       commit: {
         next: { state: "admitted", seat, at: NOW },
         change: "consented",
+        consentedAt: NOW,
         ensureCheckin: { key: "daily-checkin", kind: "checkin", origin: "system", note: "Daily check-in", dueAt: Date.parse("2099-11-05T09:00:00+07:00") },
         trialEndsAt: null,
       },

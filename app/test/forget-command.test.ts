@@ -839,6 +839,15 @@ describe("plain words", () => {
     expect(await sql(c, "SELECT epoch FROM forget")).toEqual([{ epoch: 0 }]);
   });
 
+  test("the offer names what goes before the person picks, and promises only that saved items wait", async () => {
+    for (const offer of [en.offer, FORGET_TEXT.th.offer]) {
+      expect(offer).not.toMatch(/Nothing is deleted|ยังไม่มีอะไรถูกลบ/);
+    }
+    expect(en.offer).toContain("follow-ups I set for myself, messages I haven't sent yet, and plans or approvals waiting on you");
+    expect(en.offer).toContain("saved notes, reminders and tasks");
+    expect(FORGET_TEXT.th.offer).toContain("การติดตามที่ตั้งไว้เอง ข้อความที่ยังไม่ได้ส่ง และแผนหรือคำขออนุมัติที่รอคุณตอบ");
+  });
+
   test("a model that fails on a forget request deletes nothing", async () => {
     const c = await devChat("plain-fails", { model: scripted([{ kind: "throw" }, { kind: "throw" }, { kind: "throw" }]), at: "2099-11-04T10:00" });
     await sql(c, "INSERT INTO memory_note (text, created_at, event_key) VALUES ('kept', 0, 'dev:seed')");

@@ -57,7 +57,7 @@ export const FORGET_TEXT: Readonly<Record<Language, ForgetText>> = {
     held: "I'm still finishing your forget, so I'm holding your other messages until it's done. Send /forget status to see where it is.",
     none: "There's no forget in progress. Send /forget to clear our chat and choose saved items to delete, or /forget all to clear our chat and delete your saved notes, reminders and tasks.",
     help: "I couldn't read that. Send /forget to clear our chat and choose saved items to delete, /forget all to clear our chat and delete your saved notes, reminders and tasks, or /forget status.",
-    offer: "If you'd like me to forget something, send /forget. I'll clear our chat and show you your saved items so you can choose which to delete. Nothing is deleted until you do.",
+    offer: "If you'd like me to forget something, send /forget. I'll clear our chat, along with follow-ups I set for myself, messages I haven't sent yet, and plans or approvals waiting on you. Then I'll show your saved notes, reminders and tasks so you can choose which to delete. Those stay until you choose.",
   },
   th: {
     listMore: "พิมพ์ /forget next เพื่อดูหน้าถัดไปค่ะ",
@@ -74,6 +74,6 @@ export const FORGET_TEXT: Readonly<Record<Language, ForgetText>> = {
     held: "กำลังทำการลืมให้เสร็จค่ะ จะพักข้อความอื่นของคุณไว้จนกว่าจะเสร็จ พิมพ์ /forget status เพื่อดูความคืบหน้า",
     none: "ตอนนี้ไม่มีการลืมที่ค้างอยู่ค่ะ พิมพ์ /forget เพื่อล้างแชทของเราและเลือกรายการที่จะลบ หรือพิมพ์ /forget all เพื่อล้างแชทและลบบันทึก การเตือน และงานที่บันทึกไว้",
     help: "อ่านคำสั่งนั้นไม่ออกค่ะ พิมพ์ /forget เพื่อล้างแชทของเราและเลือกรายการที่จะลบ /forget all เพื่อล้างแชทและลบบันทึก การเตือน และงานที่บันทึกไว้ หรือ /forget status เพื่อดูความคืบหน้า",
-    offer: "ถ้าต้องการให้ลืมอะไร พิมพ์ /forget ค่ะ จะล้างแชทของเราและแสดงรายการที่บันทึกไว้ให้คุณเลือกว่าจะลบอะไร จะยังไม่มีอะไรถูกลบจนกว่าคุณจะเลือก",
+    offer: "ถ้าต้องการให้ลืมอะไร พิมพ์ /forget ค่ะ จะล้างแชทของเรา พร้อมการติดตามที่ตั้งไว้เอง ข้อความที่ยังไม่ได้ส่ง และแผนหรือคำขออนุมัติที่รอคุณตอบ จากนั้นจะแสดงบันทึก การเตือน และงานที่บันทึกไว้ให้คุณเลือกว่าจะลบอะไร รายการเหล่านี้จะยังอยู่จนกว่าคุณจะเลือก",
   },
 };

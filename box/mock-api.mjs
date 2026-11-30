@@ -86,6 +86,19 @@ function reply(body) {
   const scripted = SCRIPT && tools.some((t) => t.name.startsWith("mcp__giraffe__"));
   const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
   const start = ["message_start", { message: { id: "msg_mock", type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage } }];
+  if (SCRIPT?.searchResults && tools.some((t) => t.type === "web_search_20250305")) {
+    const blocks = [
+      { type: "server_tool_use", id: "srvtoolu_mock", name: "web_search", input: {} },
+      { type: "web_search_tool_result", tool_use_id: "srvtoolu_mock", content: SCRIPT.searchResults.map((result) => ({ type: "web_search_result", encrypted_content: "mock-result", page_age: null, ...result })) },
+    ];
+    return { events: [start,
+      ...blocks.flatMap((content_block, index) => [
+        ["content_block_start", { index, content_block }],
+        ["content_block_stop", { index }],
+      ]),
+      ["message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } }],
+      ["message_stop", {}]] };
+  }
   const toolCall = (name, input) => [start,
     ["content_block_start", { index: 0, content_block: { type: "tool_use", id: `toolu_mock${seq}`, name, input: {} } }],
     ["content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } }],
@@ -95,7 +108,7 @@ function reply(body) {
   const holdMs = scripted ? (SCRIPT.holdMs ?? 0) : 0;
   if (scripted && results < SCRIPT.calls.length) {
     const call = SCRIPT.calls[results];
-    return { events: toolCall(`mcp__giraffe__${call.name}`, call.input), holdMs };
+    return { events: toolCall(call.builtin === true ? call.name : "mcp__giraffe__" + call.name, call.input), holdMs };
   }
   const finalText = scripted ? SCRIPT.text : "ok";
   if (structured && !sawTool) {

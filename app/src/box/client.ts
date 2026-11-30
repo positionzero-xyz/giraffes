@@ -14,6 +14,7 @@ export type BoxAt = { readonly box: string; readonly epoch: number };
 export type AccountBoxErase = BoxAt & { readonly scope: "account" };
 
 export type BoxRequest = { readonly model: string; readonly system: string; readonly user: string; readonly jsonSchema: JsonSchema; readonly at?: BoxAt };
+export type BoxWebPolicy = { readonly privateTerms: readonly string[]; readonly links: readonly string[] };
 export type BoxAgentRequest = {
   readonly model: string;
   readonly append: string;
@@ -23,6 +24,7 @@ export type BoxAgentRequest = {
   readonly turn: string;
   readonly fresh: string;
   readonly tools: readonly unknown[];
+  readonly web?: BoxWebPolicy;
   /** True for a one-off session the box must delete after the turn. */
   readonly ephemeral?: boolean;
   /** Photos and PDFs for the person's own turn, sent on the files route, which an older image answers 404. */

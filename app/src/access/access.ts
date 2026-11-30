@@ -417,7 +417,7 @@ export class ModelAccess {
     const turn = box.turn === box.fresh ? fresh : this.#fit(route, "strict", { ...req, system: append, prompt: box.turn });
     if (turn === null || fresh === null) return { kind: "next", tooLong: true };
     const files = req.files ?? [];
-    const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools: AGENT_TOOLS, ...(files.length > 0 ? { files } : {}) }, req.claim);
+    const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools: AGENT_TOOLS, ...(box.web ? { web: box.web } : {}), ...(files.length > 0 ? { files } : {}) }, req.claim);
     if (answer.kind === "fenced") return answer;
     if (answer.kind === "no_files") return { kind: "next", unreadable: true };
     if (answer.kind === "moved_on") return { kind: "next", transient: answer.transient, told: answer.told };

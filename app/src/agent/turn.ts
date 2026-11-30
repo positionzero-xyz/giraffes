@@ -38,6 +38,7 @@ import { NOTICES, type FixedNotice, type Notices } from "../notices";
 import { AGENT_SYSTEM } from "./prompt";
 import { bytesOf, fitPrompt, renderPrompt, type PromptParts, type PromptSection } from "../model/prompt";
 import type { JsonSchema } from "../model/client";
+import type { BoxWebPolicy } from "../box/client";
 import {
   admitReminder,
   checkinWakeup,
@@ -440,6 +441,7 @@ export type BoxTurnPrompt = {
   readonly session: string | null;
   readonly turn: BoxPrompt;
   readonly fresh: BoxPrompt;
+  readonly web?: BoxWebPolicy;
 };
 
 export function renderBoxTurn(
@@ -470,11 +472,14 @@ export function renderBoxTurn(
   const freshRows = overflow?.fresh ?? view.recent;
   const sentThrough = Math.max(seen, pending.at(-1)?.seq ?? 0);
   const fresh = parts(freshRows, [], overflow ? freshRows.at(-1)?.seq ?? 0 : sentThrough);
+  const messages = view.batch.items.flatMap(({ event }) => event.kind === "message" && !event.redacted && event.text.trim() ? [event.text] : []);
+  const links = messages.flatMap((text) => [...text.matchAll(/\bhttps?:\/\/[^\s<>()"']+/gi)].map(([link]) => link.replace(/[.,;!?]+$/, "")));
   return {
     append: `${AGENT_SYSTEM}\n\n${facts}${memory ? `\n\n${memory}` : ""}`,
     session,
     turn: held === null ? fresh : parts(unseen, update, sentThrough),
     fresh,
+    ...(messages.length > 0 ? { web: { privateTerms: [...view.notes, ...view.summary.split("\n").filter(Boolean)], links } } : {}),
   };
 }
 

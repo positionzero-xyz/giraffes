@@ -35,6 +35,31 @@ const lastBox = (box: FakeBox) => {
 };
 
 describe("the Durable Object is the one record of the chat for the box session", () => {
+  test("a box can fetch the link in a new message and its source link reaches the person", async () => {
+    const source = "https://example.org/cinema/tonight";
+    const older = "https://example.org/cinema/yesterday";
+    const box = fakeBox({ signedIn: true });
+    const requests: Parameters<typeof box.deps.client.agent>[2][] = [];
+    const client = {
+      ...box.deps.client,
+      agent: (...args: Parameters<typeof box.deps.client.agent>) => {
+        requests.push(args[2]);
+        return box.deps.client.agent(...args);
+      },
+    };
+    const c = await devChat("source-links", { model: scripted([]), at: "2099-11-04T10:00", box: { ...box.deps, client } });
+    await c.say("/claude");
+    await c.received();
+    box.replies.push({ kind: "reply", step: turn({ actions: [remember("Marlow"), send("Saved.")] }) });
+    await c.say(`Remember Marlow. Yesterday's page was ${older}`);
+    await c.received();
+
+    box.replies.push({ kind: "reply", step: chat(`Tonight's programme: ${source}`) });
+    await c.say(`What's on at the cinema? ${source}.`);
+    expect(await c.received()).toEqual([`Tonight's programme: ${source}`]);
+    expect(requests.at(-1)?.web).toEqual({ links: [source], privateTerms: ["Marlow"] });
+  });
+
   test("a turn the backup key answered reaches the box session on its next turn", async () => {
     const { box, c } = await boxChat("rec", { keyReplies: [keyReply("From your key.")], backup: true });
     box.replies.push({ kind: "reply", step: chat("Hi from your box.") });

@@ -99,7 +99,7 @@ import {
   digestChallenge, newAccountChallenge, type AccountChallenge, type EraseBilling, type EraseBox,
   type EraseBoxReference, type EraseBoxTarget, type Erasure, type StartChallenge,
 } from "./account";
-import { coveredByForget, forgetCommandOf, providerOrder, type Claim, type ProviderOrder } from "./forget";
+import { coveredByForget, forgetCommandOf, providerOrder, startConsentOrder, type Claim, type ProviderOrder } from "./forget";
 import { backupsWithin, HOST_BACKUP_DAYS } from "./backups";
 import type { Backups } from "./forget-text";
 import { migrate } from "./schema";
@@ -299,7 +299,7 @@ export class Agent extends DurableObject<Env> {
       checkin: checkinWakeup(now, DEFAULT_TIME_ZONE, SCHEDULE.defaultCheckinLocal),
       trialEndsAt: this.#deps.billing.config.on ? trialEnd(now, this.#deps.billing.config.rules) : null,
       admit: envelope.identity.channel === "dev" && !this.#deps.firstContactConsent ? STAFF : null,
-      startBoundary: starting ? now : undefined,
+      startBoundary: starting ? startConsentOrder(given, now) : undefined,
     };
     const m = envelope.event;
     const before = this.#store.admission();

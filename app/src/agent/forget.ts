@@ -18,6 +18,16 @@ export type ForgetState = {
   readonly finished: boolean;
 };
 
+function telegramUpdateId(e: InboundEnvelope): number | null {
+  const id = /^tg:(\d+)$/.exec(e.key)?.[1];
+  return id === undefined ? null : Number(id);
+}
+
+export function startConsentOrder(e: InboundEnvelope, now: EpochMs): ProviderOrder {
+  const seq = e.identity.channel === "telegram" ? telegramUpdateId(e) : null;
+  return seq === null ? { at: now, seq } : { at: (now - now % 1000) as EpochMs, seq };
+}
+
 /**
  * The provider's own place for an event, read from the fields each channel fills in: LINE's signed event time, Telegram's
  * message date with its update_id, the dev channel's time. A Telegram action tap carries no time of its own, so it has none and
@@ -26,8 +36,7 @@ export type ForgetState = {
 export function providerOrder(e: InboundEnvelope): ProviderOrder | null {
   if (e.identity.channel !== "telegram") return { at: e.receivedAt, seq: null };
   if (e.event.kind === "choice") return null;
-  const updateId = /^tg:(\d+)$/.exec(e.key)?.[1];
-  return { at: e.receivedAt, seq: updateId === undefined ? null : Number(updateId) };
+  return { at: e.receivedAt, seq: telegramUpdateId(e) };
 }
 
 /** True when `o` is at or before the cutoff. Without an order between two events at the same time, the later one counts as before. */

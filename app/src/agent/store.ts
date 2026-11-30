@@ -627,7 +627,7 @@ export class AgentStore {
       readonly trialEndsAt: EpochMs | null;
       /** Set for local dev identities that bypass consent. */
       readonly admit: Seat | null;
-      readonly startBoundary?: EpochMs;
+      readonly startBoundary?: ProviderOrder;
     },
     now: EpochMs,
     privacy: ForgetCommand | null = null,
@@ -656,7 +656,7 @@ export class AgentStore {
       ).rowsWritten;
       if (created > 0) {
         if (first.startBoundary !== undefined) {
-          this.sql.exec("UPDATE forget SET epoch = ?, cutoff_at = ?, cutoff_seq = NULL", first.startBoundary, first.startBoundary);
+          this.sql.exec("UPDATE forget SET epoch = ?, cutoff_at = ?, cutoff_seq = ?", now, first.startBoundary.at, first.startBoundary.seq);
           this.storage.kv.delete(START_CHALLENGE);
         }
         this.insertLogs(

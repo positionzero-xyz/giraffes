@@ -5,7 +5,7 @@ import { AgentStore, MESSAGE_QUIET_WINDOW_MS } from "../src/agent/store";
 import { eventKey, type AgentKey, type EpochMs, type LocalDate, type MicroUsd } from "../src/domain";
 import { NOTICES } from "../src/notices";
 import worker from "../src/worker";
-import { chat, devChat, fakeBox, fakeProvider, giveKey, local, schedule, scripted, send, type DevChat, type ProviderStep } from "./testkit";
+import { chat, devChat, fakeBox, fakeProvider, giveKey, local, schedule, scripted, send, throws, type DevChat, type ProviderStep } from "./testkit";
 
 const NOTICE = NOTICES.en;
 const KEY = "oc_sk_live_abcdefghijklmnop0123456789";
@@ -667,6 +667,9 @@ describe("a key pasted into the chat", () => {
     ["encrypted-jwt", "my token ", jweParts.join("."), " please check", jweParts.filter(Boolean)],
     ["database-url", "connect with postgres://admin:", "pa%40ss:123", "@db.example.test:5432/app", ["pa%40ss", "ss:123"]],
     ["database-url-at-sign", "connect with postgres://admin:", "pa@ss:123", "@db.example.test:5432/app", ["pa@ss", "ss:123"]],
+    ["database-url-hash-thai", "ต่อฐานข้อมูลไม่ได้ mysql://root:", "Zq7Kp2#mW4xL9", "@10.0.0.5/app ช่วยด้วย", ["Zq7Kp2", "mW4xL9"]],
+    ["database-url-slash", "connect with postgres://admin:", "Zq7Kp2/mW4xL9", "@db.example.test:5432/app", ["Zq7Kp2", "mW4xL9"]],
+    ["database-url-question", "connect with mongodb+srv://admin:", "Zq7Kp2?mW4xL9", "@cluster0.example.test/app", ["Zq7Kp2", "mW4xL9"]],
     ["slack", "slack bot ", slackToken, " please check", slackToken.split("-")],
     ["aws-key-id", "AWS access key ", awsKeyId, " please check", [awsKeyId.slice(0, 9), awsKeyId.slice(9)]],
     ["aws-secret", "aws secret: ", "G8XG6yL4DvV5/3lpvdiQ0pJ+slMP66pRh0vtSh2wr", "", ["G8XG6yL4DvV5", "3lpvdiQ0pJ", "slMP66pRh0vtSh2wr"]],
@@ -756,6 +759,61 @@ describe("a key pasted into the chat", () => {
       expect(model.calls[1].user).not.toContain(fragment);
       expect(stored).not.toContain(fragment);
     }
+  });
+
+  const revoke = "Chat apps can read messages, so revoke that key at your provider and make a new one.";
+
+  test.each([
+    ["github", providerKey, `${NOTICE.pastedSecret} ${revoke}`],
+    ["slack", slackToken, `${NOTICE.pastedSecret} ${revoke}`],
+    ["anthropic", "sk-ant-" + "localonly8240Xv92Kp", `${NOTICE.pastedSecret} ${revoke}`],
+    ["jwt", jwtParts.join("."), NOTICE.pastedSecret],
+    ["aws-key-id", awsKeyId, NOTICE.pastedSecret],
+  ] as const)("a %s credential inside a sentence is removed, and only a provider key adds the advice to revoke it", async (_id, value, notice) => {
+    const model = scripted([chat("I can help.")]);
+    const c = await devChat("embedded-credential", { model, at: "2099-11-04T10:00" });
+
+    await c.say(`my key is ${value}, why does it fail?`);
+
+    expect(await c.received()).toEqual([`I can help.\n${notice}`]);
+    expect(model.calls[0].user).toContain(`my key is ${KEY_REMOVED}, why does it fail?`);
+    expect(await doDump(c.agent)).not.toContain(value);
+  });
+
+  test("a provider key in the quoted message also brings the revoke advice", async () => {
+    const model = scripted([chat("I can help.")]);
+    const c = await devChat("quoted-provider-key", { model, at: "2099-11-04T10:00" });
+
+    await c.event({ kind: "message", text: "what was this key for?", quote: { kind: "text", text: `use ${providerKey}`, at: c.clock.now() } });
+
+    expect(await c.received()).toEqual([`I can help.\n${NOTICE.pastedSecret} ${revoke}`]);
+    expect(await doDump(c.agent)).not.toContain(providerKey);
+  });
+
+  test("when the model fails, the apology written by code still carries the revoke advice", async () => {
+    const model = scripted([throws(), throws(), throws()]);
+    const c = await devChat("provider-key-model-down", { model, at: "2099-11-04T10:00" });
+
+    await c.say(`my key is ${providerKey}, why does it fail?`);
+
+    expect(await c.received()).toEqual([`${NOTICE.failed}\n${NOTICE.pastedSecret} ${revoke}`]);
+  });
+
+  test("in Thai, a provider key inside a sentence gets main's Thai revoke advice", async () => {
+    const model = scripted([
+      { kind: "output", value: { actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language: "th" }], tasks: [], about: "" } },
+      chat("ช่วยได้ค่ะ"),
+    ]);
+    const c = await devChat("thai-provider-key", { model, at: "2099-11-04T10:00" });
+    await c.say("ขอคุยเป็นภาษาไทย");
+    await c.received();
+
+    await c.say(`คีย์ ${providerKey} ใช้ไม่ได้ค่ะ`);
+
+    expect(await c.received()).toEqual([
+      "ช่วยได้ค่ะ\nลบส่วนที่ดูเหมือนรหัสผ่านหรือคีย์ออกแล้วค่ะ แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ",
+    ]);
+    expect(await doDump(c.agent)).not.toContain(providerKey);
   });
 
   test.each([
@@ -908,6 +966,12 @@ describe("a key pasted into the chat", () => {
     ["ANTHROPIC_API_KEY=sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", true],
     ["commit 3f9a2c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39 and 1f9a2c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", false],
     ["https://github.com/org/repo/commit/3f9a2c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", false],
+    ["see https://host.example.com:8443/users/@me for my profile", false],
+    ["try http://localhost:3000/search?email=a@b.com now", false],
+    ["ftp://files.example.com:21/pub/@archive", false],
+    ["my page https://example.com/@beam and http://u@example.com/x", false],
+    ["connect to postgres://db.example.test:5432/app", false],
+    ["mysql://root@10.0.0.5/app then mail bob@example.com", false],
     ["book cafe near work", false],
     ["pick milk eggs soap", false],
     ["shopping list:\nmilk eggs rice soap\nbread", false],
@@ -968,6 +1032,22 @@ describe("a key pasted into the chat", () => {
   test("an explicit app-password label wins over following prose, while ordinary prose stays intact", () => {
     expect(redactSecrets("My app password is abcd efgh ijkl mnop keep it private.")).toEqual({ text: `My app password is ${KEY_REMOVED} keep it private.`, found: true });
     expect(redactSecrets("They both read each page.")).toEqual({ text: "They both read each page.", found: false });
+  });
+
+  test.each(
+    ["postgres", "postgresql", "mysql", "mongodb+srv", "redis"].flatMap((scheme) => ["#", "/", "?"].map((mark) => [scheme, mark] as const)),
+  )("a %s link password holding an unencoded %s is removed whole", (scheme, mark) => {
+    const text = `connect ${scheme}://admin:Zq7Kp2${mark}mW4xL9@db.example.test:5432/app please`;
+    expect(redactSecrets(text)).toEqual({ text: `connect ${scheme}://admin:${KEY_REMOVED}@db.example.test:5432/app please`, found: true });
+  });
+
+  test("a database link password that starts with digits and holds # is removed whole", () => {
+    expect(redactSecrets("use mysql://root:2024#Summer@10.0.0.5/app").text).toBe(`use mysql://root:${KEY_REMOVED}@10.0.0.5/app`);
+  });
+
+  test("the cut stops at the link, so Thai text and an address glued after it are kept", () => {
+    expect(redactSecrets("ลิงก์คือpostgres://app:Zq7Kp2#mW4xL9@db.example.test/shopค่ะbob@example.com").text)
+      .toBe(`ลิงก์คือpostgres://app:${KEY_REMOVED}@db.example.test/shopค่ะbob@example.com`);
   });
 
   test("a key inside a link is removed and the rest of the link is kept", () => {

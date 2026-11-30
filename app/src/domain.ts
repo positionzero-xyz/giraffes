@@ -387,16 +387,16 @@ export function clip(text: string, max: number): string {
 
 const utf8 = new TextEncoder();
 
-/** Cuts `text` to at most `maxBytes` of UTF-8, ending in "…", on a character boundary. */
+/** Cuts `text` to at most `maxBytes` of UTF-8, ending in "…", between grapheme clusters, so a Thai vowel or tone mark stays with its letter. */
 export function clipBytes(text: string, maxBytes: number): string {
   if (utf8.encode(text).length <= maxBytes) return text;
   let used = utf8.encode("…").length;
   let out = "";
-  for (const ch of text) {
-    const n = utf8.encode(ch).length;
+  for (const { segment } of graphemeSegmenter.segment(text)) {
+    const n = utf8.encode(segment).length;
     if (used + n > maxBytes) break;
     used += n;
-    out += ch;
+    out += segment;
   }
   return `${out}…`;
 }

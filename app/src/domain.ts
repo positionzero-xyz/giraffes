@@ -97,7 +97,7 @@ export type ChannelEvent =
       readonly code?: InviteCode;
     }
   /** `epoch`: the forget epoch the button was sent in; absent on a button from before buttons carried one, which is epoch 0. */
-  | { readonly kind: "choice"; readonly choice: Choice; readonly at: EpochMs; readonly reply?: ReplyHandle; readonly epoch?: ForgetEpoch };
+  | { readonly kind: "choice"; readonly choice: InboundChoice; readonly at: EpochMs; readonly reply?: ReplyHandle; readonly epoch?: ForgetEpoch };
 
 export type InboundEnvelope = {
   readonly agent: AgentKey;
@@ -223,10 +223,9 @@ export type Choice =
   | { readonly kind: "backup"; readonly revision: number | null }
   | { readonly kind: "erase" | "start"; readonly challenge: string };
 
-/**
- * Raised whenever the consent message changes, so a button from an older message is not consent to the new one.
- * Its tap parses to nothing and is ignored.
- */
+type InboundChoice = Choice | { readonly kind: "obsolete_consent" };
+
+/** Raised whenever the consent message changes, so a button from an older message cannot grant consent. */
 export const CONSENT_VERSION = 2;
 
 /** "a:7.1", "c2" or "b:3": short enough for Telegram's 64-byte callback_data and a LINE postback. */
@@ -260,11 +259,14 @@ export function parseChoice(token: string): Choice | null {
 /** A button's data: its choice token, and after a forget the epoch it was sent in, so a tap on an older button can be refused. */
 export const buttonData = (token: string, epoch: ForgetEpoch): string => (epoch === 0 ? token : `${token}@${epoch}`);
 
-export function parseButton(data: string): { readonly choice: Choice; readonly epoch: ForgetEpoch } | null {
+export function parseButton(data: string): { readonly choice: InboundChoice; readonly epoch: ForgetEpoch } | null {
   const m = /^([^@]+)(?:@([1-9]\d{0,15}))?$/.exec(data);
-  const choice = m ? parseChoice(m[1]) : null;
-  const epoch = Number(m?.[2] ?? 0);
-  return m && choice && Number.isSafeInteger(epoch) ? { choice, epoch: epoch as ForgetEpoch } : null;
+  if (!m) return null;
+  const epoch = Number(m[2] ?? 0);
+  if (!Number.isSafeInteger(epoch)) return null;
+  const choice: InboundChoice | null = parseChoice(m[1]) ??
+    (/^(?:c|start:[a-f0-9]{32})$/.test(m[1]) ? { kind: "obsolete_consent" } : null);
+  return choice && { choice, epoch: epoch as ForgetEpoch };
 }
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });

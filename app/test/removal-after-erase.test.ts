@@ -1,10 +1,10 @@
 import { createExecutionContext, createScheduledController, env, runInDurableObject, SELF, waitOnExecutionContext } from "cloudflare:test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import worker from "../src/worker";
 import { loadConfig, type Env } from "../src/config";
 import { parseButton, parseInviteCode, type EpochMs, type InviteCode } from "../src/domain";
 import { NOTICES } from "../src/notices";
-import { chat, devChat, scripted, TEST_KEY_SECRET, TEST_KEYS, type DevChat } from "./testkit";
+import { chat, devChat, postTelegramUpdate, scripted, TEST_KEY_SECRET, TEST_KEYS, type DevChat } from "./testkit";
 
 const KEPT_EN =
   "You're no longer in the beta, so Giraffe keeps one record for 2 years to keep the removal in place: a code made from your chat account ID. It can't be turned back into the ID and holds none of your messages.";
@@ -66,7 +66,7 @@ async function setRemovalSecret(c: DevChat, removalSecret: string | null): Promi
   await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (agent) => agent.withDeps({ removalSecret }));
 }
 
-test("a removed person who erases and taps Start again is told they are no longer in the beta", async () => {
+test("a removed person who erases and sends /start again is told they are no longer in the beta", async () => {
   const model = scripted([chat("Hi."), chat("Hello."), chat("Welcome back.")]);
   const c = await devChat("removed-start", { model, at: "2099-11-04T10:00" });
   await askForConsent(c);
@@ -103,6 +103,42 @@ test("a removed person who erases and brings a fresh invite code to the beta is 
   expect(c.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
   expect(model.calls).toHaveLength(served);
   expect((await env.LEDGER.prepare("SELECT code FROM enrollment WHERE agent_key = ?").bind(c.agent).all()).results).toEqual([]);
+});
+
+test.each(["open", "beta"] as const)("a kept removal refuses current and older consent taps in %s", async (admission) => {
+  const user = admission === "open" ? 4402 : 4403;
+  const c = await devChat(String(user), { model: scripted([]), at: "2099-11-04T10:00", admission, channel: "telegram" });
+  await askForConsent(c);
+  await c.say(admission === "beta" ? `/join ${await mint("K7P3QZ")}` : "/start");
+  const consent = c.channel.delivered.at(-1)?.button;
+  if (!consent) throw new Error("consent button is missing");
+  await c.tap(consent.data);
+  expect((await c.snapshot()).admission.state).toBe("admitted");
+  await c.remove();
+  await erase(c);
+  await c.received();
+
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ok: true }));
+  try {
+    const buttons = [consent.data, "c2", "c", consent.data.replace(/^s2:/, "start:")];
+    for (const [i, data] of buttons.entries()) {
+      const from = { id: user, is_bot: false, first_name: "Pim" };
+      const response = await postTelegramUpdate({
+        update_id: 900 + i,
+        callback_query: { id: `consent-${i}`, from, message: { chat: { id: user, type: "private" } }, data },
+      }, { ADMISSION: admission });
+      expect(response.status).toBe(200);
+      await c.settle();
+      expect(await c.received(), data).toEqual([NOTICES.en.removed]);
+    }
+  } finally {
+    fetchMock.mockRestore();
+  }
+
+  expect(await c.snapshot()).toMatchObject({ agent: null, admission: { state: "stranger" }, turns: [], outbox: [], pendingWakeups: [] });
+  const inbox = await runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_agent, state) => state.storage.sql.exec("SELECT * FROM inbox").toArray());
+  expect(inbox).toEqual([]);
+  expect(await env.LEDGER.prepare("SELECT code FROM enrollment WHERE agent_key = ?").bind(c.agent).all()).toMatchObject({ results: [] });
 });
 
 test("a removed dev-channel person who erases is not admitted again on their next message", async () => {
@@ -155,12 +191,12 @@ test("a person who was never removed gets the usual receipt and no record is kep
 
   const receipt = await erase(c);
 
-  expect(receipt).toContain("To start fresh, send /start and tap Start.");
+  expect(receipt).toContain("To start fresh, send /start and tap the consent button. If you're invited to the beta, send your invite code.");
   expect(receipt).not.toContain(KEPT_EN);
   expect(await keptRows()).toEqual([]);
 });
 
-test("the kept record ends after 2 years, and the person is offered Start like anyone new", async () => {
+test("the kept record ends after 2 years, and the person is offered consent like anyone new", async () => {
   const c = await devChat("removed-expired", { model: scripted([chat("Hi.")]), at: "2099-11-04T10:00" });
   await askForConsent(c);
   await join(c);
@@ -172,11 +208,11 @@ test("the kept record ends after 2 years, and the person is offered Start like a
   c.clock.set((c.clock.now() + TWO_YEARS_MS) as EpochMs);
   await c.say("/start");
 
-  expect(c.channel.delivered.at(-1)?.button?.label).toBe("Start");
+  expect(c.channel.delivered.at(-1)?.button?.label).toBe(NOTICES.en.consentButton);
 });
 
-test("the operator's re-admit clears the kept record, so an erased person is offered Start again", async () => {
-  const model = scripted([chat("Hi."), chat("Hello."), chat("Welcome."), chat("Welcome back.")]);
+test("the operator's re-admit clears the kept record, so an erased person is offered consent again", async () => {
+  const model = scripted([chat("Hi."), chat("Welcome back.")]);
   const c = await devChat("readmit-erased", { model, at: "2099-11-04T10:00" });
   await askForConsent(c);
   await join(c);
@@ -187,7 +223,13 @@ test("the operator's re-admit clears the kept record, so an erased person is off
   expect(c.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
 
   expect(await env.AGENT.get(env.AGENT.idFromName(c.agent)).readmit(c.agent)).toBe("readmitted");
-  await join(c, "/start");
+  await c.say("/start");
+  const consent = c.channel.delivered.at(-1)?.button;
+  expect(consent?.label).toBe(NOTICES.en.consentButton);
+  if (!consent) throw new Error("consent button is missing");
+  expect((await c.snapshot()).agent).toBeNull();
+  await c.tap(consent.data);
+  later(c);
   await c.say("hello again");
 
   expect(await keptRows()).toEqual([]);

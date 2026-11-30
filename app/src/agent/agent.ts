@@ -278,6 +278,7 @@ export class Agent extends DurableObject<Env> {
         return "stale";
       }
     }
+    if (given.event.kind === "choice" && given.event.choice.kind === "obsolete_consent") return "stale";
     const control = await this.#accountControl(given, now);
     if (control === "handled") return "stale";
     if (this.#erasure()) return "stale";
@@ -1149,6 +1150,7 @@ export class Agent extends DurableObject<Env> {
       next: { state: "admitted", seat: STAFF, at: now },
       change: "consented",
       ensureCheckin: a.checkinLocal === null ? null : checkinWakeup(now, a.tz, a.checkinLocal),
+      trialEndsAt: null,
     } : null, now);
     if (admit) await this.#armNoLaterThan(now);
     return "readmitted";

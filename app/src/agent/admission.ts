@@ -34,12 +34,13 @@ export type AdmissionChange = (typeof ADMISSION_CHANGES)[number];
 
 export type AdmissionCommit = {
   readonly next: Admission;
-  /** Logged; null when nothing a gate reads changed, such as a daily reminder to send a code. */
-  readonly change: AdmissionChange | null;
   readonly ensureCheckin: NewWakeup | null;
   /** Set when this commit admits the person while billing is on: their trial starts at admission. */
   readonly trialEndsAt: EpochMs | null;
-};
+} & (
+  | { readonly change: "consented"; readonly consentedAt: EpochMs }
+  | { readonly change: Exclude<AdmissionChange, "consented"> | null }
+);
 
 export type AdmissionView = {
   readonly now: EpochMs;
@@ -60,7 +61,7 @@ export type AdmissionStep =
   | { readonly kind: "claim"; readonly code: InviteCode }
   | { readonly kind: "commit"; readonly commit: AdmissionCommit; readonly text: string | null; readonly consent: boolean };
 
-const say = (next: Admission, change: AdmissionChange | null, text: string | null, consent = false): AdmissionStep => ({
+const say = (next: Admission, change: Exclude<AdmissionChange, "consented"> | null, text: string | null, consent = false): Extract<AdmissionStep, { kind: "commit" }> => ({
   kind: "commit",
   commit: { next, change, ensureCheckin: null, trialEndsAt: null },
   text,
@@ -72,6 +73,7 @@ const admit = (view: AdmissionView, seat: Seat, at: EpochMs): AdmissionStep => (
   commit: {
     next: { state: "admitted", seat, at },
     change: "consented",
+    consentedAt: at,
     ensureCheckin: view.checkinLocal === null ? null : checkinWakeup(view.now, view.tz, view.checkinLocal),
     trialEndsAt: view.trialEndsAt,
   },
@@ -146,4 +148,21 @@ export function planOpenAdmission(view: AdmissionView): AdmissionStep {
   const consent = consentIn(view.batch);
   if (consent) return admit(view, STAFF, consent.at);
   return say(a, null, t.privacy(view.privacyUrl), true);
+}
+
+export function planReconsent(view: Omit<AdmissionView, "trialEndsAt">, consentedAt: EpochMs | null): Extract<AdmissionStep, { kind: "commit" }> {
+  const t = NOTICES[view.language];
+  if (consentedAt === null) return say(view.admission, null, t.privacy(view.privacyUrl), true);
+  return {
+    kind: "commit",
+    commit: {
+      next: view.admission,
+      change: "consented",
+      consentedAt,
+      ensureCheckin: view.checkinLocal === null ? null : checkinWakeup(view.now, view.tz, view.checkinLocal),
+      trialEndsAt: null,
+    },
+    text: t.consentRenewed,
+    consent: false,
+  };
 }

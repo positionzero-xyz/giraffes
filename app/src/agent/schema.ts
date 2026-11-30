@@ -788,7 +788,9 @@ const CLEAR_PRIVATE_HISTORY = `
   ${CLEAR_PRIVATE_OUTBOX};
 `;
 
-export const MIGRATIONS: readonly string[] = [...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY];
+const ADD_CONSENT_VERSION = "ALTER TABLE admission ADD COLUMN consent_version INTEGER";
+
+export const MIGRATIONS: readonly string[] = [...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION];
 
 export function migrate(storage: DurableObjectStorage): void {
   const sql = storage.sql;
@@ -801,6 +803,9 @@ export function migrate(storage: DurableObjectStorage): void {
   const afterQuotes = shared + REPLY_QUOTE_MIGRATIONS.length;
   const hasColumn = (table: string, column: string) =>
     sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, column).toArray().length > 0;
+  const apply = (migration: string) => {
+    if (migration !== ADD_CONSENT_VERSION || !hasColumn("admission", "consent_version")) sql.exec(migration);
+  };
   // Earlier correction branches used main's migration numbers for different changes.
   if (version > shared && version <= MAIN_MIGRATIONS.length &&
       hasColumn("turn", "transient") && !hasColumn("wakeup", "time_zone")) {
@@ -813,6 +818,7 @@ export function migrate(storage: DurableObjectStorage): void {
       for (const migration of MAIN_MIGRATIONS.slice(mainVersion)) sql.exec(migration);
       for (const migration of CORRECTION_MIGRATIONS.slice(correctionsApplied)) sql.exec(migration);
       sql.exec(CLEAR_PRIVATE_HISTORY);
+      apply(ADD_CONSENT_VERSION);
       record(MIGRATIONS.length);
     });
     return;
@@ -820,7 +826,7 @@ export function migrate(storage: DurableObjectStorage): void {
   for (let i = version; i < MIGRATIONS.length; i++) {
     const migration = MIGRATIONS[i];
     storage.transactionSync(() => {
-      sql.exec(migration);
+      apply(migration);
       record(i + 1);
     });
   }

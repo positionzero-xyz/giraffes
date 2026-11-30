@@ -29,6 +29,7 @@ export type Diagnostic = DrainPhase
   | "operator_alert_unconfirmed"
   | "operator_alert_destination_unavailable"
   | "removal_check_failed"
+  | "removal_mark_secret_too_short"
   | "removal_prune_failed"
   | "removal_secret_missing"
   | "request_failed"

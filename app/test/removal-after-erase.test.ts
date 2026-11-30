@@ -1,7 +1,7 @@
 import { createExecutionContext, createScheduledController, env, runInDurableObject, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { expect, test, vi } from "vitest";
 import worker from "../src/worker";
-import { loadConfig, type Env } from "../src/config";
+import type { Env } from "../src/config";
 import { parseButton, parseInviteCode, type EpochMs, type InviteCode } from "../src/domain";
 import { NOTICES } from "../src/notices";
 import { chat, devChat, postTelegramUpdate, scripted, TEST_KEY_SECRET, TEST_KEYS, type DevChat } from "./testkit";
@@ -378,8 +378,15 @@ test("without REMOVAL_MARK_SECRET, the operator's re-admit is refused (503) and 
   expect(c.channel.delivered.at(-1)?.text).toBe(NOTICES.en.removed);
 });
 
-test("a REMOVAL_MARK_SECRET shorter than 32 characters is refused", () => {
-  expect(() => loadConfig({ MODEL_BACKEND: "scripted", DEV_MODE: "1", REMOVAL_MARK_SECRET: "too-short" } as unknown as Env)).toThrow("REMOVAL_MARK_SECRET");
+test("a short REMOVAL_MARK_SECRET leaves requests available and logs the configuration problem", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const res = await worker.fetch(new Request("https://agent.test/dev"), { ...env, REMOVAL_MARK_SECRET: "too-short" });
+    expect(res.status).toBe(200);
+    expect(warn.mock.calls).toEqual([[{ code: "removal_mark_secret_too_short", value: 32 }]]);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test("a dev run without KEY_SECRET still keeps the removal after an erase", async () => {

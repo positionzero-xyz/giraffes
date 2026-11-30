@@ -2,6 +2,7 @@ import { devLane, type IncludedConfig, type KeysConfig } from "./access/access";
 import type { Agent } from "./agent/agent";
 import { ADMISSION_MODES, type AdmissionMode } from "./agent/admission";
 import type { PlanRules } from "./billing/plan";
+import { diagnostic } from "./diagnostics";
 import type { AgentKey, Identity, MicroUsd } from "./domain";
 import { SecretKey } from "./model/client";
 import { isProviderId, PROVIDERS } from "./model/providers";
@@ -225,7 +226,10 @@ function keysConfig(env: Env, publicUrl: string | null, model: Config["model"]):
 
 function removalSecret(env: Env): string | null {
   if (!present(env.REMOVAL_MARK_SECRET)) return null;
-  if (env.REMOVAL_MARK_SECRET.length < MIN_KEY_SECRET_CHARS) throw new Error(`REMOVAL_MARK_SECRET must be at least ${MIN_KEY_SECRET_CHARS} characters`);
+  if (env.REMOVAL_MARK_SECRET.length < MIN_KEY_SECRET_CHARS) {
+    diagnostic("removal_mark_secret_too_short", MIN_KEY_SECRET_CHARS);
+    return null;
+  }
   return env.REMOVAL_MARK_SECRET;
 }
 

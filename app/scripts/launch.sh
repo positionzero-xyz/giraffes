@@ -97,7 +97,7 @@ say "Removal mark secret"
 if [ $dry = 1 ]; then
   existing="[]"
 elif ! existing=$(npx wrangler secret list 2>&1); then
-  if ! grep -q '^If this is a new Worker,' <<< "$existing"; then
+  if ! grep -q 'If this is a new Worker,' <<< "$existing"; then
     printf '%s\n' "$existing" >&2
     exit 1
   fi

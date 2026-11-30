@@ -76,12 +76,12 @@ export type MessageQuote =
   | { readonly kind: "text"; readonly text: string; readonly at: EpochMs; readonly id?: string };
 
 export type ChannelEvent =
-  /** `redacted`: code removed what looked like an API key before the message was stored. */
+  /** `redacted`: code removed a possible credential or withheld the entire message before storage. */
   | {
       readonly kind: "message";
       readonly text: string;
       readonly reply?: ReplyHandle;
-      readonly redacted?: true;
+      readonly redacted?: true | "key_only" | "withheld";
       readonly edited?: true;
       readonly messageId?: string;
       readonly quote?: MessageQuote;

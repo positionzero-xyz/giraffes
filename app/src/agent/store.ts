@@ -1940,7 +1940,7 @@ export class AgentStore {
       }
       if (
         event.kind !== "message" ||
-        event.redacted === true ||
+        event.redacted !== undefined ||
         typeof event.text !== "string" ||
         event.text.trim().length === 0 ||
         event.text.trimStart().startsWith("/") ||

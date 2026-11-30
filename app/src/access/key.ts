@@ -208,23 +208,49 @@ export async function readTicket(secrets: KeySecrets, token: string, now: EpochM
 
 export const KEY_REMOVED = "<a key, removed>";
 
-const PREFIXED = /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-or-|oc_sk_|sk-)[A-Za-z0-9_-]{16,}/g;
+const PEM_MARKER = String.raw`-{3,}(?:BEGIN|END)[ \t]+[A-Z0-9 ]*PRIVATE KEY\b`;
+const JWT_HEADER = String.raw`(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}`;
+const AWS_LABEL = String.raw`\baws[_ ]secret(?:[_ ]access[_ ]key)?[ \t]*[:=][ \t]*`;
+const SLACK_TOKEN = String.raw`(?:xox[abposre]|xapp)-[A-Za-z0-9-]{10,}`;
+const PROVIDER_KEY = String.raw`(?:sk-ant-|sk-or-|oc_sk_|sk-|sk_live_|sk_test_|rk_live_|rk_test_|gh[pousr]_|github_pat_|glpat-|gsk_|hf_|xai-|AIza)[A-Za-z0-9_-]{16,}`;
+
+// These formats can be recognized inside URLs and across punctuation, before the token heuristics run.
+const KNOWN_FORMAT = new RegExp(
+  [
+    String.raw`-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----(?:(?!${PEM_MARKER})[\s\S])*?-----END \1-----`,
+    String.raw`${JWT_HEADER}\.(?:[A-Za-z0-9_-]*\.(?:[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-]|\.[A-Za-z0-9_.-])`,
+    String.raw`(?<=\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:/@?#]*:)[^\s/?#]+(?=@)`,
+    String.raw`(?<![A-Za-z0-9_-])${SLACK_TOKEN}`,
+    String.raw`(?<=\bhooks\.slack\.com\/services\/)[A-Za-z0-9_\/-]+`,
+    String.raw`(?<![A-Za-z0-9_-])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_-])`,
+    String.raw`(?<![A-Za-z0-9_-])${PROVIDER_KEY}`,
+  ].join("|"),
+  "g",
+);
+const AWS_SECRET = new RegExp(String.raw`(?<=${AWS_LABEL}["']?)[A-Za-z0-9/+=]{40,}`, "gi");
+const STRUCTURED_FRAGMENT = new RegExp(String.raw`${PEM_MARKER}|${JWT_HEADER}`);
 /** Not after a slash, dot or @, so a link's path, a host name or an address is left alone; after = or : it counts. */
 const LONG_TOKEN = /(?<![A-Za-z0-9_\-/.@])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-]|[/=:@.][A-Za-z0-9_-])/g;
-/** Apple and Google app passwords are sixteen lowercase letters shown as four groups of four. */
-const GROUPED_APP_PASSWORD = /(?<![A-Za-z0-9_-])[a-z]{4}(?:[- ][a-z]{4}){3}(?![A-Za-z0-9_-])/g;
+const APP_PASSWORD_WITH_PREFIX = /(?<![A-Za-z0-9_-])plse[ \t]+[a-z]{4}(?:-[a-z]{4}){3,}(?![A-Za-z0-9_-])/gi;
 /** Shorter than LONG_TOKEN, so context has to name it as a secret before it is removed. */
 const CONTEXT_TOKEN = /(?<![A-Za-z0-9_\-/.@])[A-Za-z0-9][A-Za-z0-9_-]{11,30}(?![A-Za-z0-9_-]|[/=:@.][A-Za-z0-9_-])/g;
 /** Thai has no word breaks, so its hints go without `\b`; a bare รหัส (code) counts only on its own, not in รหัสพัสดุ (tracking code). */
 const HINT = String.raw`\b(?:app[- ]password|password|passcode|passwd|pwd|pw|api[- ]key|token|secret)\b|รหัสผ่าน|พาสเวิร์ด|รหัส(?=[\s:=]|คือ|$)`;
 const HINT_GLOBAL = new RegExp(HINT, "gi");
-/** `password: x`, `password=x`, `รหัสผ่าน icloud: x`: a label, so the value after it is the secret whatever it looks like. */
+/** Punctuation labels override the ordinary-word exemption for candidates from the token patterns. */
 const LABEL_GAP = /^\s*(?:[^\s:=]{1,16}\s*)?[:=]\s*$/;
 /** `password is x`, `password for gmail is x`, `รหัสผ่านคือ x`. */
 const SAID_GAP = /^\s*(?:(?:\S+\s+){0,3})(?:is|was|คือ|เป็น)\s*$/i;
 /** `Mistral-Small-2603`, `deepseek-v4-1-flash-1017`, `Llama-4-Maverick-17B`: words and versions joined by dashes name a model. */
 const PRODUCT_PART = String.raw`(?:[A-Z][A-Za-z0-9]*|[a-z]+|\d+[A-Za-z]{0,2}|v\d+(?:\.\d+)?)`;
 const PRODUCT_NAME = new RegExp(String.raw`^(?:${PRODUCT_PART})(?:-(?:${PRODUCT_PART}))+$`);
+
+const REVERSE_TOKEN = /(?<![A-Za-z0-9_\-/.@])[a-z]{16}(?=["'”’)\]}>]?[ \t]+(?:is|was)[ \t]+(?:(?:my|the|your)[ \t]+)?(?:access[ -]token|api[ -]key|token|app[ -]password)\b)/gi;
+/** Letters and digits interleaved at least three times, as in `7f3a9c2e1b`, not a word and a number like `summer2026`. */
+const interleaved = (t: string) => (t.match(/[A-Za-z](?=\d)|\d(?=[A-Za-z])/g)?.length ?? 0) >= 3;
+
+const TOKEN_LABELLED =
+  /(?<![A-Za-z0-9])((?:(?:access|auth|bearer|api|session|refresh|bot)[ _-]?)?token|(?:client[ _-])?secret(?:[ _-](?:access[ _-])?key)?|api[ _-]?key)((?:[ \t]+(?:is|was))?[ \t]*[:=][ \t]*|[ \t]+(?:is|was)[ \t]+)([A-Za-z0-9_\-+/=]{8,})(?![A-Za-z0-9_\-+/=]|[.(\[][A-Za-z0-9_])/gi;
 
 /* About 660 words, so a group of a random app password is one by chance about 1 time in 700; two groups that are words means prose. */
 const COMMON_FOUR_LETTER_WORDS = new Set(
@@ -254,6 +280,13 @@ const COMMON_FOUR_LETTER_WORDS = new Set(
   ).split(" "),
 );
 
+// A space-separated value can keep going past four groups until an ordinary word starts the rest of the message.
+const COMMON_GROUP = String.raw`(?:${[...COMMON_FOUR_LETTER_WORDS].join("|")})(?![A-Za-z0-9_-])`;
+const GROUPED_APP_PASSWORD = new RegExp(
+  String.raw`(?<![A-Za-z0-9_-])[a-z]{4}(?:(?:[ \t\u00a0]+[a-z]{4}){3}(?:(?:-|[ \t\u00a0]+(?!${COMMON_GROUP}))[a-z]{4})*|(?:[- ][a-z]{4}){3}(?:-[a-z]{4})*)(?![A-Za-z0-9_-])`,
+  "g",
+);
+
 function entropyBits(s: string): number {
   const counts = new Map<string, number>();
   for (const c of s) counts.set(c, (counts.get(c) ?? 0) + 1);
@@ -264,6 +297,13 @@ function entropyBits(s: string): number {
 
 /** Mixed case and digits with some entropy, or 48 or more lowercase hex characters (a Git SHA is 40). */
 const keyLike = (t: string) => (/[a-z]/.test(t) && /[A-Z]/.test(t) && /\d/.test(t) && entropyBits(t) >= 3.5) || /^[0-9a-f]{48,}$/.test(t);
+
+const BARE_PROVIDER_KEY = new RegExp(String.raw`^(?:${PROVIDER_KEY}|${SLACK_TOKEN})$`);
+
+export function isBareApiKey(text: string): boolean {
+  const token = text.trim();
+  return BARE_PROVIDER_KEY.test(token) || (/^[A-Za-z0-9_-]{18,}$/.test(token) && keyLike(token));
+}
 
 /** The text between the end of the last hint and the token; the 32-character allowance is measured here. */
 function hintGapBefore(text: string, offset: number): string | undefined {
@@ -298,10 +338,10 @@ const hintNearAfter = (text: string, end: number) => (hintGapAfter(text, end)?.l
 /** Without a label, two ordinary words read as prose; a label always wins over that exemption. */
 function groupedAppPassword(match: string, offset: number, text: string): string | null {
   if (explicitLabelBefore(text, offset)) return KEY_REMOVED;
-  const words = match.split(/[- ]/).filter((w) => COMMON_FOUR_LETTER_WORDS.has(w)).length;
+  const words = match.split(/[-\s]+/).filter((w) => COMMON_FOUR_LETTER_WORDS.has(w)).length;
   if (words >= 2) return null;
   const end = offset + match.length;
-  if (hintNearBefore(text, offset) || hintNearAfter(text, end) || !match.includes(" ")) return KEY_REMOVED;
+  if (hintNearBefore(text, offset) || hintNearAfter(text, end) || !/\s/.test(match)) return KEY_REMOVED;
   const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
   const nextLine = text.indexOf("\n", end);
   const lineEnd = nextLine === -1 ? text.length : nextLine;
@@ -332,15 +372,24 @@ function longSecret(match: string, offset: number, text: string): string | null 
   return keyLike(match) && !PRODUCT_NAME.test(match) ? KEY_REMOVED : null;
 }
 
-/**
- * Pure. Removes anything that looks like an API key or app password: a known key prefix anywhere, links and query strings
- * included, or a token that looks random, unless it sits in a link's path or a host name, where it is usually an id.
- */
-export function redactSecrets(text: string): { readonly text: string; readonly found: boolean } {
+type RedactedText =
+  | { readonly text: string; readonly found: false }
+  | { readonly text: string; readonly found: true; readonly withheld?: true };
+
+export function redactSecrets(text: string): RedactedText {
   let found = false;
   const secret = (replacement: string | null, original: string) => (replacement === null ? original : ((found = true), replacement));
-  const out = text
-    .replace(PREFIXED, () => ((found = true), KEY_REMOVED))
+  const structured = text
+    .replace(KNOWN_FORMAT, (m) => secret(KEY_REMOVED, m))
+    .replace(AWS_SECRET, (m) => secret(KEY_REMOVED, m));
+  if (STRUCTURED_FRAGMENT.test(structured)) return { text: KEY_REMOVED, found: true, withheld: true };
+
+  const out = structured
+    .replace(APP_PASSWORD_WITH_PREFIX, (m) => secret(KEY_REMOVED, m))
+    .replace(TOKEN_LABELLED, (m, label: string, separator: string, value: string) =>
+      secret(interleaved(value) ? label + separator + KEY_REMOVED : null, m),
+    )
+    .replace(REVERSE_TOKEN, (m) => secret(KEY_REMOVED, m))
     .replace(GROUPED_APP_PASSWORD, (m, offset, whole) => secret(groupedAppPassword(m, offset, whole), m))
     .replace(CONTEXT_TOKEN, (m, offset, whole) => secret(shortSecret(m, offset, whole), m))
     .replace(LONG_TOKEN, (m, offset, whole) => secret(longSecret(m, offset, whole), m));

@@ -127,6 +127,8 @@ export type Notices = {
   readonly keyCapSet: (capUsd: string) => string;
   readonly keyCapRange: (minUsd: string, maxUsd: string) => string;
   readonly pastedKey: (link: string | null) => string;
+  readonly pastedSecret: string;
+  readonly withheldSecret: string;
   readonly undoReport: (cancelled: number, restored: number, notes: number) => string;
   readonly undoNone: string;
   readonly retryNone: string;
@@ -373,6 +375,8 @@ ${link}`,
       "That looked like an API key, so I removed it from our chat history. Chat apps can read messages, so revoke that key at your provider and make a new one.",
       ...(link ? [`Add the new key on this page instead, never in the chat:\n${link}`] : []),
     ].join("\n"),
+  pastedSecret: "I removed what looked like a password or key.",
+  withheldSecret: "I left this message out because it may contain a password or key. Please send it again without the credential.",
   undoReport: (cancelled, restored, notes) => {
     const parts: string[] = [];
     if (cancelled > 0) parts.push(`cancelled ${cancelled} reminder${cancelled === 1 ? "" : "s"}`);
@@ -609,6 +613,8 @@ ${link}`,
       "ข้อความนั้นดูเหมือน API key เลยลบออกจากประวัติแชตแล้วค่ะ แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ",
       ...(link ? [`แล้วใส่ key ใหม่ที่หน้านี้แทน อย่าส่งในแชตนะคะ\n${link}`] : []),
     ].join("\n"),
+  pastedSecret: "ลบส่วนที่ดูเหมือนรหัสผ่านหรือคีย์ออกแล้วค่ะ",
+  withheldSecret: "ข้ามข้อความนี้เพราะอาจมีรหัสผ่านหรือคีย์ค่ะ ช่วยส่งข้อความใหม่โดยไม่ใส่รหัสผ่านหรือคีย์นะคะ",
   undoReport: (cancelled, restored, notes) => {
     const parts: string[] = [];
     if (cancelled > 0) parts.push(`ยกเลิก ${cancelled} เตือน`);

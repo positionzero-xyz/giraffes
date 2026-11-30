@@ -1,6 +1,6 @@
 import { diagnostic, operatorAlertChatMigrated, type Diagnostic, type DrainPhase } from "../diagnostics";
 import { DurableObject } from "cloudflare:workers";
-import { draftKey, issueTicket, redactSecrets, seal, type KeyFields } from "../access/key";
+import { draftKey, isBareApiKey, issueTicket, KEY_REMOVED, redactSecrets, seal, type KeyFields } from "../access/key";
 import {
   accessOf,
   devLane,
@@ -1238,6 +1238,7 @@ export class Agent extends DurableObject<Env> {
     const view = this.#view(batch, a);
     const bypass = bypassModel(view);
     if (bypass) return this.#commit(planWithoutModel(view, bypass), view, a.key, { kind: "none" });
+    if (command?.kind === "withheld_secret") return this.#reply(view, a.key, NOTICES[view.language].withheldSecret);
     if (command?.kind === "key_remove") return this.#keyCommand(command, view, a.key);
     if (command?.kind === "claude_remove") return this.#claudeRemove(view, a.key);
     if (command?.kind === "export") return this.#exportCommand(view, a);
@@ -1438,7 +1439,7 @@ export class Agent extends DurableObject<Env> {
     this.#store.releaseBatch(keys, (now + MODEL_RETRY_BASE_MS * 2 ** (attempts - 1)) as EpochMs, [], now);
   }
 
-  async #command(command: Exclude<Command, { kind: "memory" | "memory_next" | "claude_remove" | "export" }>, view: TurnView, a: AgentRow): Promise<void> {
+  async #command(command: Exclude<Command, { kind: "memory" | "memory_next" | "claude_remove" | "export" | "withheld_secret" }>, view: TurnView, a: AgentRow): Promise<void> {
     const agent = a.key;
     if (this.#deps.admission === "beta" && (command.kind === "invite" || command.kind === "join")) return this.#betaCommand(command, view, agent);
     switch (command.kind) {
@@ -2325,13 +2326,16 @@ function withoutSecrets(envelope: InboundEnvelope): InboundEnvelope {
   if (e.kind !== "message") return envelope;
   const command = commandOf(e);
   const r = command?.kind === "feedback"
-    ? { text: command.submitted ? "/feedback submitted" : "/feedback", found: false }
+    ? { text: command.submitted ? "/feedback submitted" : "/feedback", found: false as const }
     : redactSecrets(redactExportLinks(e.text));
+  if (r.found && r.withheld) return { ...envelope, event: { ...e, text: r.text, quote: undefined, redacted: "withheld" } };
   const quoted = e.quote?.kind === "text" ? redactSecrets(redactExportLinks(e.quote.text)) : null;
   const quote = quoted && e.quote?.kind === "text" && quoted.text !== e.quote.text ? { ...e.quote, text: quoted.text } : e.quote;
   if (r.text === e.text && quote === e.quote) return envelope;
-  const redacted = r.found || quoted?.found;
-  return { ...envelope, event: { ...e, text: r.text, ...(quote ? { quote } : {}), ...(redacted ? { redacted: true } : {}) } };
+  const redacted = r.found && !e.edited && r.text.trim() === KEY_REMOVED && isBareApiKey(e.text)
+    ? "key_only"
+    : r.found || quoted?.found;
+  return { ...envelope, event: { ...e, text: r.text, ...(quote ? { quote } : {}), ...(redacted ? { redacted } : {}) } };
 }
 
 function longDate(t: EpochMs, tz: TimeZone, lang: Language): string {

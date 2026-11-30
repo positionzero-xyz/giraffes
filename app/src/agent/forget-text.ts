@@ -25,7 +25,7 @@ const listEn = (n: readonly number[]) => (n.length === 1 ? `${n[0]}` : `${n.slic
 const listTh = (n: readonly number[]) => (n.length === 1 ? `${n[0]}` : `${n.slice(0, -1).join(", ")} และ ${n[n.length - 1]}`);
 
 function deletedEn(deleted: readonly Deleted[]): string {
-  if (deleted.includes("all")) return "deleted all saved items";
+  if (deleted.includes("all")) return "deleted your saved notes, reminders and tasks, and reset your time zone and daily check-in time";
   const lists = deleted.filter((d): d is readonly number[] => d !== "all" && d.length > 0);
   if (lists.length === 0) return "kept all your saved items";
   if (lists.length === 1) return `deleted saved ${lists[0].length === 1 ? "item" : "items"} ${listEn(lists[0])}`;
@@ -33,7 +33,7 @@ function deletedEn(deleted: readonly Deleted[]): string {
 }
 
 function deletedTh(deleted: readonly Deleted[]): string {
-  if (deleted.includes("all")) return "ลบรายการที่บันทึกไว้ทั้งหมดแล้ว";
+  if (deleted.includes("all")) return "ลบบันทึก การเตือน และงานที่บันทึกไว้แล้ว รวมทั้งรีเซ็ตเขตเวลาและเวลาทักทายประจำวัน";
   const lists = deleted.filter((d): d is readonly number[] => d !== "all" && d.length > 0);
   if (lists.length === 0) return "เก็บรายการที่บันทึกไว้ทั้งหมดไว้ตามเดิม";
   if (lists.length === 1) return `ลบรายการที่บันทึกไว้หมายเลข ${listTh(lists[0])} แล้ว`;
@@ -55,8 +55,8 @@ export const FORGET_TEXT: Readonly<Record<Language, ForgetText>> = {
         ? "Your forget is still open. I've cleared our chat, and I'm holding your other messages until you choose. Send /forget next to see your saved items."
         : `Your forget is still open. I've cleared our chat, and I'm holding your other messages until you choose. Send /forget ${code} and the numbers to delete, or /forget ${code} done to keep everything.`,
     held: "I'm still finishing your forget, so I'm holding your other messages until it's done. Send /forget status to see where it is.",
-    none: "There's no forget in progress. Send /forget to clear our chat and choose saved items to delete, or /forget all to delete everything.",
-    help: "I couldn't read that. Send /forget to clear our chat and choose saved items to delete, /forget all to delete everything, or /forget status.",
+    none: "There's no forget in progress. Send /forget to clear our chat and choose saved items to delete, or /forget all to clear our chat and delete your saved notes, reminders and tasks.",
+    help: "I couldn't read that. Send /forget to clear our chat and choose saved items to delete, /forget all to clear our chat and delete your saved notes, reminders and tasks, or /forget status.",
     offer: "If you'd like me to forget something, send /forget. I'll clear our chat and show you your saved items so you can choose which to delete. Nothing is deleted until you do.",
   },
   th: {
@@ -72,8 +72,8 @@ export const FORGET_TEXT: Readonly<Record<Language, ForgetText>> = {
         ? "การลืมยังไม่เสร็จค่ะ ล้างแชทของเราแล้ว และจะพักข้อความอื่นไว้จนกว่าคุณจะเลือก พิมพ์ /forget next เพื่อดูรายการที่บันทึกไว้"
         : `การลืมยังไม่เสร็จค่ะ ล้างแชทของเราแล้ว และจะพักข้อความอื่นไว้จนกว่าคุณจะเลือก พิมพ์ /forget ${code} ตามด้วยหมายเลขที่ต้องการลบ หรือ /forget ${code} done เพื่อเก็บไว้ทั้งหมด`,
     held: "กำลังทำการลืมให้เสร็จค่ะ จะพักข้อความอื่นของคุณไว้จนกว่าจะเสร็จ พิมพ์ /forget status เพื่อดูความคืบหน้า",
-    none: "ตอนนี้ไม่มีการลืมที่ค้างอยู่ค่ะ พิมพ์ /forget เพื่อล้างแชทของเราและเลือกรายการที่จะลบ หรือ /forget all เพื่อลบทั้งหมด",
-    help: "อ่านคำสั่งนั้นไม่ออกค่ะ พิมพ์ /forget เพื่อล้างแชทของเราและเลือกรายการที่จะลบ /forget all เพื่อลบทั้งหมด หรือ /forget status",
+    none: "ตอนนี้ไม่มีการลืมที่ค้างอยู่ค่ะ พิมพ์ /forget เพื่อล้างแชทของเราและเลือกรายการที่จะลบ หรือพิมพ์ /forget all เพื่อล้างแชทและลบบันทึก การเตือน และงานที่บันทึกไว้",
+    help: "อ่านคำสั่งนั้นไม่ออกค่ะ พิมพ์ /forget เพื่อล้างแชทของเราและเลือกรายการที่จะลบ /forget all เพื่อล้างแชทและลบบันทึก การเตือน และงานที่บันทึกไว้ หรือ /forget status เพื่อดูความคืบหน้า",
     offer: "ถ้าต้องการให้ลืมอะไร พิมพ์ /forget ค่ะ จะล้างแชทของเราและแสดงรายการที่บันทึกไว้ให้คุณเลือกว่าจะลบอะไร จะยังไม่มีอะไรถูกลบจนกว่าคุณจะเลือก",
   },
 };

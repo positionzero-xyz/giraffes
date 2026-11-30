@@ -1,5 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, test, vi } from "vitest";
+import { FORGET_TEXT } from "../src/agent/forget-text";
 import { AGENT_SYSTEM } from "../src/agent/prompt";
 import { MIGRATIONS, migrate } from "../src/agent/schema";
 import { AgentStore, MESSAGE_QUIET_WINDOW_MS } from "../src/agent/store";
@@ -1171,6 +1172,28 @@ describe("time zone and language", () => {
     await c.settle();
     expect(await c.received()).toEqual([expect.stringMatching(/^Add your API key/)]);
     model.assertDone();
+  });
+
+  test("a Thai Telegram person gets a Thai receipt and reply after /forget all", async () => {
+    const user = 777000112;
+    const c = await devChat(String(user), { model: null, at: "2099-11-04T10:00", channel: "telegram" });
+
+    await telegramMessage(c, user, 10_001, "/start", "th");
+    await c.settle();
+    expect(await c.received()).toEqual([NOTICES.th.privacy(NOTICE_URL)]);
+    await c.consent();
+
+    await telegramMessage(c, user, 10_002, "/forget", "th");
+    await c.settle();
+    expect(await c.received()).toEqual([expect.stringMatching(/^รายการที่บันทึกไว้/)]);
+
+    await telegramMessage(c, user, 10_003, "/forget all", "th");
+    await c.settle();
+    expect.soft(await c.received()).toEqual([FORGET_TEXT.th.receipt({ deleted: ["all"], backups: "expire" })]);
+
+    await telegramMessage(c, user, 10_004, "สวัสดีค่ะ", undefined);
+    await c.settle();
+    expect(await c.received()).toEqual([expect.stringMatching(/^ต้องมี AI/)]);
   });
 });
 

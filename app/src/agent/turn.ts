@@ -565,6 +565,12 @@ function causeOf(view: TurnView): FactCause {
   return { key: view.batch.items[0].key, kind: trigger(view).kind, at: view.now };
 }
 
+function removalNotice(view: TurnView, t: Notices): TrackedText | null {
+  const marks = view.batch.items.map(({ event }) => (event.kind === "message" ? event.redacted : undefined));
+  if (marks.includes("revoke")) return { text: `${t.pastedSecret} ${t.revokeKey}` };
+  return marks.includes(true) ? { text: t.pastedSecret } : null;
+}
+
 function acceptNotice(t: Notices, r: AcceptReply): TrackedText {
   switch (r.kind) {
     case "accepted":
@@ -859,8 +865,10 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   const said = [...agentTexts, ...(noticeText === null ? [] : [noticeText]), ...(plan === null ? [] : [plan])];
   const requestedReminder = said.length === 0 ? textWithoutModel(view, null) : null;
   const texts = requestedReminder === null ? said : [requestedReminder];
-  const [lead, ...rest] = texts;
-  const delivered = view.batch.items[0].catchUp && lead !== undefined ? [joinTracked([{ text: t.catchUp }, lead]), ...rest] : texts;
+  const removal = removalNotice(view, t);
+  const [answer, ...rest] = texts;
+  const lead = removal ? joinTracked([...(answer === undefined ? [] : [answer]), removal]) : answer;
+  const delivered = lead === undefined ? texts : [view.batch.items[0].catchUp ? joinTracked([{ text: t.catchUp }, lead]) : lead, ...rest];
 
   const effects = lifecycleEffects(view);
   const ensureCheckin = checkin.kind === "set" ? checkinNext : checkinSetting === null ? null : effects.ensureCheckin;
@@ -878,7 +886,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   const locale = setLocale ? { tz: view.tz, language } : null;
   const changedTasks = tasks.open.length > 0 || tasks.facts.length > 0;
   const acted =
-    texts.length > 0 || adds.size > 0 || cancelled.size > 0 || notes.length > 0 || corrections.length > 0 ||
+    delivered.length > 0 || adds.size > 0 || cancelled.size > 0 || notes.length > 0 || corrections.length > 0 ||
     effects.reachability !== null || locale !== null || checkin.kind !== "unchanged" || changedTasks;
   const link = linkOf(view, tasks, out.about);
   return {
@@ -1018,7 +1026,8 @@ export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit
     const result = joinTracked(lead === null ? confirmed : [lead, ...confirmed]);
     return result.text === "" ? null : result;
   };
-  const said = joined(text);
+  const removal = waitForAccess ? null : removalNotice(view, t);
+  const said = joined(text !== null && removal ? joinTracked([text, removal]) : text);
   const turns = keepInHistory && !waitForAccess ? personTurns(view) : [];
   const kept = joined(note === null ? text : { text: note });
   if (keepInHistory && kept !== null) turns.push({ role: "note", ...kept, at: view.now, eventKey: view.batch.items[0].key });

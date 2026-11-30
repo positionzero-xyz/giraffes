@@ -5,7 +5,7 @@ import { AgentStore, MESSAGE_QUIET_WINDOW_MS } from "../src/agent/store";
 import { eventKey, type AgentKey, type EpochMs, type LocalDate, type MicroUsd } from "../src/domain";
 import { NOTICES } from "../src/notices";
 import worker from "../src/worker";
-import { chat, devChat, fakeBox, fakeProvider, giveKey, local, schedule, scripted, send, type DevChat, type ProviderStep } from "./testkit";
+import { chat, devChat, fakeBox, fakeProvider, giveKey, local, schedule, scripted, send, throws, type DevChat, type ProviderStep } from "./testkit";
 
 const NOTICE = NOTICES.en;
 const KEY = "oc_sk_live_abcdefghijklmnop0123456789";
@@ -599,24 +599,40 @@ describe("no consent, no key: a person who has or had a Claude plan box", () => 
 });
 
 describe("a key pasted into the chat", () => {
-  test("is removed before the message is stored, no model sees it, and the person is told to revoke it with a fresh link", async () => {
+  test("a key-only message gets revoke and replacement guidance without a model call", async () => {
     const model = scripted([chat("Next turn.")]);
-    const c = await devChat("max", { model, at: "2099-11-04T10:00" });
-    const pasted = "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+    const c = await devChat("key-only", { model, at: "2099-11-04T10:00" });
+    const key = "sk-ant-" + "localonly8240Xv92Kp";
 
-    await c.say(`here is my key ${pasted} thanks`);
+    await c.say(key);
 
-    const [text] = await c.received();
-    expect(text).toContain(NOTICE.pastedKey(null).split("\n")[0]);
-    expect(text).toMatch(LINK);
     expect(model.calls).toHaveLength(0);
-    const snap = await c.snapshot();
-    expect(snap.turns.map((t) => t.text)).toContain(`here is my key ${KEY_REMOVED} thanks`);
-    expect(await doDump(c.agent)).not.toContain(pasted);
+    const text = (await c.received()).join("\n");
+    expect(text).toContain("revoke that key at your provider and make a new one");
+    expect(text).toMatch(LINK);
+    expect((await c.snapshot()).turns.map((t) => t.text)).toContain(KEY_REMOVED);
+    expect(await doDump(c.agent)).not.toContain(key);
 
-    await c.say("ok what now");
-    expect(model.calls[0].user).not.toContain(pasted);
-    expect(model.calls[0].user).toContain(KEY_REMOVED);
+    await c.say("What should I do next?");
+    expect(model.calls).toHaveLength(1);
+    expect(model.calls[0].user).not.toContain(key);
+  });
+
+  test("answers the remaining question and tells the person once that a secret was removed", async () => {
+    const model = scripted([chat("I don't have a live weather forecast.")]);
+    const c = await devChat("max", { model, at: "2099-11-04T10:00" });
+    const question = "what's the weather in Bangkok?";
+
+    const key = "sk-ant-" + "localonly8240Xv92Kp";
+    await c.say(`my key is ${key}, ${question}`);
+
+    const delivered = (await c.received()).join("\n");
+    expect(delivered).toContain("I don't have a live weather forecast.");
+    expect(delivered.split("\n").filter((line) => line.includes("password or key"))).toHaveLength(1);
+    expect(model.calls).toHaveLength(1);
+    expect(model.calls[0].user).toContain(`my key is ${KEY_REMOVED}, ${question}`);
+    expect(model.calls[0].user).not.toContain(key);
+    expect(await doDump(c.agent)).not.toContain(key);
   });
 
   test("four short ordinary words reach the model as written, with no key warning", async () => {
@@ -627,12 +643,307 @@ describe("a key pasted into the chat", () => {
 
     expect(model.calls).toHaveLength(1);
     expect(model.calls[0].user).toContain("book cafe near work");
-    expect((await c.received()).join("\n")).not.toContain(NOTICE.pastedKey(null).split("\n")[0]);
+    expect(await c.received()).toEqual(["Sure."]);
+  });
+
+  const pemLines = [
+    "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
+    "bm90L2EtcHJpdmF0ZS9rZXk=",
+    "c2Vjb25kLWxpbmU=",
+    "-----END " + "OPENSSH PRIVATE KEY-----",
+  ];
+  const jwtParts = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJmaWN0aW9uIn0", "TDgYUkFHcXVGRkFuaUNi"];
+  const jweParts = ["eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0", "", "bm9uY2VyYW5kb20", "ZmljdGlvbmFsZW5jcnlwdGVkdGV4dA", "c2lnbmF0dXJl"];
+  const slackToken = "xox" + "b-904709774064-1412892120756-mtbruma0ofnrlgmn05xql7ef";
+  const awsKeyId = "AK" + "IA" + "A1B2C3D4E5F6G7H8";
+  const providerKey = "gh" + "p_" + "a".repeat(36);
+  const awsSecretParts = ["Qz7xP2mK9vL4", "/nB8wR3tY6uI1", "+oE5aS0dF7gH2jK"];
+  const webhookPath = ["T0FAKE0001", "B0FAKE0002", "Zq8rT4vW1xY6aB3cD9eF2gH"];
+  const appGroups = ["wqzk", "rbtm", "hlvn", "pxjd"];
+  const accessToken = "7f3a9c2e" + "1b8d4f6a";
+  const bareKey = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE";
+
+  test.each([
+    ["pem", "here is the server key\n", pemLines.join("\n"), "\nplease check", pemLines],
+    ["jwt", "my token ", jwtParts.join("."), " please check", jwtParts],
+    ["encrypted-jwt", "my token ", jweParts.join("."), " please check", jweParts.filter(Boolean)],
+    ["database-url", "connect with postgres://admin:", "pa%40ss:123", "@db.example.test:5432/app", ["pa%40ss", "ss:123"]],
+    ["database-url-at-sign", "connect with postgres://admin:", "pa@ss:123", "@db.example.test:5432/app", ["pa@ss", "ss:123"]],
+    ["database-url-hash-thai", "ต่อฐานข้อมูลไม่ได้ mysql://root:", "Zq7Kp2#mW4xL9", "@10.0.0.5/app ช่วยด้วย", ["Zq7Kp2", "mW4xL9"]],
+    ["database-url-slash", "connect with postgres://admin:", "Zq7Kp2/mW4xL9", "@db.example.test:5432/app", ["Zq7Kp2", "mW4xL9"]],
+    ["database-url-question", "connect with mongodb+srv://admin:", "Zq7Kp2?mW4xL9", "@cluster0.example.test/app", ["Zq7Kp2", "mW4xL9"]],
+    ["slack", "slack bot ", slackToken, " please check", slackToken.split("-")],
+    ["aws-key-id", "AWS access key ", awsKeyId, " please check", [awsKeyId.slice(0, 9), awsKeyId.slice(9)]],
+    ["aws-secret", "aws secret: ", "G8XG6yL4DvV5/3lpvdiQ0pJ+slMP66pRh0vtSh2wr", "", ["G8XG6yL4DvV5", "3lpvdiQ0pJ", "slMP66pRh0vtSh2wr"]],
+    ["split-aws-secret", "AWS_SECRET_ACCESS_KEY=", awsSecretParts[0], "\n" + awsSecretParts.slice(1).join("") + "\nCan you check this setup?", [awsSecretParts[0]]],
+    ["provider-key", "GitHub key ", providerKey, " please check", [providerKey.slice(0, 16), providerKey.slice(16)]],
+    ["long-symbol-password", "password: ", "LongAlpha1234", "&" + "q".repeat(70) + " for the wifi", ["LongAlpha1234"]],
+    ["app-password-copy-left", "App password: ", "type copy-qvzf-wpxn-next", " thnx", ["copy", "qvzf", "wpxn", "next"]],
+    ["app-password-tail", "App password: ", "plse qvzf-wpxn-kjmg-next", "", ["plse", "qvzf", "wpxn", "kjmg", "next"]],
+    ["app-password-five-groups", "App password: ", [...appGroups, "jkxm"].join(" "), " Could you explain the moon phases?", [...appGroups, "jkxm"]],
+    ["reverse-access-token", "(", "qvzfwpxnkjmgrbhy", ") is my access token", ["qvzfwpxnkjmgrbhy"]],
+    ["quoted-app-password", 'App password: "', appGroups.join(" "), '"', appGroups],
+    ["curly-quoted-app-password", "app password: paste: “", appGroups.join(" "), "”", appGroups],
+    ["bracketed-app-password", "App password: (", appGroups.join(" "), ")", appGroups],
+    ["single-quoted-app-password", "password: '", appGroups.join(" "), "'", appGroups],
+    ["said-quoted-app-password", 'app password is "', appGroups.join(" "), '"', appGroups],
+    ["database-url-no-user", "use redis://:", "onlypass123", "@cache.example.test:6379", ["onlypass123"]],
+    ["short-token", "token: ", "7f3a9c2e1b", "", ["7f3a9c2e1b"]],
+    ["client-secret", "client secret: ", "Gq8sLp2Wm4", "", ["Gq8sLp2Wm4"]],
+    ["secret-key", "secret key: ", awsSecretParts.join(""), "", awsSecretParts.map((p) => p.slice(1))],
+    ["slack-webhook", "post to https://hooks.slack" + ".com/services/", webhookPath.join("/"), "", webhookPath],
+    ["unlabelled-app-password", "", "plse qvzf-wpxn-kjmg-next", "", ["plse", "qvzf", "wpxn", "kjmg", "next"]],
+  ] as const)("removes recognized credential fragments from storage and both prompts: %s", async (_id, before, value, after, fragments) => {
+    const model = scripted([chat("I can help."), chat("I can help.")]);
+    const c = await devChat("pasted-credential", { model, at: "2099-11-04T10:00" });
+    const redacted = before + KEY_REMOVED + after;
+
+    await c.say(before + value + after);
+    const initialCalls = model.calls.length;
+    await c.say("ok what now");
+
+    const stored = await doDump(c.agent);
+    const prompts = model.calls.map((call) => call.user).join("\n");
+    for (const fragment of fragments) {
+      expect(stored.includes(fragment), `stored credential fragment: ${fragment}`).toBe(false);
+      expect(prompts.includes(fragment), `forwarded credential fragment: ${fragment}`).toBe(false);
+    }
+    expect(initialCalls).toBe(1);
+    expect(model.calls).toHaveLength(2);
+    expect((await c.snapshot()).turns.map((t) => t.text)).toContain(redacted);
+    for (const call of model.calls) expect(call.user).toContain(redacted);
+  });
+
+  test.each([
+    ["PEM header missing its footer", pemLines.slice(0, -1).join("\n"), pemLines.slice(0, -1)],
+    ["PEM footer missing its header", pemLines.slice(1).join("\n"), pemLines.slice(1)],
+    ["JWT missing its signature", jwtParts.slice(0, 2).join("."), jwtParts.slice(0, 2)],
+    ["JWT with an extra segment", [...jwtParts, "bG9vc2UtcGFydA"].join("."), [...jwtParts, "bG9vc2UtcGFydA"]],
+  ] as const)("withholds the whole message when the credential is incomplete: %s", async (_id, secret, fragments) => {
+    const model = scripted([chat("I can help.")]);
+    const c = await devChat("incomplete-secret", { model, at: "2099-11-04T10:00" });
+    const question = "Can you check this setup?";
+
+    await c.say(`${secret}\n${question}`);
+    expect((await c.received()).join("\n")).toContain("password or key");
+    expect(model.calls).toHaveLength(0);
+    expect((await c.snapshot()).turns.map((t) => t.text)).toContain(KEY_REMOVED);
+
+    await c.say("ok what now");
+    const stored = await doDump(c.agent);
+    const prompt = model.calls[0].user;
+    for (const fragment of [...fragments, question]) {
+      expect(stored).not.toContain(fragment);
+      expect(prompt).not.toContain(fragment);
+    }
+  });
+
+  const revoke = "Chat apps can read messages, so revoke that key at your provider and make a new one.";
+  const thaiRemoved = "ลบส่วนที่ดูเหมือนรหัสผ่านหรือคีย์ออกแล้วค่ะ";
+  const thaiRevoke = "แอปแชตอ่านข้อความได้ เพราะฉะนั้นช่วยยกเลิก key นั้นที่ผู้ให้บริการ แล้วสร้าง key ใหม่นะคะ";
+
+  test("cleans both the message and its quoted text and appends just one notice in Thai", async () => {
+    const model = scripted([
+      { kind: "output", value: { actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language: "th" }], tasks: [], about: "" } },
+      chat("ช่วยได้ค่ะ"),
+    ]);
+    const c = await devChat("quoted-secrets", { model, at: "2099-11-04T10:00" });
+    await c.say("ขอคุยเป็นภาษาไทย");
+    await c.received();
+
+    await c.event({
+      kind: "message",
+      text: `JWT: ${jwtParts.join(".")}, ช่วยด้วยค่ะ`,
+      quote: { kind: "text", text: `PEM: ${pemLines.join("\n")}`, at: c.clock.now() },
+    });
+
+    expect(await c.received()).toEqual([`ช่วยได้ค่ะ\n${thaiRemoved} ${thaiRevoke}`]);
+    expect(model.calls[1].user).toContain(`JWT: ${KEY_REMOVED}, ช่วยด้วยค่ะ`);
+    expect(model.calls[1].user).toContain(`PEM: ${KEY_REMOVED}`);
+    const stored = await doDump(c.agent);
+    for (const fragment of [...jwtParts, ...pemLines]) {
+      expect(model.calls[1].user).not.toContain(fragment);
+      expect(stored).not.toContain(fragment);
+    }
+  });
+
+  test.each([
+    ["github", "my key is ", providerKey, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["slack", "my key is ", slackToken, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["anthropic", "my key is ", "sk-ant-" + "localonly8240Xv92Kp", ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["pem", "here is the server key\n", pemLines.join("\n"), "\nwhy does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["app-password", "my app password is ", appGroups.join("-"), ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["access-token", "my access token: ", accessToken, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["long-token", "my key is ", bareKey, ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["labelled-password", "password: ", "LongAlpha1234", ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["aws-secret", "my config says aws_secret_access_key = ", awsSecretParts.join(""), ", why does it fail?", `${NOTICE.pastedSecret} ${revoke}`],
+    ["jwt", "my key is ", jwtParts.join("."), ", why does it fail?", NOTICE.pastedSecret],
+    ["aws-key-id", "my key is ", awsKeyId, ", why does it fail?", NOTICE.pastedSecret],
+    ["database-link", "connect with postgres://admin:", "Zq7Kp2/mW4xL9", "@db.example.test:5432/app, why does it fail?", NOTICE.pastedSecret],
+  ] as const)("a %s credential inside a sentence is removed, and the notice says whether to revoke it", async (_id, before, value, after, notice) => {
+    const model = scripted([chat("I can help.")]);
+    const c = await devChat("embedded-credential", { model, at: "2099-11-04T10:00" });
+
+    await c.say(before + value + after);
+
+    expect(await c.received()).toEqual([`I can help.\n${notice}`]);
+    expect(model.calls[0].user).toContain(before + KEY_REMOVED + after);
+    const stored = await doDump(c.agent);
+    for (const line of value.split("\n")) expect(stored).not.toContain(line);
+  });
+
+  test("a provider key in the quoted message also brings the revoke advice", async () => {
+    const model = scripted([chat("I can help.")]);
+    const c = await devChat("quoted-provider-key", { model, at: "2099-11-04T10:00" });
+
+    await c.event({ kind: "message", text: "what was this key for?", quote: { kind: "text", text: `use ${providerKey}`, at: c.clock.now() } });
+
+    expect(await c.received()).toEqual([`I can help.\n${NOTICE.pastedSecret} ${revoke}`]);
+    expect(await doDump(c.agent)).not.toContain(providerKey);
+  });
+
+  test("when the model fails, the apology written by code still carries the revoke advice", async () => {
+    const model = scripted([throws(), throws(), throws()]);
+    const c = await devChat("provider-key-model-down", { model, at: "2099-11-04T10:00" });
+
+    await c.say(`my key is ${providerKey}, why does it fail?`);
+
+    expect(await c.received()).toEqual([`${NOTICE.failed}\n${NOTICE.pastedSecret} ${revoke}`]);
+  });
+
+  test.each([
+    ["github", "คีย์ ", providerKey, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["pem", "คีย์เซิร์ฟเวอร์\n", pemLines.join("\n"), "\nใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["app-password", "รหัสผ่านแอป ", appGroups.join("-"), " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["access-token", "access token: ", accessToken, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["long-token", "คีย์ ", bareKey, " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["labelled-password", "รหัสผ่าน: ", "LongAlpha1234", " ใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["aws-secret", "ตั้งค่า aws_secret_access_key = ", awsSecretParts.join(""), " แล้วใช้ไม่ได้ค่ะ", `${thaiRemoved} ${thaiRevoke}`],
+    ["database-link", "ต่อฐานข้อมูลไม่ได้ mysql://root:", "Zq7Kp2#mW4xL9", "@10.0.0.5/app ช่วยด้วย", thaiRemoved],
+  ] as const)("in Thai, a %s credential inside a sentence gets the Thai notice, with the revoke advice where it applies", async (_id, before, value, after, notice) => {
+    const model = scripted([
+      { kind: "output", value: { actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language: "th" }], tasks: [], about: "" } },
+      chat("ช่วยได้ค่ะ"),
+    ]);
+    const c = await devChat("thai-embedded-credential", { model, at: "2099-11-04T10:00" });
+    await c.say("ขอคุยเป็นภาษาไทย");
+    await c.received();
+
+    await c.say(before + value + after);
+
+    expect(await c.received()).toEqual([`ช่วยได้ค่ะ\n${notice}`]);
+    expect(model.calls[1].user).toContain(before + KEY_REMOVED + after);
+    const stored = await doDump(c.agent);
+    for (const line of value.split("\n")) expect(stored).not.toContain(line);
+  });
+
+  test.each([
+    ["short-password", "my password is hunter2"],
+    ["stated-plain-word", "My password is wood, Could you explain the moon phases?"],
+    ["bare-state-word", "My password is weak"],
+    ["explicit-state-word", "Password: expired?"],
+    ["quoted-question-word", "Password is \"which\""],
+    ["stated-address-shaped-password", "Password for inbox is p@me.test, Could you explain the moon phases?"],
+    ["colon-password", "password: hunter2 for the wifi"],
+    ["symbol-password", "password: Tr0ub4dor&3!x"],
+    ["at-password", "password: P@ssw0rd-54mpvX"],
+    ["thai-password", "รหัสผ่านคือ Xk92mmQp"],
+    ["thai-password-without-space", "รหัสผ่านคือมะม่วง แล้วช่วยอธิบายข้างขึ้นข้างแรมหน่อย"],
+    ["numeric-password", "the wifi password is 84302917"],
+    ["env-name", "DB_PASSWORD=hunter2"],
+    ["json-password", "{\"password\":\"hunter2\"}"],
+    ["pass-colon", "gmail pass: Ab12Cd34Ef"],
+    ["app-password-copy-colon", "App password: copy: (qvzfwpxnkjmgrbhy)"],
+    ["is-and-colon", "my password is: BlueSky#2026 ok"],
+    ["thai-password-for-service", "รหัสผ่าน wifi คือ Rt56Yu78"],
+    ["thai-wifi-code", "รหัส wifi คือ 55667788"],
+    ["bank-pin", "my bank PIN is 4821"],
+    ["pin-with-question", "PIN: 4821, can you help?"],
+    ["single-word-password", "Password: sunflower"],
+    ["short-passcode", "Passcode: 42"],
+  ] as const)("keeps an unrecognized labelled value in storage and the model prompt: %s", async (_id, text) => {
+    const model = scripted([chat("Sure.")]);
+    const c = await devChat("labelled-value", { model, at: "2099-11-04T10:00" });
+
+    await c.say(text);
+
+    expect(model.calls).toHaveLength(1);
+    expect(model.calls[0].user).toContain(text);
+    expect((await c.snapshot()).turns.map((t) => t.text)).toContain(text);
+    expect(await c.received()).toEqual(["Sure."]);
   });
 
   test.each([
     ["memo", "edit memo weds noon"],
     ["model-name", "Can I use my API key with Qwen3-Coder-480B-A35B-Instruct?"],
+    ["password-reset", "I forgot my password, how do I reset it?"],
+    ["thai-password-reset", "ฉันลืมรหัสผ่าน ต้องรีเซ็ตยังไง"],
+    ["password-tip", "password: use something long like correct horse battery staple"],
+    ["password-length", "a good password is 12 characters or more"],
+    ["password-description", "the password is case-sensitive"],
+    ["password-link", "the password reset link is https://accounts.example.test/reset?id=abc123"],
+    ["password-wrong", "my password is wrong, can you remind me to reset it?"],
+    ["password-expired", "Can I log in if my password is expired?"],
+    ["thai-password-question", "รหัสผ่านคืออะไร?"],
+    ["thai-password-change", "ถ้ารหัสผ่านคือคำทั่วไป ควรเปลี่ยนไหม"],
+    ["thai-password-safety", "รหัสผ่านเป็นแบบไหนถึงจะปลอดภัย?"],
+    ["thai-password-minimum-length", "รหัสผ่านคือ8ตัวขึ้นไปใช่ไหม"],
+    ["aws-secret-question", "AWS secret: where do I find it?"],
+    ["thai-password-common-word", "ถ้ารหัสผ่านคือคำทั่วไป แล้วจะตั้งให้เดายากขึ้นยังไง?"],
+    ["password-which", "The password is which one?"],
+    ["password-incorrect", "Why does it say my password is incorrect?"],
+    ["password-weak", "The password is weak."],
+    ["pin-how", "The PIN is how many digits?"],
+    ["pin-punctuation", "The PIN is ...?"],
+    ["thai-password-which", "รหัสผ่านคืออันไหน?"],
+    ["thai-password-how", "รหัสผ่านคือยังไง?"],
+    ["thai-password-expired", "ทำไมสถานะรหัสผ่านเป็นหมดอายุ?"],
+    ["thai-password-wrong", "ระบบแจ้งว่ารหัสผ่านผิด ต้องทำยังไง?"],
+    ["thai-password-description", "รหัสผ่านคือวันเกิดของฉัน ช่วยเตือนให้เปลี่ยนด้วย"],
+    ["code-that-reads-a-token", "token = response.headers['x-token']"],
+    ["token-description", "the token is single-use"],
+    ["password-advice", "password: at least 8 chars, one number"],
+    ["boarding-pass", "boarding pass: gate D7, seat 32A"],
+    ["boarding-pass-code", "boarding pass: X7KQ2P, seat 32A"],
+    ["day-pass-price", "day pass = 300 baht"],
+    ["day-pass-said", "the day pass is 300"],
+    ["day-pass-hours", "day pass: 10am-5pm"],
+    ["pass-declined", "pass: no thanks, maybe next week"],
+    ["password-same", "password: same as last time?"],
+    ["password-coffee-price", "Password: coffee was 120 baht"],
+    ["password-still", "Password: still not working after reset"],
+    ["password-forgot", "password: I forgot it, can you help?"],
+    ["password-question-mark", "wifi password: ?"],
+    ["password-wrong-exclaim", "my password is wrong!"],
+    ["password-see-above", "password: (see above)"],
+    ["password-quoted-phrase-said", 'my password is "too short" apparently'],
+    ["pin-price", "pin: 1500 baht"],
+    ["token-none", "token: none yet"],
+    ["thai-promo-code", "รหัส promo คือ SAVE50"],
+    ["password-not-applicable", "password: N/A"],
+    ["password-emoji", "wifi password: 👍"],
+    ["password-price", "password: $200 for premium"],
+    ["password-percent", "my password is 100% correct"],
+    ["password-company-name", "password: AT&T account"],
+    ["password-bracketed-word", "password: (same)"],
+    ["password-quoted-none", 'password: "none"'],
+    ["password-quoted-same-said", 'my password is "same"'],
+    ["password-quoted-later", "Password: 'ask me later'"],
+    ["password-quoted-forgot", `password: "I don't remember"`],
+    ["thai-password-quoted-same", 'รหัสผ่าน: "เหมือนเดิม"'],
+    ["wifi-password-quoted-fridge", `wifi password: "it's on the fridge"`],
+    ["app-password-quoted-question", 'App password: "what is this"'],
+    ["password-quoted-before", 'Password: "same as before"'],
+    ["wifi-password-quoted-time", 'Wi-Fi password: "ask me after 7 tonight"'],
+    ["wifi-password-quoted-price", 'Wi-Fi password: "ask the host for $5"'],
+    ["password-quoted-at-name", "Password: ‘Please ask @ Maya.’"],
+    ["app-password-quoted-four-words", 'App password: "just call back soon"'],
+    ["wifi-password-quoted-hour", 'Wi-Fi password: "ask me after 7pm"'],
+    ["password-quoted-year", 'Password: "I changed it in 2024"'],
+    ["password-quoted-ordinal", 'password: "check the 2nd drawer"'],
+    ["wifi-password-quoted-room", 'wifi password: "room 1204, ask reception"'],
+    ["season-pass-name", "season pass: summer2026"],
+    ["postal-pin-code", "pin code: 400001"],
   ] as const)("ordinary chat reaches the model as written: %s", async (id, text) => {
     const model = scripted([chat("Sure.")]);
     const c = await devChat(`ordinary-${id}`, { model, at: "2099-11-04T10:00" });
@@ -641,7 +952,22 @@ describe("a key pasted into the chat", () => {
 
     expect(model.calls).toHaveLength(1);
     expect(model.calls[0].user).toContain(text);
-    expect((await c.received()).join("\n")).not.toContain(NOTICE.pastedKey(null).split("\n")[0]);
+    expect(await c.received()).toEqual(["Sure."]);
+  });
+
+  test.each([
+    "see https://host.example.com:8443/users/@me for my profile",
+    "try http://localhost:3000/search?email=a@b.com now",
+  ])("a link with an @ in its path or query reaches the model and storage whole: %s", async (text) => {
+    const model = scripted([chat("Sure.")]);
+    const c = await devChat("ordinary-link", { model, at: "2099-11-04T10:00" });
+
+    await c.say(text);
+
+    expect(model.calls).toHaveLength(1);
+    expect(model.calls[0].user).toContain(text);
+    expect((await c.snapshot()).turns.map((t) => t.text)).toContain(text);
+    expect(await c.received()).toEqual(["Sure."]);
   });
 
   test.each([
@@ -676,6 +1002,12 @@ describe("a key pasted into the chat", () => {
     ["ANTHROPIC_API_KEY=sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", true],
     ["commit 3f9a2c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39 and 1f9a2c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", false],
     ["https://github.com/org/repo/commit/3f9a2c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", false],
+    ["see https://host.example.com:8443/users/@me for my profile", false],
+    ["try http://localhost:3000/search?email=a@b.com now", false],
+    ["ftp://files.example.com:21/pub/@archive", false],
+    ["my page https://example.com/@beam and http://u@example.com/x", false],
+    ["connect to postgres://db.example.test:5432/app", false],
+    ["mysql://root@10.0.0.5/app then mail bob@example.com", false],
     ["book cafe near work", false],
     ["pick milk eggs soap", false],
     ["shopping list:\nmilk eggs rice soap\nbread", false],
@@ -723,10 +1055,8 @@ describe("a key pasted into the chat", () => {
     expect(redactSecrets(`password:${" ".repeat(32)}${token}`).found).toBe(false);
   });
 
-  const bareKey = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE";
-
   test.each([".", ":", "=", "/", "@"])("redacts a bare key followed by %s", (punctuation) => {
-    expect(redactSecrets(`${bareKey}${punctuation}`)).toEqual({ text: `${KEY_REMOVED}${punctuation}`, found: true });
+    expect(redactSecrets(`${bareKey}${punctuation}`)).toEqual({ text: `${KEY_REMOVED}${punctuation}`, found: true, revoke: true });
   });
 
   test.each([`${bareKey}.com`, `a.${bareKey}.b`, `https://h/${bareKey}/x`, `${bareKey}/path`])("keeps a host or path intact: %s", (text) => {
@@ -734,8 +1064,24 @@ describe("a key pasted into the chat", () => {
   });
 
   test("an explicit app-password label wins over following prose, while ordinary prose stays intact", () => {
-    expect(redactSecrets("My app password is abcd efgh ijkl mnop keep it private.")).toEqual({ text: `My app password is ${KEY_REMOVED} keep it private.`, found: true });
+    expect(redactSecrets("My app password is abcd efgh ijkl mnop keep it private.")).toEqual({ text: `My app password is ${KEY_REMOVED} keep it private.`, found: true, revoke: true });
     expect(redactSecrets("They both read each page.")).toEqual({ text: "They both read each page.", found: false });
+  });
+
+  test.each(
+    ["postgres", "postgresql", "mysql", "mongodb+srv", "redis"].flatMap((scheme) => ["#", "/", "?"].map((mark) => [scheme, mark] as const)),
+  )("a %s link password holding an unencoded %s is removed whole", (scheme, mark) => {
+    const text = `connect ${scheme}://admin:Zq7Kp2${mark}mW4xL9@db.example.test:5432/app please`;
+    expect(redactSecrets(text)).toEqual({ text: `connect ${scheme}://admin:${KEY_REMOVED}@db.example.test:5432/app please`, found: true });
+  });
+
+  test("a database link password that starts with digits and holds # is removed whole", () => {
+    expect(redactSecrets("use mysql://root:2024#Summer@10.0.0.5/app").text).toBe(`use mysql://root:${KEY_REMOVED}@10.0.0.5/app`);
+  });
+
+  test("the cut stops at the link, so Thai text and an address glued after it are kept", () => {
+    expect(redactSecrets("ลิงก์คือpostgres://app:Zq7Kp2#mW4xL9@db.example.test/shopค่ะbob@example.com").text)
+      .toBe(`ลิงก์คือpostgres://app:${KEY_REMOVED}@db.example.test/shopค่ะbob@example.com`);
   });
 
   test("a key inside a link is removed and the rest of the link is kept", () => {
@@ -744,7 +1090,7 @@ describe("a key pasted into the chat", () => {
   });
 
   test("a key pasted inside a link never reaches the store or a model", async () => {
-    const model = scripted([chat("Next turn.")]);
+    const model = scripted([chat("I removed the key from the link."), chat("Next turn.")]);
     const c = await devChat("nia", { model, at: "2099-11-04T10:00" });
     const pasted = "sk-or-v1-0123456789abcdef0123456789abcdef";
 
@@ -752,6 +1098,7 @@ describe("a key pasted into the chat", () => {
     await c.say("ok");
 
     expect(await doDump(c.agent)).not.toContain(pasted);
+    expect(model.calls).toHaveLength(2);
     expect(model.calls.map((x) => x.user).join("")).not.toContain(pasted);
   });
 });

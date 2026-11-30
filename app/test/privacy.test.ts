@@ -56,11 +56,32 @@ describe("the privacy notice page", () => {
   });
 
   test("states the retention periods the store enforces", () => {
-    expect(RETENTION_DAYS).toEqual({ sentCopies: 30, handledIncoming: 14, unusedBox: 2, boxAfterPlanEnds: 14 });
+    expect(RETENTION_DAYS).toEqual({ sentCopies: 30, handledIncoming: 14, unusedBox: 2, boxAfterPlanEnds: 14, boxDiskCopies: 7 });
     const page = privacyPage({ controller: PRIVACY_VARS.PRIVACY_CONTROLLER, contact: PRIVACY_VARS.PRIVACY_CONTACT });
     expect(page).toContain(`Copies of messages Giraffe sent you: removed at the first cleanup after ${RETENTION_DAYS.sentCopies} days.`);
     expect(page).toContain(`ข้อความขาเข้า หลังจาก Giraffe จัดการแล้ว: ลบในการล้างข้อมูลครั้งแรกหลัง ${RETENTION_DAYS.handledIncoming} วัน`);
     expect(page).toContain(`about ${RETENTION_DAYS.boxAfterPlanEnds} days after it finds that your plan no longer includes it. Giraffe checks that when it handles a message, reminder or check-in for you.`);
+  });
+
+  test.each([
+    [
+      "en",
+      "Last updated: 30 November 2026",
+      "When Giraffe searches the web for you, it sends the search words to a web search provider. Search providers keep a record of the searches they receive, under their own policies.",
+      "your chat app and the web search provider, may also process data abroad.",
+      `After the machine is removed, Fly.io restore copies of its disk can remain for up to ${RETENTION_DAYS.boxDiskCopies} days.`,
+    ],
+    [
+      "th",
+      "แก้ไขล่าสุด: 30 พฤศจิกายน 2569",
+      "เมื่อ Giraffe ค้นหาข้อมูลบนเว็บให้คุณ Giraffe จะส่งคำค้นหาไปยังผู้ให้บริการค้นหาเว็บ ซึ่งเก็บบันทึกการค้นหาที่ได้รับไว้ตามนโยบายของตัวเอง",
+      "แอปแชต และผู้ให้บริการค้นหาเว็บ อาจประมวลผลข้อมูลในต่างประเทศเช่นกัน",
+      `หลังลบเครื่องแล้ว สำเนาสำหรับกู้คืนของดิสก์ที่ Fly.io อาจอยู่ได้อีกถึง ${RETENTION_DAYS.boxDiskCopies} วัน`,
+    ],
+  ] as const)("in %s it is dated, says web searches go to a search provider that keeps a record, and says how long disk copies of a removed private machine can remain", (lang, ...shown) => {
+    const page = privacyPage({ controller: PRIVACY_VARS.PRIVACY_CONTROLLER, contact: PRIVACY_VARS.PRIVACY_CONTACT });
+    const section = new RegExp(`<section lang="${lang}">.*?</section>`, "s").exec(page)?.[0] ?? "";
+    for (const text of shown) expect(section).toContain(text);
   });
 
   test("escapes the operator's name and contact", () => {

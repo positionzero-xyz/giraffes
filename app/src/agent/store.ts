@@ -2862,7 +2862,7 @@ export class AgentStore {
     return this.tx(() => this.begin(trigger, now));
   }
 
-  private begin(trigger: ProviderOrder, now: EpochMs): { readonly op: string; readonly epoch: ForgetEpoch } {
+  private begin(trigger: ProviderOrder, now: EpochMs, keepHeld = false): { readonly op: string; readonly epoch: ForgetEpoch } {
     const f = this.forget();
     const op = crypto.randomUUID();
     const epoch = (f.epoch + 1) as ForgetEpoch;
@@ -2878,6 +2878,9 @@ export class AgentStore {
       .filter((r) => {
         const event = fromJson<AgentEvent>(r.payload);
         if (!agent || event.kind === "wakeup" || event.kind === "checkin") return true;
+        // A forget that replaces an open list keeps ordinary messages already waiting behind the hold, while new arrivals still use the new cutoff.
+        if (keepHeld && event.kind === "message" && !event.edited && event.optionEpoch === undefined &&
+            commandOf(event) === null && !event.text.trimStart().startsWith("/")) return false;
         return coveredByForget({ agent: agent.key, identity: agent.identity, key: r.event_key, receivedAt: r.received_at, event }, next);
       })
       .map((r) => r.event_key);
@@ -2926,7 +2929,7 @@ export class AgentStore {
       case "start":
       case "all":
         if (order === null) throw new Error("a /forget message has no place in its provider's order");
-        this.begin(order, now);
+        this.begin(order, now, f?.phase === "review");
         this.clearChat();
         this.keepReply(reply);
         if (cmd.kind === "all") {
@@ -3096,8 +3099,11 @@ export class AgentStore {
 
   /** A message that waits out a forget's hold is told why, at most once an hour. */
   private tellHeld(reply: ReplyHandle | undefined, now: EpochMs): void {
-    const told = this.sql.exec("UPDATE forget SET held_told_at = ? WHERE phase IS NOT NULL AND (held_told_at IS NULL OR held_told_at <= ?)", now, now - HELD_NOTICE_MS);
-    if (told.rowsWritten > 0) this.notice(FORGET_TEXT[this.language()].held, reply, now);
+    const [told] = this.sql.exec<{ phase: ForgetOp["phase"] }>(
+      `UPDATE forget SET held_told_at = ? WHERE phase IS NOT NULL AND (held_told_at IS NULL OR held_told_at <= ?) RETURNING phase`,
+      now, now - HELD_NOTICE_MS,
+    ).toArray();
+    if (told) this.notice(told.phase === "review" ? this.statusText() : FORGET_TEXT[this.language()].held, reply, now);
   }
 
   /** The open forget's next reminder, if one is due: a few, a day apart, then none. */

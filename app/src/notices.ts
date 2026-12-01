@@ -44,7 +44,7 @@ export type Notices = {
   readonly newConversation: string;
   readonly compacted: string;
   readonly compactEmpty: string;
-  readonly compactBusy: string;
+  readonly compactBusy: (minutes: number) => string;
   readonly billingBusy: string;
   readonly freeBeta: string;
   readonly onTrial: (daysLeft: number) => string;
@@ -188,6 +188,7 @@ export type KeyPageError = (typeof KEY_PAGE_ERRORS)[number];
 export type FixedNotice = { readonly [K in keyof Notices]: Notices[K] extends string ? K : never }[keyof Notices];
 
 const days = (n: number) => (n === 1 ? "1 day" : `${n} days`);
+const minutes = (n: number) => (n === 1 ? "1 minute" : `${n} minutes`);
 const keySpendEn = (spentUsd: string, capUsd: string, approximate: boolean) => `This month: ${approximate ? "about " : ""}$${spentUsd} of your $${capUsd} limit.`;
 const keySpendTh = (spentUsd: string, capUsd: string, approximate: boolean) => `เดือนนี้ใช้ไป ${approximate ? "ประมาณ " : ""}$${spentUsd} จากวงเงิน $${capUsd}`;
 const keyBackupEn = (backup: boolean) => (backup ? "It backs up your Claude plan." : "It isn't used while your Claude plan is connected. Send /key backup on to change that.");
@@ -235,7 +236,7 @@ ${link}`,
   newConversation: "OK, I've started a fresh conversation. Your saved notes, reminders and settings are unchanged.",
   compacted: "OK, I've folded this conversation into memory.",
   compactEmpty: "There's nothing to fold into memory yet.",
-  compactBusy: "I couldn't fold this conversation just now. Please try /compact again in a minute.",
+  compactBusy: (n) => `I couldn't fold this conversation just now. Please try /compact again in ${minutes(n)}.`,
   billingBusy: "I couldn't do that just now. Please try again in a minute.",
   freeBeta: "You're on the free beta, so there's nothing to pay.",
   onTrial: (n) => `You're on the free trial, with ${days(n)} left.`,
@@ -487,7 +488,7 @@ ${link}`,
   newConversation: "เริ่มบทสนทนาใหม่แล้วค่ะ โน้ต การเตือน และการตั้งค่าที่บันทึกไว้ยังเหมือนเดิม",
   compacted: "รวมบทสนทนานี้เข้าความจำแล้วค่ะ",
   compactEmpty: "ยังไม่มีบทสนทนาให้รวมเข้าความจำค่ะ",
-  compactBusy: "ตอนนี้รวมบทสนทนาเข้าความจำไม่ได้ ลองพิมพ์ /compact อีกครั้งในอีกสักครู่นะคะ",
+  compactBusy: (n) => `ตอนนี้รวมบทสนทนาเข้าความจำไม่ได้ ลองพิมพ์ /compact อีกครั้งในอีก ${n} นาทีนะคะ`,
   billingBusy: "ตอนนี้ทำรายการนั้นไม่ได้ ลองใหม่อีกครั้งในอีกสักครู่นะคะ",
   freeBeta: "ตอนนี้ใช้รุ่นทดลองฟรีอยู่ ไม่ต้องจ่ายอะไรค่ะ",
   onTrial: (n) => `ตอนนี้อยู่ในช่วงทดลองใช้ฟรี เหลืออีก ${n} วันค่ะ`,

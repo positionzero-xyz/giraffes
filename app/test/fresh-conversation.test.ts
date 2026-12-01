@@ -1,5 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { expect, test } from "vitest";
+import type { EpochMs } from "../src/domain";
 import { chat, devChat, fakeBox, schedule, scripted, send, turn, type DevChat } from "./testkit";
 
 const AT = "2099-11-04T10:00";
@@ -123,6 +124,49 @@ test("/compact folds the whole visible chat, beyond one automatic page", async (
   expect(compactions).toHaveLength(1);
   expect(compactions[0].user).toContain("Person: seed 1");
   expect(compactions[0].user).toContain("Person: seed 40");
+  model.assertDone();
+});
+
+test("/compact says the real backoff wait in English", async () => {
+  const model = scripted([chat("First answer.")], {
+    compaction: [
+      { kind: "fail", failure: "in_doubt" },
+      { kind: "fail", failure: "in_doubt" },
+    ],
+  });
+  const c = await devChat("fresh-compact-backoff-en", { model, at: AT });
+  await c.say("hello");
+  expect(await c.received()).toEqual(["First answer."]);
+
+  await c.say("/compact");
+  expect(await c.received()).toEqual(["I couldn't fold this conversation just now. Please try /compact again in 5 minutes."]);
+  const firstFailureAt = c.clock.now();
+  await c.say("/compact");
+  expect(await c.received()).toEqual(["I couldn't fold this conversation just now. Please try /compact again in 5 minutes."]);
+
+  c.clock.set((firstFailureAt + 4 * 60_000 + 30_000) as EpochMs);
+  await c.say("/compact");
+  expect(await c.received()).toEqual(["I couldn't fold this conversation just now. Please try /compact again in 1 minute."]);
+
+  c.clock.set((firstFailureAt + 5 * 60_000 + 1_000) as EpochMs);
+  await c.say("/compact");
+  expect(await c.received()).toEqual(["I couldn't fold this conversation just now. Please try /compact again in 10 minutes."]);
+  await c.say("/compact");
+  expect(await c.received()).toEqual(["I couldn't fold this conversation just now. Please try /compact again in 10 minutes."]);
+  model.assertDone();
+});
+
+test("/compact says the real backoff wait in Thai", async () => {
+  const model = scripted(
+    [turn({ actions: [{ type: "set_locale", timeZone: "Asia/Bangkok", language: "th" }, send("รับทราบค่ะ")] })],
+    { compaction: [{ kind: "fail", failure: "in_doubt" }] },
+  );
+  const c = await devChat("fresh-compact-backoff-th", { model, at: AT });
+  await c.say("speak Thai");
+  expect(await c.received()).toEqual(["รับทราบค่ะ"]);
+
+  await c.say("/compact");
+  expect(await c.received()).toEqual(["ตอนนี้รวมบทสนทนาเข้าความจำไม่ได้ ลองพิมพ์ /compact อีกครั้งในอีก 5 นาทีนะคะ"]);
   model.assertDone();
 });
 

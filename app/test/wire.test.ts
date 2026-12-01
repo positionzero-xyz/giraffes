@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { TurnOutputSchema } from "../src/agent/turn";
 import type { MicroUsd } from "../src/domain";
@@ -71,6 +71,24 @@ function completion(text: string, extra: Record<string, unknown> = {}) {
 }
 
 const ask = (r = route("anthropic"), mode: "strict" | "loose" = "strict") => ({ route: r, mode, system: "You answer in JSON.", user: "What is six times seven?", schema: Answer });
+
+describe("provider timeouts", () => {
+  test("a compaction call waits 120 seconds while a turn still waits 60", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const f = fakeFetch(() => Response.json(message('{"answer":42}')));
+      const client = connect(f)(endpoint("anthropic"));
+      const model = defaultModelOf(PROVIDERS.anthropic) ?? "custom-model";
+
+      await runParse(client, ask(route("anthropic", model)), meter());
+      await runParse(client, ask(routeFor({ kind: "key", provider: "anthropic", model }, "compaction")), meter());
+
+      expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([60_000, 120_000]);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+});
 
 describe("anthropic protocol", () => {
   test("sends one cached-system request with the schema and effort, and reads the value and usage", async () => {

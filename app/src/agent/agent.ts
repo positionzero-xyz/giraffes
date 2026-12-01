@@ -88,7 +88,7 @@ import { connect, type Connect } from "../model/client";
 import { PROVIDERS } from "../model/providers";
 import { routeFor, type CallPurpose } from "../model/routes";
 import { CONNECTION_ANSWER_SYSTEM, connectionAnswerPrompt, connectionAnswerText, type ConnectionEvidence, type ConnectionRead } from "../connectors/read";
-import { CONNECTED_CHECKINS, ConnectionChange, ConnectionForm, Connections, connectionTicketSecrets, isLoopbackSetting, type Connection } from "../connectors/connections";
+import { CONNECTED_CHECKINS, ConnectionChange, connectionChangeAllowed, ConnectionForm, Connections, connectionTicketSecrets, isLoopbackSetting, mailOffAccounts, mailOffLine, type Connection } from "../connectors/connections";
 import { readMailAccount, replyTarget, sendMailAccount } from "../connectors/mail-account";
 import { CalendarItem, onlyCalendar, readCalendarAccount, writeCalendarAccount } from "../connectors/calendar-account";
 import { authorizationUrl, OAuthKind, OAuthProvider, oauthConfig, oauthMailAddress, oauthTicketSecrets, oauthToken, oauthVerifier } from "../connectors/oauth";
@@ -358,7 +358,7 @@ export class Agent extends DurableObject<Env> {
       ? { ...envelope, event: { ...m, text: privacy ? "/forget" : "", quote: undefined, media: undefined, unreadable: undefined } }
       : outdated && m.kind === "lifecycle" && m.code ? { ...envelope, event: { ...m, code: undefined } } : envelope;
     const command = commandOf(safe.event);
-    if (command?.kind === "connection_change" && this.env.CONNECTED_ACCOUNTS === "1" && !awaitingConsent &&
+    if (command?.kind === "connection_change" && connectionChangeAllowed(this.env.CONNECTED_ACCOUNTS === "1", command.change) && !awaitingConsent &&
       this.#store.agent()?.key === given.agent && !coveredByForget(given, this.#store.forget())) {
       const updated = this.#connections.update(command.id, command.change);
       const thai = this.#store.agent()?.language === "th";
@@ -1152,14 +1152,14 @@ export class Agent extends DurableObject<Env> {
   }
 
   connectedAccounts(nonceHash: string): readonly Connection[] | null {
-    if (this.env.CONNECTED_ACCOUNTS !== "1" || this.#erasure() || !mayspend(this.#store.admission()) ||
+    if (this.#erasure() || !mayspend(this.#store.admission()) ||
       !this.#connections.hasTicket(nonceHash, this.#deps.clock.now())) return null;
     return this.#connections.list();
   }
 
   changeConnectedAccount(nonceHash: string, id: string, raw: unknown): boolean {
     const change = ConnectionChange.safeParse(raw);
-    if (!change.success || this.connectedAccounts(nonceHash) === null ||
+    if (!change.success || !connectionChangeAllowed(this.env.CONNECTED_ACCOUNTS === "1", change.data) || this.connectedAccounts(nonceHash) === null ||
       !this.#connections.consumeTicket(nonceHash, this.#deps.clock.now())) return false;
     return this.#connections.update(id, change.data);
   }
@@ -1168,7 +1168,7 @@ export class Agent extends DurableObject<Env> {
     const keys = this.#deps.keys;
     const now = this.#deps.clock.now();
     const config = keys.on && oauthConfig(this.env, keys.publicUrl, provider, kind);
-    if (!keys.on || !config || this.connectedAccounts(nonceHash) === null || this.#store.held()) return null;
+    if (this.env.CONNECTED_ACCOUNTS !== "1" || !keys.on || !config || this.connectedAccounts(nonceHash) === null || this.#store.held()) return null;
     const state = await issueTicket(oauthTicketSecrets(keys.secrets, provider, kind, browser).current, this.ctx.id.toString(), (now + KEY_TICKET_MS) as EpochMs);
     const url = await authorizationUrl(config, state.token, await oauthVerifier(state.token, browser));
     if (this.connectedAccounts(nonceHash) === null || this.#store.held()) return null;
@@ -2102,7 +2102,8 @@ export class Agent extends DurableObject<Env> {
       case "connection_checkins": {
         if (this.env.CONNECTED_ACCOUNTS === "1") this.ctx.storage.kv.put(CONNECTED_CHECKINS, command.on);
         const thai = view.language === "th";
-        const text = this.env.CONNECTED_ACCOUNTS !== "1" ? (thai ? "ตอนนี้ยังเชื่อมต่อปฏิทินไม่ได้ค่ะ" : "Calendar connections are unavailable.")
+        const text = this.env.CONNECTED_ACCOUNTS !== "1"
+          ? this.#connections.list().length > 0 ? mailOffLine(view.language) : (thai ? "ตอนนี้ยังเชื่อมต่อปฏิทินไม่ได้ค่ะ" : "Calendar connections are unavailable.")
           : command.on ? (thai ? "จะรวมปฏิทินในข้อความเช็กอินค่ะ" : "I’ll include your calendar in daily check-ins.")
           : (thai ? "จะไม่เปิดปฏิทินตอนเช็กอินแล้วค่ะ" : "I’ll leave your calendar out of daily check-ins.");
         return this.#reply(view, agent, text);
@@ -2110,20 +2111,30 @@ export class Agent extends DurableObject<Env> {
       case "connections": {
         const thai = view.language === "th";
         const keys = this.#deps.keys;
-        if (this.env.CONNECTED_ACCOUNTS !== "1" || !keys.on) {
+        const on = this.env.CONNECTED_ACCOUNTS === "1";
+        const stored = on ? [] : this.#connections.list();
+        if (on ? !keys.on : stored.length === 0) {
           return this.#reply(view, agent, thai ? "ตอนนี้ยังเชื่อมต่ออีเมลหรือปฏิทินไม่ได้ค่ะ" : "Mail and calendar connections are unavailable.");
         }
-        const now = this.#deps.clock.now();
-        const t = await issueTicket(connectionTicketSecrets(keys.secrets).current, this.ctx.id.toString(), (now + KEY_TICKET_MS) as EpochMs);
-        if (this.#erasure() || !mayspend(this.#store.admission())) return;
-        this.#connections.issueTicket(t.nonceHash, t.expiresAt, now);
+        let link: string | null = null;
+        if (keys.on) {
+          const now = this.#deps.clock.now();
+          const t = await issueTicket(connectionTicketSecrets(keys.secrets).current, this.ctx.id.toString(), (now + KEY_TICKET_MS) as EpochMs);
+          if (this.#erasure() || !mayspend(this.#store.admission())) return;
+          this.#connections.issueTicket(t.nonceHash, t.expiresAt, now);
+          link = `${keys.publicUrl}/accounts#t=${t.token}&l=${view.language}`;
+        }
+        if (!on) {
+          const off = mailOffAccounts(stored, link, view.language);
+          return this.#reply(view, agent, off.text, off.note);
+        }
         const linkText = thai ? "จัดการบัญชีอีเมลและปฏิทิน" : "Manage your mail and calendar accounts";
         const note = thai ? "แสดงรายการบัญชีและส่งลิงก์ตั้งค่าแล้วค่ะ" : "Shared the connected accounts and a setup link.";
-        const link = `${keys.publicUrl}/accounts#t=${t.token}&l=${view.language}`;
         return this.#reply(view, agent, `${linkText}\n${link}`, note);
       }
       case "connection_change":
-        return this.#reply(view, agent, view.language === "th" ? "ไม่พบการเชื่อมต่อนี้ค่ะ" : "That connection is unavailable.");
+        return this.#reply(view, agent, command.change !== "revoke" && this.env.CONNECTED_ACCOUNTS !== "1" && this.#connections.list().length > 0
+          ? mailOffLine(view.language) : view.language === "th" ? "ไม่พบการเชื่อมต่อนี้ค่ะ" : "That connection is unavailable.");
       case "status":
         return this.#statusCommand(view, agent);
       case "watch_list": {

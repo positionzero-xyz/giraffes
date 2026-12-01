@@ -110,7 +110,7 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
     if (req.method === "POST") return keyForm(req, env, config.keys);
   }
 
-  if (env.CONNECTED_ACCOUNTS === "1" && config.keys.on && url.pathname === "/accounts") {
+  if (config.keys.on && url.pathname === "/accounts") {
     if (req.method === "GET") return new Response(accountsPage, { headers: KEY_PAGE_HEADERS });
     if (req.method === "POST") return accountForm(req, env, config.keys);
   }
@@ -306,9 +306,10 @@ async function accountForm(req: Request, env: Env, keys: Extract<KeysConfig, { o
   const stub = env.AGENT.get(env.AGENT.idFromString(ticket.doId));
   if (body.data.kind === "list") {
     const accounts = await stub.connectedAccounts(ticket.nonceHash);
-    const oauth = OAuthProvider.options.flatMap((provider) => OAuthKind.options.flatMap((accountKind) =>
+    const on = env.CONNECTED_ACCOUNTS === "1";
+    const oauth = !on ? [] : OAuthProvider.options.flatMap((provider) => OAuthKind.options.flatMap((accountKind) =>
       oauthConfig(env, keys.publicUrl, provider, accountKind) ? [{ provider, accountKind }] : []));
-    return accounts === null ? respond({ ok: false }, 401) : respond({ ok: true, accounts, oauth });
+    return accounts === null ? respond({ ok: false }, 401) : respond({ ok: true, accounts, oauth, on });
   }
   if (body.data.kind === "oauth") {
     const browser = newBrowserBinding();

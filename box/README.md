@@ -20,7 +20,8 @@ person's own Claude account and answers the Worker over HTTP. The contract is
 - `src/render.ts` is the `render <input.md> <output.png>` command those turns run from Bash, so a formula, chart, diagram
   or table reaches LINE and Telegram as a picture. It draws Markdown with `$...$` and `$$...$$` math (KaTeX through VS Code's
   markdown-it plugin), ` ```mermaid ` diagrams, ` ```chart ` blocks of Chart.js JSON and tables, 600 CSS px wide at scale 2,
-  with the same headless browser inside Bash's sandbox. The page loads only the KaTeX, Mermaid and Chart.js files in the
+  with the same headless browser inside Bash's sandbox. A wider formula, table or diagram widens the page so the picture
+  holds all of it, and a picture over chat apps' size limit at scale 2 is taken at scale 1 or refused. The page loads only the KaTeX, Mermaid and Chart.js files in the
   image and aborts every other request. Bad input, a picture too large for chat apps and a render past 30 s each end in a
   plain error. The Dockerfile copies only the Mermaid and Chart.js browser bundles out of the dev dependencies.
 - `Dockerfile` builds the image from this directory: `docker build -t giraffes-box:mvp box`. `entrypoint.sh` runs

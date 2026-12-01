@@ -86,6 +86,22 @@ const plainError = (run: Run, pattern: RegExp) => {
 const FORMULA = "ดอกเบี้ยทบต้น (compound interest) คือดอกเบี้ยที่คิดจากเงินต้นรวมกับดอกเบี้ยที่ได้ก่อนหน้า เช่น ฝากเงินที่ธนาคาร 10,000 บาท\n\n" +
   "$$\\text{ยอดเงิน} = P\\left(1 + \\frac{r}{n}\\right)^{nt}$$\n\nwhere $P$ is the principal and $r$ the yearly rate.";
 
+// A solid 1em square at each end of something wide: the picture holds both only if nothing was cut off.
+const BLUE = [0x25, 0x63, 0xeb] as const;
+const RED = [0xe1, 0x1d, 0x48] as const;
+const FIRST = "\\textcolor{#2563eb}{\\rule{1em}{1em}}";
+const LAST = "\\textcolor{#e11d48}{\\rule{1em}{1em}}";
+// The 1em square is 20.7 px at 1 pixel per CSS px, so at least this many of its pixels show when the text is still legible.
+const LEGIBLE_MARK = 300;
+
+async function bothEnds(png: Buffer) {
+  const ends = { first: await pixelsNear(png, BLUE), last: await pixelsNear(png, RED) };
+  assert.ok(ends.first > LEGIBLE_MARK && ends.last > LEGIBLE_MARK, `the end marks show ${JSON.stringify(ends)} pixels`);
+  return ends;
+}
+
+const sum = (terms: number) => Array.from({ length: terms }, (_, i) => `x_{${i + 1}}`).join(" + ");
+
 describe("render draws Markdown as a PNG for chat", () => {
   it("turns $...$ and $$...$$ into typeset math and leaves prices alone", () => {
     const page = pageFor(FORMULA + "\n\nIt costs $5 and $10.");
@@ -118,6 +134,52 @@ describe("render draws Markdown as a PNG for chat", () => {
     const rows = ["| สินค้า | ราคา (บาท) | หมายเหตุ |", "|---|---:|---|", "| น้ำปลา | 35 | ขวดใหญ่ 700 ml ใช้ได้นานกว่าขวดเล็กและคุ้มกว่าเมื่อคิดต่อมิลลิลิตร |", "| ข้าวหอมมะลิ | 189 | 5 kg |"];
     const { width } = await picture(await render(t, rows.join("\n") + "\n"));
     assert.ok(width >= FULL_WIDTH_PX, `${width} px wide`);
+  });
+
+  it("draws a formula wider than the page whole", needsBrowser, async (t) => {
+    const quartic = "\\frac{a x_1^4 + b x_1^3 + c x_1^2 + d x_1 + e + a x_2^4 + b x_2^3 + c x_2^2 + d x_2 + e + a x_3^4 + b x_3^3 + c x_3^2 + d x_3 + e + a x_4^4 + b x_4^3 + c x_4^2 + d x_4 + e}{4} = \\overline{y}";
+    const run = await render(t, `Quartic polynomial average of the four observations:\n\n$$${FIRST}\\; ${quartic} \\; ${LAST}$$\n`);
+    await picture(run);
+    await bothEnds(run.png!);
+  });
+
+  it("draws a table wider than the page whole, one line per row", needsBrowser, async (t) => {
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const rows = (columns: readonly string[][]) => columns.map((cells) => `| ${cells.join(" | ")} |`);
+    const wide = rows([
+      [`$${FIRST}$`, ...months, "Total", `$${LAST}$`],
+      ["---", ...months.map(() => "---:"), "---:", "---"],
+      ["ข้าว", ...months.map((_, i) => `${12 + i},${250 + i}`), "171,000", "Rice"],
+      ["ไข่", ...months.map((_, i) => `${3 + i},${410 + i}`), "106,986", "Eggs"],
+    ]);
+    const narrow = rows([[`$${FIRST}$`], ["---"], ["ข้าว"], ["ไข่"]]);
+    const run = await render(t, wide.join("\n") + "\n");
+    const { height } = await picture(run);
+    await bothEnds(run.png!);
+    const { height: oneLineRows } = await picture(await render(t, narrow.join("\n") + "\n"));
+    assert.ok(Math.abs(height - oneLineRows) <= 4, `the wide table is ${height} px tall, its one-column cut ${oneLineRows} px`);
+  });
+
+  it("keeps a diagram wider than the page at full size", needsBrowser, async (t) => {
+    const steps = Array.from({ length: 12 }, (_, i) => `S${i}[Step ${i + 1}]`).join(" --> ");
+    const run = await render(t, `\`\`\`mermaid\nflowchart LR\n  A[Check] --> ${steps} --> Z[Check]\n  style A fill:#2563eb\n  style Z fill:#e11d48\n\`\`\`\n`);
+    await picture(run);
+    const ends = await bothEnds(run.png!);
+    const alone = await render(t, "```mermaid\nflowchart LR\n  Z[Check]\n  style Z fill:#e11d48\n```\n");
+    await picture(alone);
+    const full = await pixelsNear(alone.png!, RED);
+    assert.ok(ends.first > 0.9 * full && ends.last > 0.9 * full, `end nodes ${JSON.stringify(ends)} pixels, one node alone ${full}`);
+  });
+
+  it("draws a formula too wide for full size whole at a smaller, still legible size", needsBrowser, async (t) => {
+    const run = await render(t, `$$${FIRST}\\; ${sum(140)} \\; ${LAST}$$\n`);
+    await picture(run);
+    const ends = await bothEnds(run.png!);
+    assert.ok(ends.last < 1_000, `the end mark has ${ends.last} pixels, as at full size`);
+  });
+
+  it("refuses a formula too wide for chat apps even at the smaller size", needsBrowser, async (t) => {
+    plainError(await render(t, `$$${sum(280)}$$\n`), /over what chat apps accept .* Split the wide formula, table or diagram into narrower parts\./);
   });
 
   it("names the formula, diagram or chart that could not be drawn", needsBrowser, async (t) => {

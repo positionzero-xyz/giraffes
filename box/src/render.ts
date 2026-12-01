@@ -14,8 +14,12 @@ const katexMath = createRequire(import.meta.url)("@vscode/markdown-it-katex").de
 
 const ORIGIN = "https://render.invalid";
 // 600 CSS px at scale 2 is 1200 px, about a phone's full-screen width and under the 1280 px Telegram keeps for photos.
+// A wider formula, table or diagram widens the page to fit it.
 const WIDTH = 600;
 const SCALE = 2;
+// A picture too big for chat apps at scale 2 is taken at 1 pixel per CSS px, where text is the size a desktop browser
+// shows. Any smaller and formula scripts blur, so a picture too big even then is refused.
+const SHOTS = [{ scale: SCALE, mode: "device" }, { scale: 1, mode: "css" }] as const;
 const PADDING = 24;
 const MAX_BYTES = 1_000_000;
 const TIMEOUT_MS = Number(process.env.RENDER_TIMEOUT_MS) || 30_000;
@@ -37,12 +41,12 @@ html, body { margin: 0; background: #fff; }
 .katex { font-size: 1.15em; }
 .katex-display { margin: 0.6em 0; }
 table { border-collapse: collapse; margin: 0.6em 0; }
-th, td { border: 1px solid #d0d7de; padding: 6px 12px; }
+th, td { border: 1px solid #d0d7de; padding: 6px 12px; overflow-wrap: normal; }
 th { background: #f6f8fa; }
 code, pre { font-family: "Liberation Mono", monospace; font-size: 0.9em; background: #f6f8fa; }
 pre { padding: 12px; white-space: pre-wrap; }
 .drawing { margin: 0.6em 0; text-align: center; }
-.drawing svg { max-width: 100%; height: auto; }
+.drawing svg { height: auto; }
 .chart { height: 340px; }
 `;
 
@@ -137,6 +141,9 @@ async function draw({ drawings, font }: { readonly drawings: readonly Drawing[];
     try {
       if (d.kind === "mermaid") {
         slot.innerHTML = (await mermaid.render(`mermaid-${i}`, d.source)).svg;
+        // Mermaid caps the drawing at its natural width but would shrink it into a narrower page; keep it full size.
+        const svg = slot.querySelector("svg");
+        if (svg?.style.maxWidth) svg.style.width = svg.style.maxWidth;
       } else {
         const canvas = document.createElement("canvas");
         slot.append(canvas);
@@ -155,19 +162,40 @@ async function draw({ drawings, font }: { readonly drawings: readonly Drawing[];
   return null;
 }
 
-function limitProblem(width: number, height: number): string | null {
-  if (width + height <= 10_000 && height <= 20 * width) return null;
-  return `The picture would be ${width}x${height} pixels, over what chat apps accept (width plus height at most 10,000). Make it shorter.`;
+type Size = { readonly width: number; readonly height: number };
+
+/** Runs in the page: widens it until nothing drawn sticks out to the right, and returns the CSS size of everything drawn. */
+async function fit(padding: number): Promise<Size> {
+  const page = document.getElementById("page")!;
+  for (let i = 0; i < 3 && page.scrollWidth > page.clientWidth; i++) page.style.width = `${page.scrollWidth + padding}px`;
+  // Charts redraw at the new width on the next frame.
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  return { width: page.scrollWidth, height: page.scrollHeight };
 }
 
-async function finish(shot: Buffer): Promise<Rendered> {
-  const pad = PADDING * SCALE;
-  const trimmed = await sharp(shot).trim({ background: "#ffffff", threshold: 1 }).toBuffer();
-  let png = await sharp(trimmed).extend({ top: pad, bottom: pad, left: pad, right: pad, background: "#ffffff" }).png({ compressionLevel: 9 }).toBuffer();
+/** Chat apps take a picture at most 20 times as long as it is wide, either way; white margins pad a longer one to that. */
+const framed = ({ width, height }: Size): Size => ({ width: Math.max(width, Math.ceil(height / 20)), height: Math.max(height, Math.ceil(width / 20)) });
+
+function limitProblem({ width, height }: Size): string | null {
+  if (width + height <= 10_000) return null;
+  const fix = width > height ? "Split the wide formula, table or diagram into narrower parts." : "Make it shorter.";
+  return `The picture would be ${width}x${height} pixels, over what chat apps accept (width plus height at most 10,000). ${fix}`;
+}
+
+async function finish(shot: Buffer, scale: number, area: Size): Promise<Rendered> {
+  const taken = await sharp(shot).metadata();
+  if ((taken.width ?? 0) < area.width * scale || (taken.height ?? 0) < area.height * scale) {
+    return { kind: "failed", problem: `Only ${taken.width}x${taken.height} of the ${area.width * scale}x${area.height * scale} pixels drawn could be captured. Make the picture smaller.` };
+  }
+  const pad = PADDING * scale;
+  const { data, info } = await sharp(shot).trim({ background: "#ffffff", threshold: 1 }).toBuffer({ resolveWithObject: true });
+  const size = framed({ width: info.width + 2 * pad, height: info.height + 2 * pad });
+  const [x, y] = [size.width - info.width, size.height - info.height];
+  const margins = { left: Math.floor(x / 2), right: Math.ceil(x / 2), top: Math.floor(y / 2), bottom: Math.ceil(y / 2) };
+  let png = await sharp(data).extend({ ...margins, background: "#ffffff" }).png({ compressionLevel: 9 }).toBuffer();
   if (png.length > MAX_BYTES) png = await sharp(png).png({ palette: true, compressionLevel: 9 }).toBuffer();
-  const { width = 0, height = 0 } = await sharp(png).metadata();
-  const problem = limitProblem(width, height) ?? (png.length > MAX_BYTES ? "The picture is over 1 MB. Make it shorter or simpler." : null);
-  return problem ? { kind: "failed", problem } : { kind: "ok", png, width, height };
+  const problem = limitProblem(size) ?? (png.length > MAX_BYTES ? "The picture is over 1 MB. Make it shorter or simpler." : null);
+  return problem ? { kind: "failed", problem } : { kind: "ok", png, ...size };
 }
 
 async function render(markdown: string): Promise<Rendered> {
@@ -194,11 +222,12 @@ async function render(markdown: string): Promise<Rendered> {
     if (outside.length > 0) {
       return { kind: "failed", problem: `The picture tried to load ${outside[0]}. A picture can use only its own text and drawings, so remove that image or file.` };
     }
-    const area = tab.locator("#page");
-    const box = await area.boundingBox();
-    const tooBig = box && limitProblem(Math.ceil(box.width * SCALE), Math.ceil(box.height * SCALE));
-    if (tooBig) return { kind: "failed", problem: tooBig };
-    return await finish(await area.screenshot({ type: "png", animations: "disabled", caret: "hide" }));
+    const area = await tab.evaluate(fit, PADDING);
+    const sizeAt = (scale: number) => framed({ width: area.width * scale, height: area.height * scale });
+    const shot = SHOTS.find((s) => !limitProblem(sizeAt(s.scale)));
+    if (!shot) return { kind: "failed", problem: limitProblem(sizeAt(SHOTS.at(-1)!.scale))! };
+    await tab.setViewportSize(area);
+    return await finish(await tab.screenshot({ type: "png", scale: shot.mode, animations: "disabled", caret: "hide" }), shot.scale, area);
   } catch (err) {
     return { kind: "failed", problem: `Rendering failed: ${messageOf(err)}` };
   } finally {

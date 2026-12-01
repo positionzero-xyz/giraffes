@@ -20,6 +20,7 @@ const flag = (args: readonly string[], name: string): string | undefined => (arg
 const settingsOf = (args: readonly string[]) => JSON.parse(flag(args, "--settings") ?? "{}");
 const serversOf = (args: readonly string[]) => JSON.parse(flag(args, "--mcp-config") ?? "{}").mcpServers;
 const listOf = (args: readonly string[], name: string) => (flag(args, name) ?? "").split(",").filter(Boolean);
+const agentsOf = (args: readonly string[]) => JSON.parse(flag(args, "--agents") ?? "{}");
 const hasRun = (args: readonly string[], run: readonly string[]) => args.some((_, i) => run.every((part, j) => args[i + j] === part));
 
 async function boxWithScriptedCli(t: TestContext, name: string, input: object) {
@@ -74,7 +75,7 @@ async function boxWithScriptedCli(t: TestContext, name: string, input: object) {
 describe("the box's own tools", () => {
   it("turns on Bash and the file tools for the person's own turn, sandboxed away from the sign-in", () => {
     const args = agentArgs(request, "tools.json", SESSION, BOX);
-    assert.deepEqual(listOf(args, "--tools"), ["Bash", "Read", "Write", "Edit", "Glob", "Grep"]);
+    assert.deepEqual(listOf(args, "--tools"), ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent"]);
     assert.equal(flag(args, "--permission-mode"), "dontAsk");
     assert.ok(args.includes("--restricted"));
     assert.equal(flag(args, "--setting-sources"), "");
@@ -87,6 +88,70 @@ describe("the box's own tools", () => {
     // One leading slash would mean "relative to the settings file", which protects nothing.
     assert.deepEqual(settings.permissions, { allow: ["Bash", "Edit(//data/me/work/**)"], deny: ["Read(//data/claude/**)", "Edit(//data/claude/**)"] });
     assert.equal(serversOf(args).browser, undefined, "no browser without the web policy");
+  });
+
+  it("defines deep on a strong model and lets the main agent start it", () => {
+    const args = agentArgs(request, "tools.json", SESSION, BOX);
+    const deep = agentsOf(args).deep;
+    assert.equal(deep?.model, "sonnet");
+    assert.match(deep?.description ?? "", /research across several pages/);
+    assert.match(deep?.description ?? "", /hard question/);
+    assert.equal(typeof deep?.prompt, "string");
+    assert.ok(Array.isArray(deep?.tools));
+    assert.ok(listOf(args, "--tools").includes("Agent"));
+    assert.ok(listOf(args, "--allowedTools").includes("Agent"));
+  });
+
+  it("keeps deep out of one-off and tools-off turns", () => {
+    assert.equal(agentsOf(agentArgs(request, "tools.json", SESSION, BOX)).deep?.model, "sonnet");
+    for (const args of [agentArgs({ ...request, ephemeral: true }, "tools.json", SESSION, BOX), agentArgs(request, "tools.json", SESSION)]) {
+      assert.equal(flag(args, "--agents"), undefined);
+      assert.equal(listOf(args, "--tools").includes("Agent"), false);
+      assert.equal(listOf(args, "--allowedTools").includes("Agent"), false);
+    }
+  });
+
+  it("gives deep no tool the main turn lacks", () => {
+    const withWeb = {
+      ...request,
+      web: WEB,
+      tools: [{ name: "remember", description: "Remember a fact.", inputSchema: { type: "object" } }],
+    };
+    const args = agentArgs(withWeb, "tools.json", SESSION, BOX);
+    const deepTools = agentsOf(args).deep?.tools ?? [];
+    assert.ok(deepTools.includes("WebSearch"));
+    assert.ok(deepTools.includes("mcp__browser__browser_navigate"));
+    const mainTools = new Set([
+      ...listOf(args, "--tools"),
+      ...withWeb.tools.map((tool) => `mcp__giraffe__${tool.name}`),
+      ...listOf(args, "--allowedTools"),
+      "mcp__browser__browser_navigate",
+    ]);
+    for (const tool of deepTools) assert.ok(mainTools.has(tool), `deep has ${tool}, which the main turn lacks`);
+  });
+
+  it("adds deep without changing the sandbox or sign-in denials", () => {
+    const args = agentArgs(request, "tools.json", SESSION, BOX);
+    assert.equal(agentsOf(args).deep?.model, "sonnet");
+    const settings = settingsOf(args);
+    assert.deepEqual(settings.sandbox, {
+      enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+      filesystem: { denyRead: ["/data/claude"] },
+      credentials: { envVars: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].map((name) => ({ name, mode: "deny" })) },
+    });
+    assert.deepEqual(settings.permissions.deny, ["Read(//data/claude/**)", "Edit(//data/claude/**)"]);
+  });
+
+  it("tells the main agent what stays with it and what goes to deep", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "box-deep-instructions-"));
+    const capture = join(dir, "input.jsonl");
+    const box = { workspace: join(dir, "home", "work"), home: join(dir, "home"), configDir: join(dir, "config") };
+    const script = "let s='';process.stdin.on('data',c=>s+=c).on('end',()=>{require('node:fs').writeFileSync(process.argv[1],s);console.log(JSON.stringify({type:'result',is_error:false,result:'ok'}))})";
+    const cli = [process.execPath, "-e", script, capture, "--"] as const;
+    const reply = await agentTurn(cli, request, undefined, box.configDir, box);
+    assert.equal(reply.status, 200);
+    const input = JSON.parse(readFileSync(capture, "utf8").trim().split("\n")[0]);
+    assert.match(input.message.content, /Chat, quick facts and reminders stay with you; hand hard work to deep and pass its answer on in your own short words\./);
   });
 
   it("keeps the box's tools off for a one-off turn and where the sandbox can't start", () => {
@@ -119,7 +184,7 @@ describe("the box's own tools", () => {
     }
     assert.ok(listOf(args, "--disallowedTools").includes("mcp__browser__browser_run_code_unsafe"));
     assert.deepEqual(settingsOf(args).hooks.PreToolUse[0].matcher.split("|"), ["WebSearch", "WebFetch", "mcp__browser__browser_navigate"]);
-    assert.deepEqual(listOf(args, "--tools"), ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"]);
+    assert.deepEqual(listOf(args, "--tools"), ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch", "Agent"]);
   });
 
   it("lets the browser open a public page and refuses private addresses and the person's private words", () => {

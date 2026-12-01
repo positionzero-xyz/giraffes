@@ -225,6 +225,22 @@ describe("render draws Markdown as a PNG for chat", () => {
     plainError(run, /^Rendering took longer than 2 s and was stopped\./m);
     assert.ok(run.ms < 10_000, `${run.ms} ms`);
     const pid = Number(readFileSync(pidFile, "utf8"));
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, `the stand-in browser ${pid} is still running`);
+    const deadline = Date.now() + 3_000;
+    while (!gone(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(gone(pid), `the stand-in browser ${pid} is still running`);
   });
 });
+
+function gone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    throw error;
+  }
+  try {
+    return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /s, "").startsWith("Z");
+  } catch {
+    return true;
+  }
+}

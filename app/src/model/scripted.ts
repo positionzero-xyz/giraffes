@@ -1,5 +1,5 @@
 import { DEV_URL_SCRIPTED } from "../access/access";
-import { OUTPUTS } from "../agent/purposes";
+import { outputOf } from "../agent/purposes";
 import type { Connect, ModelClient, Usage, WireRequest, WireResult } from "./client";
 import type { CallPurpose } from "./routes";
 
@@ -37,7 +37,7 @@ export function scripted(steps: readonly ScriptStep[], opts: { readonly compacti
   async function play(step: ScriptStep, purpose: CallPurpose): Promise<WireResult> {
     switch (step.kind) {
       case "output": {
-        const parsed = purpose === "probe" ? null : OUTPUTS[purpose].safeParse(step.value);
+        const parsed = purpose === "probe" ? null : outputOf(purpose, true).safeParse(step.value);
         if (parsed && !parsed.success) throw new Error(`scripted output doesn't match the schema: ${parsed.error.message}`);
         return { kind: "reply", text: JSON.stringify(step.value), stop: "end", usage: { ...DEFAULT_USAGE, ...step.usage }, reportedMicro: null };
       }

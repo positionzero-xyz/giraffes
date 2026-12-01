@@ -13,6 +13,7 @@ type Classification = {
   chat?: string;
   secret?: string;
   privateConfig?: string;
+  providerData?: string;
   identity?: string;
   operational?: string;
   empty?: string;
@@ -27,6 +28,9 @@ const durable = {
   box_session: { chat: "memory reply_backfill", identity: "id", operational: "one seen_seq" },
   box_turn_month: { operational: "month turns" },
   checkout_session: { identity: "id event_key", operational: "created_at closed" },
+  connection: { identity: "id", privateConfig: "label settings", secret: "iv ciphertext", operational: "kind state revision" },
+  connection_item: { identity: "id account", providerData: "value", operational: "revision kind expires" },
+  connection_ticket: { secret: "nonce_hash", operational: "expires" },
   forget: {
     secret: "code reply_token reply_expires", identity: "op",
     operational: "one epoch opened_at cutoff_at cutoff_seq completed_at phase listed deleted retry_at attempts notice_at notices held_told_at receipt quote_rewrites_before",

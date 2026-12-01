@@ -261,6 +261,7 @@ export type Choice =
   | { readonly kind: "accept"; readonly proposal: ProposalId }
   | { readonly kind: "consent"; readonly version: typeof CONSENT_VERSION; readonly invite?: InviteCode }
   | { readonly kind: "backup"; readonly revision: number | null }
+  | { readonly kind: "connection_write"; readonly approval: string }
   | { readonly kind: "erase" | "start"; readonly challenge: string };
 
 type InboundChoice = Choice | { readonly kind: "obsolete_consent" };
@@ -281,6 +282,8 @@ export function choiceToken(c: Choice): string {
       return `c${CONSENT_VERSION}`;
     case "backup":
       return c.revision === null ? "b" : `b:${c.revision}`;
+    case "connection_write":
+      return `w:${c.approval}`;
     case "erase":
       return `${c.kind}:${c.challenge}`;
     case "start":
@@ -289,6 +292,8 @@ export function choiceToken(c: Choice): string {
 }
 
 export function parseChoice(token: string): Choice | null {
+  const write = /^w:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(token);
+  if (write) return { kind: "connection_write", approval: write[1] };
   const account = /^(erase|s\d+):([a-f0-9]{32})$/.exec(token);
   if (account && account[1] !== "erase" && account[1] !== `s${CONSENT_VERSION}`) return null;
   if (account) return { kind: account[1] === "erase" ? "erase" : "start", challenge: account[2] };

@@ -16,6 +16,11 @@ export interface Env {
 
   KEY_SECRET?: string;
   KEY_SECRET_PREVIOUS?: string;
+  CONNECTED_ACCOUNTS?: string;
+  GOOGLE_ACCOUNTS_CLIENT_ID?: string;
+  GOOGLE_ACCOUNTS_CLIENT_SECRET?: string;
+  MICROSOFT_ACCOUNTS_CLIENT_ID?: string;
+  MICROSOFT_ACCOUNTS_CLIENT_SECRET?: string;
   REMOVAL_MARK_SECRET?: string;
   OWN_KEY_CAP_USD?: string;
   INCLUDED?: string;

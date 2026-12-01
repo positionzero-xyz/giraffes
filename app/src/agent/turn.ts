@@ -71,6 +71,8 @@ import {
 import type { AdmissionCommit } from "./admission";
 import { FORGET_TEXT } from "./forget-text";
 import { checkCorrection, correctText, interpolated, joinTracked, tracked, type Correction, type CorrectionSpan, type TrackedText } from "./correct";
+import { ConnectionReadSchema } from "../connectors/read";
+import { ConnectionWriteSchema } from "../connectors/write";
 import { prepareWatch, StartWatch, WATCH, WATCH_COPY, type WatchDraft } from "./page-watch";
 
 export const TURN = {
@@ -109,7 +111,7 @@ const Slug = z.string().regex(WAKEUP_KEY_PATTERN);
 const atMost = (n: number) => `At most ${n} characters.`;
 const atMostBytes = (n: number) => `At most ${n} bytes of UTF-8: about ${n} English or ${Math.floor(n / 3)} Thai characters.`;
 
-const ActionSchema = z.discriminatedUnion("type", [
+const StandardActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("send"), text: z.string().min(1).describe(atMost(TURN.maxTurnTextChars)) }),
   StartWatch,
   z.object({
@@ -149,6 +151,12 @@ const ActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("dont_remember") }),
 ]);
 
+const ActionSchema = z.discriminatedUnion("type", [
+  ...StandardActionSchema.options,
+  ConnectionReadSchema,
+  ConnectionWriteSchema,
+]);
+
 const TaskOpSchema = z.object({
   op: z.enum(["open", "propose", "close"]),
   ref: Slug,
@@ -169,6 +177,8 @@ const AGENT_ACTIONS: Readonly<Partial<Record<z.infer<typeof ActionSchema>["type"
   forget: "The person asked you to forget, delete or stop remembering something. Code then tells them how to choose what goes; nothing else you do this turn is kept.",
   dont_remember:
     "The person asked you not to remember or save what they say now. You can respond now. Code leaves their message and your reply out of future conversations.",
+  read_connection: "Ask Giraffe to read a connected account now and answer this message with the result. Return no other actions.",
+  write_connection: "Propose an exact mail or calendar write for the person to approve. Return no other actions.",
 };
 
 export type AgentTool = { readonly name: string; readonly description: string; readonly inputSchema: JsonSchema };
@@ -235,7 +245,7 @@ function refusedLabel(name: string, input: Record<string, unknown>, key: WakeupK
 }
 
 export const TurnOutputSchema = z.object({
-  actions: z.array(ActionSchema).describe(`At most ${TURN.maxActions} actions.`),
+  actions: z.array(StandardActionSchema).describe(`At most ${TURN.maxActions} actions.`),
   lateNotice: z.string().describe(atMost(TURN.maxLateNoticeChars)).nullish(),
   options: z
     .array(z.string())
@@ -244,7 +254,8 @@ export const TurnOutputSchema = z.object({
   tasks: z.array(TaskOpSchema).describe(`At most ${TASKS.maxOps}. Use [] when the turn is chat or a reminder.`),
   about: z.string().describe('The ref of the open task your messages this turn are about, or "".'),
 });
-export const BoxTurnOutputSchema = TurnOutputSchema.extend({ refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
+export const ConnectedTurnOutputSchema = TurnOutputSchema.extend({ actions: z.array(ActionSchema).describe(`At most ${TURN.maxActions} actions.`) });
+export const BoxTurnOutputSchema = ConnectedTurnOutputSchema.extend({ refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
 export type TurnOutput = z.infer<typeof BoxTurnOutputSchema>;
 
 export type InboxItem = {
@@ -410,14 +421,16 @@ const MEMORY_CUT_TO = { keep: TURN.summaryShownBytes, trim: bytesOf(noteLine("")
  * The turn prompt as sections. A smaller route's budget first cuts long memory down to its old byte caps, then drops
  * the conversation, then notes.
  */
-export function renderUser(view: TurnView): PromptParts {
+export function renderUser(view: TurnView, connectionContext?: string): PromptParts {
   const conversation = conversationLines(view.recent, view.tz);
+  const ahead = lookAhead(view);
   return {
     sections: [
       nowSection(view),
       { title: "Memory", keep: [view.summary || "(nothing yet)"], cutTo: MEMORY_CUT_TO, trim: view.notes.map(noteLine), dropRank: 2 },
-      ...lookAhead(view),
+      ...(connectionContext ? ahead.map((s) => ({ ...s, keep: [], trim: s.keep, dropRank: 3 })) : ahead),
       conversation.length ? { title: "Conversation", keep: [], trim: conversation, dropRank: 1, history: true } : keep("Conversation", ["(no earlier messages)"]),
+      ...(connectionContext ? [keep("Connected accounts", [connectionContext])] : []),
       newSection(view, true),
     ],
   };
@@ -462,6 +475,7 @@ export function renderBoxTurn(
   held: BoxSession | null,
   facts: string,
   overflow?: { readonly unseen: readonly SeqTurn[]; readonly fresh: readonly SeqTurn[] },
+  connectionContext?: string,
 ): BoxTurnPrompt {
   const body = boxMemory(view.summary, view.notes);
   const memory = body ? `${MEMORY_HEADING}${body}` : "";
@@ -478,7 +492,8 @@ export function renderBoxTurn(
   const session = held?.id ?? null;
   const update = session !== null && memory !== held?.memory ? [keep("Memory (replaces the memory you had)", [body || "(empty)"])] : [];
   const parts = (rows: readonly SeqTurn[], extra: readonly PromptSection[], sentThrough: number): BoxPrompt => ({
-    sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows), newSection(view, false, hasFiles(view.batch))],
+    sections: [nowSection(view), ...extra, ...lookAhead(view), ...conversation(rows),
+      ...(connectionContext ? [keep("Connected accounts", [connectionContext])] : []), newSection(view, false, hasFiles(view.batch))],
     sentThrough,
     ...(overflow ? { historySeqs: rows.map((r) => r.seq) } : {}),
   });
@@ -897,6 +912,8 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
       case "set_locale":
       case "forget":
       case "dont_remember":
+      case "read_connection":
+      case "write_connection":
         break;
       default:
         assertNever(a);

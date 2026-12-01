@@ -2,7 +2,10 @@ import { diagnostic } from "./diagnostics";
 import { z } from "zod";
 import chatPage from "../dev/chat.html";
 import keyPage from "./access/page.html";
+import accountsPage from "./connectors/page.html";
 import { readTicket } from "./access/key";
+import { ConnectionChange, ConnectionForm, connectionTicketSecrets } from "./connectors/connections";
+import { newBrowserBinding, oauthConfig, OAuthKind, OAuthProvider, oauthTicketSecrets, oauthVerifier } from "./connectors/oauth";
 import type { KeysConfig } from "./access/access";
 import { EXPORT_PATH } from "./agent/export";
 import { withoutSecrets } from "./agent/inbound";
@@ -88,6 +91,14 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
   if (config.keys.on && url.pathname === "/key") {
     if (req.method === "GET") return new Response(KEY_PAGE, { headers: KEY_PAGE_HEADERS });
     if (req.method === "POST") return keyForm(req, env, config.keys);
+  }
+
+  if (env.CONNECTED_ACCOUNTS === "1" && config.keys.on && url.pathname === "/accounts") {
+    if (req.method === "GET") return new Response(accountsPage, { headers: KEY_PAGE_HEADERS });
+    if (req.method === "POST") return accountForm(req, env, config.keys);
+  }
+  if (env.CONNECTED_ACCOUNTS === "1" && config.keys.on && req.method === "GET" && url.pathname.startsWith("/accounts/oauth/")) {
+    return accountOAuthCallback(req, url, env, config.keys);
   }
 
   if (req.method === "GET" && url.pathname === "/privacy") return new Response(privacyPage(config.privacy), { headers: { "content-type": "text/html; charset=utf-8" } });
@@ -191,6 +202,71 @@ async function keyForm(req: Request, env: Env, keys: Extract<KeysConfig, { on: t
   const { ticket: _, ...fields } = form.data;
   const result = await env.AGENT.get(env.AGENT.idFromString(ticket.doId)).connectKey(ticket.nonceHash, fields);
   return Response.json(result, { status: result.ok ? 200 : 422 });
+}
+
+const AccountForm = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("list"), ticket: z.string().max(300) }),
+  z.strictObject({ kind: z.literal("add"), ticket: z.string().max(300), form: ConnectionForm }),
+  z.strictObject({ kind: z.literal("change"), ticket: z.string().max(300), id: z.uuid(), change: ConnectionChange }),
+  z.strictObject({ kind: z.literal("oauth"), ticket: z.string().max(300), provider: OAuthProvider, accountKind: OAuthKind }),
+]);
+
+const oauthCookie = "__Secure-giraffe-oauth";
+const cookie = (value: string, seconds: number) => `${oauthCookie}=${value}; Max-Age=${seconds}; Path=/accounts/oauth; HttpOnly; Secure; SameSite=Lax`;
+
+async function accountForm(req: Request, env: Env, keys: Extract<KeysConfig, { on: true }>): Promise<Response> {
+  const respond = (value: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(value, {
+    status, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", ...headers },
+  });
+  const bytes = await boundedRequestBody(req, 6000);
+  if (bytes === null) return respond({ ok: false }, 413);
+  let raw: unknown;
+  try { raw = JSON.parse(new TextDecoder().decode(bytes)); } catch { return respond({ ok: false }, 400); }
+  const body = AccountForm.safeParse(raw);
+  if (!body.success) return respond({ ok: false }, 400);
+  const ticket = await readTicket(connectionTicketSecrets(keys.secrets), body.data.ticket, Date.now() as EpochMs);
+  if (!ticket) return respond({ ok: false }, 401);
+  const stub = env.AGENT.get(env.AGENT.idFromString(ticket.doId));
+  if (body.data.kind === "list") {
+    const accounts = await stub.connectedAccounts(ticket.nonceHash);
+    const oauth = OAuthProvider.options.flatMap((provider) => OAuthKind.options.flatMap((accountKind) =>
+      oauthConfig(env, keys.publicUrl, provider, accountKind) ? [{ provider, accountKind }] : []));
+    return accounts === null ? respond({ ok: false }, 401) : respond({ ok: true, accounts, oauth });
+  }
+  if (body.data.kind === "oauth") {
+    const browser = newBrowserBinding();
+    const url = await stub.startAccountOAuth(ticket.nonceHash, body.data.provider, body.data.accountKind, browser);
+    return url ? respond({ ok: true, url }, 200, { "set-cookie": cookie(browser, 15 * 60) }) : respond({ ok: false }, 422);
+  }
+  const ok = body.data.kind === "add"
+    ? await stub.connectAccount(ticket.nonceHash, body.data.form)
+    : await stub.changeConnectedAccount(ticket.nonceHash, body.data.id, body.data.change);
+  return respond({ ok }, ok ? 200 : 422);
+}
+
+async function accountOAuthCallback(req: Request, url: URL, env: Env, keys: Extract<KeysConfig, { on: true }>): Promise<Response> {
+  const completion = url.pathname === "/accounts/oauth/complete";
+  if (completion) {
+    const ok = url.searchParams.get("saved") === "1";
+    const page = ok ? "<p>Account connected. You can return to chat.</p>" : "<p>Could not connect. Open a fresh link from chat and try again.</p>";
+    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Mail and calendar</title>${page}</html>`, { headers: KEY_PAGE_HEADERS });
+  }
+  const parts = /^\/accounts\/oauth\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+  const provider = OAuthProvider.safeParse(parts?.[1]);
+  const kind = OAuthKind.safeParse(parts?.[2]);
+  const browser = req.headers.get("cookie")?.match(/(?:^|;\s*)__Secure-giraffe-oauth=([A-Za-z0-9_-]{32})(?:;|$)/)?.[1];
+  const state = url.searchParams.get("state");
+  const code = url.searchParams.get("code");
+  let saved = false;
+  if (provider.success && kind.success && browser && state && code && code.length <= 4096 && !url.searchParams.has("error")) {
+    const ticket = await readTicket(oauthTicketSecrets(keys.secrets, provider.data, kind.data, browser), state, Date.now() as EpochMs);
+    if (ticket) {
+      const stub = env.AGENT.get(env.AGENT.idFromString(ticket.doId));
+      saved = await stub.finishAccountOAuth(ticket.nonceHash, provider.data, kind.data, code, await oauthVerifier(state, browser));
+    }
+  }
+  return new Response(null, { status: 303, headers: { location: `/accounts/oauth/complete?saved=${saved ? 1 : 0}`,
+    "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": cookie("", 0) } });
 }
 
 export function agentStub(env: Env, key: AgentKey) {

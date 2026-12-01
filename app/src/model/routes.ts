@@ -1,12 +1,12 @@
 import { HAIKU_5_5, modelOf, PROVIDER_IDS, PROVIDERS, type ModelRef, type ProviderId, type RateCard } from "./providers";
 
-export const PURPOSES = ["turn", "compaction"] as const;
+export const PURPOSES = ["turn", "compaction", "planning"] as const;
 export type Purpose = (typeof PURPOSES)[number];
 /** A connect probe is a call of its own, logged and charged like the others. */
 export type CallPurpose = Purpose | "probe";
 export type Effort = "low" | "medium" | "high";
 
-export const OUTPUT_TOKENS: Readonly<Record<CallPurpose, number>> = { turn: 18_000, compaction: 12_500, probe: 64 };
+export const OUTPUT_TOKENS: Readonly<Record<CallPurpose, number>> = { turn: 18_000, compaction: 12_500, planning: 1_000, probe: 64 };
 /** The most prompt bytes any route takes, before its card's own limits. */
 export const PROMPT_CEILING_BYTES = 80_000;
 /** Framing plus the injected schema. */
@@ -77,6 +77,7 @@ export function routeFor(source: Source, purpose: CallPurpose): Route {
 export const PROMPT_FLOOR_BYTES: Readonly<Record<Purpose, number>> = {
   turn: floor("turn"),
   compaction: floor("compaction"),
+  planning: floor("planning"),
 };
 
 function floor(purpose: Purpose): number {

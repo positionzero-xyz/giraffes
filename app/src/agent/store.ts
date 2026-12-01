@@ -23,6 +23,7 @@ import type {
   WriteReconciliation,
 } from "../action/writes";
 import type { BoxHostKind } from "../box/host";
+import { CONNECTED_CHECKINS } from "../connectors/connections";
 import { dueAt, type Box, type BoxState, type ReclaimReason } from "../box/machine";
 import { commandOf } from "./commands";
 import { buildExport, type ExportFile } from "./export";
@@ -575,6 +576,7 @@ function button(choice: string | null, language: Language, epoch: ForgetEpoch): 
   const c = choice === null ? null : parseChoice(choice);
   if (c === null || choice === null) return {};
   const t = NOTICES[language];
+  if (c.kind === "connection_write") return { button: { label: language === "th" ? "ยืนยัน" : "Approve", data: buttonData(choice, epoch) } };
   return { button: { label: c.kind === "accept" ? t.acceptButton : c.kind === "consent" ? t.consentButton : t.backupButton, data: buttonData(choice, epoch) } };
 }
 
@@ -1003,6 +1005,10 @@ export class AgentStore {
       if (this.admission().state === "removed") return;
       this.writeAdmission({ next: { state: "removed", at: now }, change: "removed", ensureCheckin: null, trialEndsAt: null }, now);
       this.sql.exec("DELETE FROM key_ticket");
+      this.sql.exec("DELETE FROM connection_ticket");
+      this.sql.exec("DELETE FROM connection_item");
+      this.sql.exec("DELETE FROM connection");
+      this.storage.kv.delete(CONNECTED_CHECKINS);
       this.sql.exec("DELETE FROM page_watch");
       const agent = this.agent()?.key;
       const unasked = this.sql
@@ -1204,10 +1210,13 @@ export class AgentStore {
    * Saves a turn only while its batch is still claimed: a forget that began during the turn closed the batch's rows, so
    * the turn's result is dropped whole. False when it was.
    */
-  commitTurn(commit: TurnCommit, logs: readonly LogRow[], now: EpochMs, box: Box | null = null, boxSeen: BoxSessionSeen | null = null): boolean {
+  commitTurn(commit: TurnCommit, logs: readonly LogRow[], now: EpochMs, box: Box | null = null, boxSeen: BoxSessionSeen | null = null,
+    draft?: { readonly write: NewOutsideWrite; readonly approval: NewOutsideApproval }): boolean {
     const [firstKey] = commit.batchKeys;
     return this.tx(() => {
       if (!this.stillClaimed(commit.batchKeys)) return false;
+      const proposed = draft ? this.putOutsideWrite(draft.write, draft.approval) : null;
+      if (proposed && (proposed.kind === "stale" || proposed.kind === "conflict" || proposed.approval === null)) return false;
       const privateMessages = commit.transient ? this.sql.exec<{ at: number; id: string | null }>(
         `SELECT received_at AS at, json_extract(payload, '$.messageId') AS id
          FROM inbox WHERE kind = 'message' AND event_key IN (SELECT value FROM json_each(?))`, JSON.stringify(commit.batchKeys),
@@ -1301,7 +1310,9 @@ export class AgentStore {
       }
       if (commit.outbound) {
         const o = commit.outbound;
-        const choice = o.choice === "accept_pending" ? tasks.proposal : o.choice === "consent" ? choiceToken({ kind: "consent", version: CONSENT_VERSION }) : null;
+        const choice = proposed?.approval ? choiceToken({ kind: "connection_write", approval: proposed.approval.id })
+          : o.choice === "accept_pending" ? tasks.proposal
+          : o.choice === "consent" ? choiceToken({ kind: "consent", version: CONSENT_VERSION }) : null;
         const options = choice === null ? o.options : null;
         this.insertOutbox(outboxId, firstKey, { ...o, taskId: o.link && tasks.resolve(o.link), choice, options }, now, { transient: commit.transient });
       }
@@ -2812,6 +2823,23 @@ export class AgentStore {
       if (consumed === 0) return { kind: "used" };
       this.sql.exec("UPDATE outside_write SET status = 'ready', updated_at = ? WHERE id = ? AND status = 'approval_pending'", now, writeId);
       return { kind: "consumed" };
+    });
+  }
+
+  releaseConnectedWrite(token: string, actor: AgentKey, now: EpochMs, epoch: ForgetEpoch): OutsideWrite | null {
+    return this.tx(() => {
+      const approval = this.sql.exec<{ id: OutsideApprovalId }>(
+        "SELECT id FROM outside_approval WHERE id = ? AND owner_key = ?", token, actor,
+      ).toArray()[0];
+      if (!approval || this.forget().op !== null || this.forget().epoch !== epoch) return null;
+      const row = this.outsideApproval(approval.id);
+      if (!row) return null;
+      const write = this.outsideWrite(row.writeId);
+      if (!write || write.provider !== "connected_account" || write.epoch !== epoch) return null;
+      if (row.status === "consumed") return write;
+      const decision = this.decideOutsideApproval(row.id, actor, "approve", now);
+      if (decision.kind !== "approved" && decision.kind !== "already_approved") return null;
+      return this.consumeOutsideApproval(row.id, write.id, now).kind === "consumed" ? this.outsideWrite(write.id) : null;
     });
   }
 

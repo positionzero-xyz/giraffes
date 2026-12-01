@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mail and calendar</title>
+<style>
+  body { font: 1rem/1.55 system-ui, sans-serif; margin: 2rem auto; max-width: 31rem; padding: 0 1rem; }
+  form, fieldset { display: grid; gap: .75rem; }
+  label { display: grid; gap: .15rem; }
+  input, select, button { padding: .55rem; font: inherit; }
+  ul { padding: 0; list-style: none; }
+  li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .75rem; }
+  li span { flex: 1 1 11rem; }
+  [hidden] { display: none; }
+</style>
+<main>
+  <h1 id="title">Mail and calendar</h1>
+  <ul id="accounts"></ul>
+  <div id="sign-in"></div>
+  <p id="status" role="status"></p>
+  <form id="connect" hidden>
+    <label><span id="account-label">Account label</span><input name="label" required maxlength="40" autocomplete="off"></label>
+    <label><span id="account-kind">Account type</span>
+      <select name="kind"><option value="calendar">CalDAV</option><option value="mail">IMAP and SMTP</option></select>
+    </label>
+    <label><span id="account-username">Username</span><input name="username" required maxlength="320" autocomplete="username"></label>
+    <label><span id="account-password">Password or app password</span><input name="password" type="password" required autocomplete="off" maxlength="1024"></label>
+    <label id="calendar"><span>CalDAV URL</span><input name="caldav" type="url" maxlength="500" required></label>
+    <fieldset id="mail" hidden disabled>
+      <legend>IMAP</legend>
+      <label><span>IMAP host</span><input name="imapHost" required></label>
+      <label><span>IMAP port</span><input name="imapPort" type="number" value="993" min="1" max="65535" required></label>
+      <label><span>IMAP TLS</span><select name="imapTls"><option value="implicit">TLS</option><option value="starttls">STARTTLS</option></select></label>
+      <label><span>SMTP host</span><input name="smtpHost"></label>
+      <label><span>SMTP port</span><input name="smtpPort" type="number" value="465" min="1" max="65535"></label>
+      <label><span>SMTP TLS</span><select name="smtpTls"><option value="implicit">TLS</option><option value="starttls">STARTTLS</option></select></label>
+      <label><span>SMTP username</span><input name="smtpUser"></label>
+      <label><span>From address</span><input name="from" type="email"></label>
+    </fieldset>
+    <button id="save">Add account</button>
+  </form>
+</main>
+<script>
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const ticket = fragment.get("t");
+  const thai = fragment.get("l") === "th";
+  history.replaceState(null, "", location.pathname);
+  document.documentElement.lang = thai ? "th" : "en";
+  const byId = (id) => document.getElementById(id);
+  const form = byId("connect");
+  const field = (name) => form.elements.namedItem(name);
+  const status = byId("status");
+  const done = thai ? "บันทึกแล้วค่ะ กลับไปที่แชตได้เลย" : "Saved. You can return to chat.";
+  const failure = thai ? "บันทึกไม่ได้ค่ะ เปิดลิงก์ใหม่จากแชตแล้วลองอีกครั้ง" : "Could not save. Open a fresh link from chat and try again.";
+  if (thai) {
+    byId("title").textContent = "อีเมลและปฏิทิน";
+    byId("account-label").textContent = "ชื่อบัญชี";
+    byId("account-kind").textContent = "ประเภทบัญชี";
+    byId("account-username").textContent = "ชื่อผู้ใช้";
+    byId("account-password").textContent = "รหัสผ่านหรือรหัสผ่านแอป";
+    byId("save").textContent = "เพิ่มบัญชี";
+  }
+  const request = async (body) => {
+    const response = await fetch(location.pathname, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...body, ticket }), cache: "no-store",
+    });
+    if (!response.ok) throw new Error("Request failed");
+    return response.json();
+  };
+  const setBusy = (busy) => document.querySelectorAll("button").forEach((button) => { button.disabled = busy; });
+  const change = async (body) => {
+    setBusy(true);
+    try {
+      await request(body);
+      form.hidden = true;
+      byId("accounts").replaceChildren();
+      status.textContent = done;
+    } catch {
+      status.textContent = failure;
+    } finally {
+      field("password").value = "";
+      setBusy(false);
+    }
+  };
+  field("kind").addEventListener("change", () => {
+    const mail = field("kind").value === "mail";
+    byId("mail").hidden = byId("mail").disabled = !mail;
+    byId("calendar").hidden = field("caldav").disabled = mail;
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const read = (name) => field(name).value;
+    const username = read("username");
+    const kind = read("kind");
+    const settings = kind === "calendar" ? { kind, username, url: read("caldav") } : {
+      kind, username,
+      imap: { host: read("imapHost"), port: Number(read("imapPort")), tls: read("imapTls") },
+      submission: read("smtpHost") ? {
+        host: read("smtpHost"), port: Number(read("smtpPort")), tls: read("smtpTls"),
+        username: read("smtpUser") || username, from: read("from"),
+      } : null,
+    };
+    void change({ kind: "add", form: { label: read("label"), password: read("password"), settings } });
+  });
+  const load = async () => {
+    try {
+      if (!ticket) throw new Error("Missing link");
+      const { accounts, oauth } = await request({ kind: "list" });
+      for (const { provider, accountKind } of oauth) {
+        const button = document.createElement("button");
+        const service = provider === "google" ? (accountKind === "mail" ? "Gmail" : "Google Calendar")
+          : (accountKind === "mail" ? "Outlook" : "Outlook Calendar");
+        button.textContent = thai ? "เชื่อมต่อ " + service : "Connect " + service;
+        button.onclick = async () => {
+          setBusy(true);
+          try {
+            const result = await request({ kind: "oauth", provider, accountKind });
+            location.assign(result.url);
+          } catch {
+            status.textContent = failure;
+            setBusy(false);
+          }
+        };
+        byId("sign-in").append(button);
+      }
+      for (const account of accounts) {
+        const row = document.createElement("li");
+        const label = document.createElement("span");
+        const paused = account.state === "paused";
+        label.textContent = account.label + (paused ? (thai ? " (พักอยู่)" : " (paused)") : "");
+        row.append(label);
+        for (const [action, copy] of [
+          paused ? ["resume", thai ? "เปิดอีกครั้ง" : "Resume"] : ["pause", thai ? "พัก" : "Pause"],
+          ["revoke", thai ? "ยกเลิกการเชื่อมต่อ" : "Disconnect"],
+        ]) {
+          const button = document.createElement("button");
+          button.textContent = copy;
+          button.onclick = () => void change({ kind: "change", id: account.id, change: action });
+          row.append(button);
+        }
+        byId("accounts").append(row);
+      }
+      form.hidden = false;
+    } catch {
+      status.textContent = failure;
+    }
+  };
+  void load();
+</script>

@@ -102,6 +102,7 @@ export type CallRecord = {
   readonly lane: Lane["kind"];
   readonly model: ModelRef;
   readonly costMicro: MicroUsd;
+  readonly keyRevision?: StoredKey["revision"];
   readonly box?: { readonly session: string | null; readonly sentThrough: number };
 };
 
@@ -164,7 +165,10 @@ export type CallRequest<P extends Purpose> = {
   readonly plan: Plan;
   /** Checked before each lane and before each request a lane sends. */
   readonly claim: Claim;
-} & (P extends "turn" ? { readonly box: BoxTurnPrompt; readonly files?: readonly TurnFile[] } : { readonly box?: never; readonly files?: never });
+} & (P extends "turn"
+  ? { readonly box: BoxTurnPrompt; readonly files?: readonly TurnFile[]; readonly readConnection?: true }
+  : { readonly box?: never; readonly files?: never; readonly readConnection?: never })
+  & (P extends "planning" ? { readonly continueFrom: CallRecord } : { readonly continueFrom?: never });
 
 type Next = {
   readonly kind: "next";
@@ -205,8 +209,8 @@ function probeError(a: Attempt<unknown> | null): ProbeError {
 }
 
 /** What a route takes for the user prompt: its budget less the system prompt and, in loose mode, the inlined schema. */
-function userBudget(route: Route, mode: SchemaMode, purpose: Purpose, system: string): number {
-  const schemaBytes = mode === "loose" ? bytesOf(looseUser("", jsonSchemaOf(OUTPUTS[purpose]))) : 0;
+function userBudget(route: Route, mode: SchemaMode, purpose: Purpose, system: string, connected?: boolean): number {
+  const schemaBytes = mode === "loose" ? bytesOf(looseUser("", jsonSchemaOf(outputOf(purpose, connected)))) : 0;
   return route.promptBytes - bytesOf(system) - schemaBytes;
 }
 
@@ -268,6 +272,9 @@ export class ModelAccess {
     let unreadable = false;
     for (const lane of access.lanes) {
       if (!req.claim.live()) return FENCED;
+      if (req.continueFrom && (lane.kind !== req.continueFrom.lane ||
+        this.#routeOf(lane, req.purpose).route.ref !== req.continueFrom.model ||
+        (lane.kind === "key" && lane.key.revision !== req.continueFrom.keyRevision))) continue;
       // Only the box reads files; any other lane would answer a stand-in for them.
       if ((req.files?.length ?? 0) > 0 && lane.kind !== "box") {
         unreadable = true;
@@ -306,7 +313,7 @@ export class ModelAccess {
   }
 
   /** What the first lane would need to drop to fit the turn. */
-  turnFit(req: { readonly system: string; readonly prompt: PromptParts; readonly box: BoxTurnPrompt; readonly plan: Plan }): "whole" | "history" | "memory" {
+  turnFit(req: { readonly system: string; readonly prompt: PromptParts; readonly box: BoxTurnPrompt; readonly plan: Plan; readonly readConnection: boolean }): "whole" | "history" | "memory" {
     const [lane] = this.#access(req.plan).lanes;
     if (!lane) return "whole";
     const { route, mode } = this.#routeOf(lane, "turn");
@@ -315,7 +322,7 @@ export class ModelAccess {
       const prompt = req.box.session === null ? req.box.fresh : req.box.turn;
       return bytesOf(renderPrompt(prompt)) <= budget ? "whole" : "history";
     }
-    const budget = userBudget(route, mode, "turn", req.system);
+    const budget = userBudget(route, mode, "turn", req.system, req.readConnection);
     const fitted = fitSections(req.prompt, budget);
     if (bytesOf(fitted.text) > budget) return "history";
     if (fitted.nonHistoryCut > 0) return "memory";
@@ -387,7 +394,7 @@ export class ModelAccess {
 
   /** Null: even with every trimmable line dropped, the prompt doesn't fit the route. */
   #fit(route: Route, mode: SchemaMode, req: CallRequest<Purpose>): { readonly user: string; readonly historyCut: number } | null {
-    const budget = userBudget(route, mode, req.purpose, req.system);
+    const budget = userBudget(route, mode, req.purpose, req.system, req.readConnection);
     const fitted = fitSections(req.prompt, budget, mode === "loose" ? REPAIR_ROOM_BYTES : 0);
     return bytesOf(fitted.text) <= budget ? { user: fitted.text, historyCut: fitted.historyCut } : null;
   }
@@ -417,7 +424,8 @@ export class ModelAccess {
     const turn = box.turn === box.fresh ? fresh : this.#fit(route, "strict", { ...req, system: append, prompt: box.turn });
     if (turn === null || fresh === null) return { kind: "next", tooLong: true };
     const files = req.files ?? [];
-    const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools: AGENT_TOOLS, ...(box.web ? { web: box.web } : {}), ...(files.length > 0 ? { files } : {}) }, req.claim);
+    const tools = req.readConnection ? AGENT_TOOLS : AGENT_TOOLS.filter((tool) => !tool.name.endsWith("_connection"));
+    const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools, ...(box.web ? { web: box.web } : {}), ...(files.length > 0 ? { files } : {}) }, req.claim);
     if (answer.kind === "fenced") return answer;
     if (answer.kind === "no_files") return { kind: "next", unreadable: true };
     if (answer.kind === "moved_on") return { kind: "next", transient: answer.transient, told: answer.told };
@@ -469,12 +477,12 @@ export class ModelAccess {
     if (fitted === null) return { kind: "next", tooLong: true };
     const client = this.deps.connect(endpointOf(k, opened.key, await sessionOf(agent)));
     const meter = this.#meter("byok", k.capMicro, "key");
-    const out = await runParse(client, { route, mode: k.mode, system: req.system, user: fitted.user, schema: outputOf(req.purpose) }, meter, req.claim.live);
+    const out = await runParse(client, { route, mode: k.mode, system: req.system, user: fitted.user, schema: outputOf(req.purpose, req.readConnection) }, meter, req.claim.live);
     if (out.fenced) return FENCED;
     const last = out.last;
     if (last?.kind === "fault") return this.#rested(k, last.fault, last.retryAfterMs, last.fault === "rate", req.claim);
     if (last?.kind === "ok" || last?.kind === "invalid" || last?.kind === "refused_by_model") store.keyHealthy(k.revision);
-    return this.#outcome(out, route, "key", "byok", meter.spent, fitted.historyCut > 0);
+    return this.#outcome(out, route, "key", "byok", meter.spent, fitted.historyCut > 0, k.revision);
   }
 
   async #included<P extends Purpose>(inc: IncludedOn, req: CallRequest<P>): Promise<LaneResult<P>> {
@@ -482,7 +490,7 @@ export class ModelAccess {
     const fitted = this.#fit(route, inc.mode, req);
     if (fitted === null) return { kind: "next", tooLong: true };
     const meter = this.#meter("included", inc.capMicro, "included");
-    const out = await runParse(this.deps.connect(inc.endpoint), { route, mode: inc.mode, system: req.system, user: fitted.user, schema: outputOf(req.purpose) }, meter, req.claim.live);
+    const out = await runParse(this.deps.connect(inc.endpoint), { route, mode: inc.mode, system: req.system, user: fitted.user, schema: outputOf(req.purpose, req.readConnection) }, meter, req.claim.live);
     if (out.fenced) return FENCED;
     const last = out.last;
     if (last?.kind === "fault") {
@@ -492,9 +500,9 @@ export class ModelAccess {
     return this.#outcome(out, route, "included", "included", meter.spent, fitted.historyCut > 0);
   }
 
-  #outcome<P extends Purpose>(out: Parsed<Output<P>>, route: Route, lane: Lane["kind"], scope: SpendScope, spent: () => MicroUsd, trimmed: boolean): LaneResult<P> {
+  #outcome<P extends Purpose>(out: Parsed<Output<P>>, route: Route, lane: Lane["kind"], scope: SpendScope, spent: () => MicroUsd, trimmed: boolean, keyRevision?: StoredKey["revision"]): LaneResult<P> {
     const last = out.last;
-    const call: CallRecord = { lane, model: route.ref, costMicro: spent() };
+    const call: CallRecord = { lane, model: route.ref, costMicro: spent(), ...(keyRevision === undefined ? {} : { keyRevision }) };
     if (last === null) return { kind: "next", overCap: scope };
     switch (last.kind) {
       case "ok":

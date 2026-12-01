@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { COMPACTION, CompactionOutputSchema, compactionCommit, planCompaction } from "../src/agent/compaction";
 import { productFacts } from "../src/agent/product-facts";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "../src/agent/prompt";
-import { OUTPUTS } from "../src/agent/purposes";
+import { OUTPUTS, outputOf } from "../src/agent/purposes";
 import { AgentStore } from "../src/agent/store";
 import { TASKS } from "../src/agent/tasks";
 import { memoryBlock, planTurn, renderBoxTurn, renderUser, TURN, type TurnView } from "../src/agent/turn";
@@ -161,6 +161,19 @@ describe("caps that guard a prompt budget", () => {
     const fitted = fitPrompt(renderUser(fullThai({ batch: { items: [message(said)] } })), turnBudget());
     expect(bytesOf(fitted)).toBeLessThanOrEqual(turnBudget());
     expect(fitted).toContain(said);
+  });
+
+  test("the smallest loose route keeps the connected account catalog and the person's request at full memory", () => {
+    const catalog = JSON.stringify(Array.from({ length: 20 }, (_, id) => ({
+      id: `00000000-0000-4000-8000-${String(id).padStart(12, "0")}`, label: THAI.repeat(40), kind: "calendar",
+    })));
+    const request = THAI.repeat(333);
+    const budget = ALIBABA.promptBytes - bytesOf(TURN_SYSTEM) - bytesOf(looseUser("", jsonSchemaOf(outputOf("turn", true))));
+    const prompt = fitPrompt(renderUser(fullThai({ batch: { items: [message(request)] } }), catalog), budget);
+    expect(bytesOf(prompt)).toBeLessThanOrEqual(budget);
+    expect(prompt).toContain(catalog);
+    expect(prompt).toContain(request);
+    expect(JSON.stringify(jsonSchemaOf(OUTPUTS.turn))).not.toContain("read_connection");
   });
 
   test("the box leaves room for a message when memory at its caps in Thai travels twice, with every kept section at its caps", () => {

@@ -201,7 +201,7 @@ describe("schema", () => {
       "enrollment.half": HALVES,
       "admission_log.change": ADMISSION_CHANGES,
       "turn_log.outcome": TURN_OUTCOMES,
-      "model_call.purpose": [...PURPOSES, "probe", "planning"],
+      "model_call.purpose": [...PURPOSES, "probe"],
       "model_call.status": MODEL_CALL_STATUSES,
       "model_call.backend": BACKENDS,
       "onboarding_event.route": ONBOARDING_ROUTES,

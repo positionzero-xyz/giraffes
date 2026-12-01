@@ -75,7 +75,7 @@ export const logSchema = z.discriminatedUnion("stream", [
     refusedForBudget: z.boolean(), costMicro: micro, historyTrimmed: z.boolean().optional(), attempts: integer, startedAt: at, finishedAt: at,
   }),
   z.object({
-    stream: z.literal("model_call"), ...identity, purpose: z.enum([...PURPOSES, "probe", "planning"]),
+    stream: z.literal("model_call"), ...identity, purpose: z.enum([...PURPOSES, "probe"]),
     backend: z.enum(BACKENDS).default("api"), status: z.enum(MODEL_CALL_STATUSES), estimateMicro: micro, costMicro: micro,
     inputTokens: integer, outputTokens: integer, cacheReadTokens: integer, cacheWriteTokens: integer, at,
   }),

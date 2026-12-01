@@ -17,6 +17,9 @@ export type Command =
   | { readonly kind: "claude_remove" }
   | { readonly kind: "key" }
   | { readonly kind: "key_remove" }
+  | { readonly kind: "connections" }
+  | { readonly kind: "connection_checkins"; readonly on: boolean }
+  | { readonly kind: "connection_change"; readonly change: "pause" | "resume" | "revoke"; readonly id: string }
   | { readonly kind: "key_cap"; readonly usd: number }
   | { readonly kind: "key_backup"; readonly on: boolean }
   | { readonly kind: "pasted_key" }
@@ -52,6 +55,9 @@ const KEY: ReadonlyMap<string, Command> = new Map<string, Command>([
   ["/claude remove", { kind: "claude_remove" }],
   [CHAT_COMMANDS.key, { kind: "key" }],
   ["/key remove", { kind: "key_remove" }],
+  ["/accounts", { kind: "connections" }],
+  ["/accounts checkins on", { kind: "connection_checkins", on: true }],
+  ["/accounts checkins off", { kind: "connection_checkins", on: false }],
   ["/key backup on", { kind: "key_backup", on: true }],
   ["/key backup off", { kind: "key_backup", on: false }],
   [CHAT_COMMANDS.memory, { kind: "memory" }],
@@ -74,6 +80,10 @@ export function commandOf(e: AgentEvent): Command | null {
   const text = trimmed.replace(/\s+/g, " ");
   if (/^(?:\/status|status|what's my status|whats my status|my status|สถานะ|เช็คสถานะ)\??$/i.test(text)) return { kind: "status" };
   const lower = text.toLowerCase();
+  const connection = lower.match(/^\/accounts (pause|resume|revoke) ([0-9a-f-]{36})$/);
+  if (connection && (connection[1] === "pause" || connection[1] === "resume" || connection[1] === "revoke")) {
+    return { kind: "connection_change", change: connection[1], id: connection[2] };
+  }
   if (lower === "/watch") return { kind: "watch_list" };
   if (lower.startsWith("/watch stop ")) {
     const key = parseWakeupKey(lower.slice("/watch stop ".length));

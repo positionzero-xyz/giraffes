@@ -40,7 +40,7 @@ import type { ActionRejection, LogRow, TurnOutcome } from "../ledger/ledger";
 import { NOTICES, type FixedNotice, type Notices } from "../notices";
 import { AGENT_SYSTEM } from "./prompt";
 import { bytesOf, fitPrompt, renderPrompt, type PromptParts, type PromptSection } from "../model/prompt";
-import type { JsonSchema } from "../model/client";
+import type { JsonSchema, RejectedAnswer } from "../model/client";
 import { BoxWebOutcome, type BoxWebPolicy } from "../box/client";
 import {
   admitReminder,
@@ -1219,7 +1219,9 @@ function planAdmissionTurn(view: TurnView, why: Extract<NoModelReason, { kind: "
  * What a turn's model call cost; its model_call rows were written when each attempt settled. `historyTrimmed`: some
  * turn not yet in the summary was left out of the prompt.
  */
-export type TurnCall = { readonly kind: "served"; readonly costMicro: MicroUsd; readonly historyTrimmed: boolean } | { readonly kind: "none" };
+export type TurnCall =
+  | { readonly kind: "served"; readonly costMicro: MicroUsd; readonly historyTrimmed: boolean; readonly rejection: RejectedAnswer | null }
+  | { readonly kind: "none" };
 
 export function logsForTurn(input: {
   readonly agent: AgentKey;

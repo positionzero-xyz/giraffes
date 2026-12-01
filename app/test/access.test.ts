@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { env, runInDurableObject } from "cloudflare:test";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { kidOf } from "../src/access/key";
 import type { Agent } from "../src/agent/agent";
 import { AgentStore, MESSAGE_QUIET_WINDOW_MS } from "../src/agent/store";
@@ -125,6 +125,79 @@ describe("a person's own key", () => {
     expect(JSON.stringify(snap)).not.toContain(KEY);
     expect(JSON.stringify(c.logs("model_call"))).not.toContain(KEY);
     expect(await doDump(c.agent)).not.toContain(KEY);
+  });
+
+  test("an invalid turn answer keeps the same notice and logs the failing field", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const badShape = JSON.stringify({ actions: [send("A complete answer the log must not repeat.")], tasks: [] });
+      const provider = fakeProvider([{ kind: "text", text: badShape }]);
+      const c = await devChat("rejected-invalid", { model: null, provider, at: "2099-11-04T10:00" });
+      await giveKey(c.agent);
+
+      await c.say("please answer", { id: "invalid-shape" });
+
+      expect(await c.received()).toEqual([NOTICE.failed]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith({
+        code: "model_answer_rejected",
+        turnId: `${c.agent}|dev:invalid-shape`,
+        reason: "invalid",
+        detail: "about",
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a refused turn answer keeps the same notice and logs the refusal", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const refusal = {
+        content: [{ type: "text", text: "" }],
+        stop_reason: "refusal",
+        usage: { input_tokens: 1000, output_tokens: 20 },
+      };
+      const provider = fakeProvider([{ kind: "raw", body: refusal }]);
+      const c = await devChat("rejected-refusal", { model: null, provider, at: "2099-11-04T10:00" });
+      await giveKey(c.agent);
+
+      await c.say("please answer", { id: "refused-answer" });
+
+      expect(await c.received()).toEqual([NOTICE.failed]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith({
+        code: "model_answer_rejected",
+        turnId: `${c.agent}|dev:refused-answer`,
+        reason: "refused",
+        detail: "stop_refusal",
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a rejected-answer log never carries the person's text or the raw answer", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const personMarker = "person phrase 8f3b that must stay out of the log";
+      const answerMarker = "raw answer phrase 91c2 that must stay out of the log";
+      const badShape = JSON.stringify({ actions: [send(answerMarker)], tasks: [] });
+      const provider = fakeProvider([{ kind: "text", text: badShape }]);
+      const c = await devChat("rejected-private", { model: null, provider, at: "2099-11-04T10:00" });
+      await giveKey(c.agent);
+
+      await c.say(personMarker, { id: "private-rejection" });
+
+      expect(await c.received()).toEqual([NOTICE.failed]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain("model_answer_rejected");
+      expect(logged).not.toContain(personMarker);
+      expect(logged).not.toContain(answerMarker);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("the dev lane never sits behind a person's own key", async () => {

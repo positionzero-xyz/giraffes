@@ -19,6 +19,7 @@ test.each(["main", "transient-only", "correction"] as const)("keeps data when up
   await runInDurableObject(stub, (_, { storage }) => {
     const { sql } = storage;
     rewindQuoteRewrites(sql);
+    sql.exec("DROP TABLE connection_item; DROP TABLE connection_ticket; DROP TABLE connection");
     const firstMain = MIGRATIONS.findIndex((migration) => migration.includes("CREATE TABLE line_message"));
     sql.exec("INSERT INTO turn (role, text, at, event_key, transient) VALUES ('person', 'kept', 1, 'dev:before', 1)");
     if (branch === "main") {
@@ -49,6 +50,7 @@ test.each(["main", "transient-only", "correction"] as const)("keeps data when up
       for (let attempt = 0; attempt < 2; attempt++) {
         expect(() => migrate(storage)).toThrow("checkpoint write failed");
         expect(sql.exec("SELECT name FROM sqlite_master WHERE name = 'line_message'").toArray()).toEqual([]);
+        expect(sql.exec("SELECT name FROM sqlite_master WHERE name GLOB 'connection*'").toArray()).toEqual([]);
         expect(sql.exec("SELECT name FROM pragma_table_info('forget') WHERE name = 'completed_at'").toArray()).toEqual([]);
         expect(sql.exec("SELECT text, transient FROM turn").one()).toEqual({ text: "kept", transient: 1 });
       }
@@ -64,6 +66,9 @@ test.each(["main", "transient-only", "correction"] as const)("keeps data when up
     expect(sql.exec("SELECT completed_at FROM forget").one().completed_at).toEqual(branch === "main" ? 123 : expect.any(Number));
     expect(sql.exec("SELECT correction_spans FROM outbox").toArray()).toEqual([]);
     expect(sql.exec("SELECT name FROM pragma_table_info('box') WHERE name = 'setup'").one()).toEqual({ name: "setup" });
+    expect(sql.exec("SELECT name FROM sqlite_master WHERE name GLOB 'connection*' ORDER BY name").toArray()).toEqual([
+      { name: "connection" }, { name: "connection_item" }, { name: "connection_ticket" },
+    ]);
     expect(sql.exec("SELECT v FROM meta WHERE k = 'schema_version'").one().v).toBe(String(MIGRATIONS.length));
   });
 });

@@ -1,6 +1,7 @@
 import { diagnostic, operatorAlertChatMigrated, type Diagnostic, type DrainPhase } from "../diagnostics";
 import { DurableObject } from "cloudflare:workers";
 import { draftKey, issueTicket, seal, type KeyFields } from "../access/key";
+import { advanceOutsideWrite, prepareOutsideWrite, type NewOutsideApproval, type NewOutsideWrite, type OutsideProvider } from "../action/writes";
 import {
   accessOf,
   devLane,
@@ -8,6 +9,7 @@ import {
   ModelAccess,
   type BoxAnswer,
   type BoxLane,
+  type CallRecord,
   type IncludedConfig,
   type KeysConfig,
   type Served,
@@ -64,6 +66,7 @@ import {
   type EpochMs,
   type EventKey,
   type ForgetEpoch,
+  type Identity,
   type InboundEnvelope,
   type InviteCode,
   type Language,
@@ -82,6 +85,13 @@ import { scripted, scriptedConnect, type ScriptedModel, type ScriptStep } from "
 import { connect, type Connect } from "../model/client";
 import { PROVIDERS } from "../model/providers";
 import { routeFor, type CallPurpose } from "../model/routes";
+import { CONNECTION_ANSWER_SYSTEM, connectionAnswerPrompt, connectionAnswerText, type ConnectionEvidence, type ConnectionRead } from "../connectors/read";
+import { CONNECTED_CHECKINS, ConnectionChange, ConnectionForm, Connections, connectionTicketSecrets, isLoopbackSetting, type Connection } from "../connectors/connections";
+import { readMailAccount, replyTarget, sendMailAccount } from "../connectors/mail-account";
+import { CalendarItem, onlyCalendar, readCalendarAccount, writeCalendarAccount } from "../connectors/calendar-account";
+import { authorizationUrl, OAuthKind, OAuthProvider, oauthConfig, oauthMailAddress, oauthTicketSecrets, oauthToken, oauthVerifier } from "../connectors/oauth";
+import { ProviderEventItem, providerSession, readProviderAccount, writeProviderAccount } from "../connectors/provider-account";
+import { ConnectionEffectSchema, ConnectionWriteArgs, writePreview } from "../connectors/write";
 import { estimate, fits } from "../policy/spend";
 import { admitUnasked, OUTREACH, quietUntil, type UnaskedVerdict } from "../policy/outreach";
 import { inLineReserve, type QuotaReading } from "../policy/quota";
@@ -118,6 +128,7 @@ import {
 } from "./store";
 import {
   bypassModel,
+  hasFiles,
   logsForTurn,
   memoryHeldAfter,
   planTurn,
@@ -130,6 +141,7 @@ import {
   type BoxTurnPrompt,
   type TurnCall,
   type TurnCommit,
+  type TurnOutput,
   type TurnRow,
   type TurnView,
 } from "./turn";
@@ -179,7 +191,15 @@ export type AgentDeps = {
   readonly firstContactConsent: boolean;
   readonly publicUrl: string | null;
   readonly privacyUrl: string;
+  readonly readConnection?: ConnectionReader;
 };
+
+type ConnectionReader = (input: {
+  readonly request: ConnectionRead;
+  readonly identity: Identity;
+  readonly tz: TimeZone;
+  readonly signal: AbortSignal;
+}) => Promise<ConnectionEvidence>;
 
 export type BillingDeps = {
   readonly config: BillingConfig;
@@ -238,6 +258,7 @@ export type AgentSnapshot = {
 
 export class Agent extends DurableObject<Env> {
   readonly #store: AgentStore;
+  readonly #connections: Connections;
   #deps: AgentDeps;
   // A DO interleaves requests during `await fetch`. The guard is in memory on purpose: there is one live
   // instance per DO, and if it dies the drain dies with it, so the guard never outlives the work it protects.
@@ -260,6 +281,7 @@ export class Agent extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#store = new AgentStore(ctx.storage);
+    this.#connections = new Connections(ctx.storage);
     this.#deps = defaultDeps(env);
     void ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage);
@@ -314,6 +336,21 @@ export class Agent extends DurableObject<Env> {
     const safe = m.kind === "message" && (privacy || awaitingConsent)
       ? { ...envelope, event: { ...m, text: privacy ? "/forget" : "", quote: undefined, media: undefined, unreadable: undefined } }
       : outdated && m.kind === "lifecycle" && m.code ? { ...envelope, event: { ...m, code: undefined } } : envelope;
+    const command = commandOf(safe.event);
+    if (command?.kind === "connection_change" && this.env.CONNECTED_ACCOUNTS === "1" && !awaitingConsent &&
+      this.#store.agent()?.key === given.agent && !coveredByForget(given, this.#store.forget())) {
+      const updated = this.#connections.update(command.id, command.change);
+      const thai = this.#store.agent()?.language === "th";
+      const text = !updated ? (thai ? "ไม่พบการเชื่อมต่อนี้ค่ะ" : "That connection is unavailable.")
+        : command.change === "revoke" ? (thai ? "ยกเลิกการเชื่อมต่อแล้วค่ะ" : "Account disconnected.")
+        : command.change === "pause" ? (thai ? "พักการเชื่อมต่อแล้วค่ะ" : "Account paused.")
+        : (thai ? "เปิดการเชื่อมต่ออีกครั้งแล้วค่ะ" : "Account resumed.");
+      await this.#deliverAccountNotice({
+        id: crypto.randomUUID() as OutboxId, to: given.identity, texts: [text], intent: "reply",
+        reply: given.event.reply, replyOnly: given.identity.channel === "line",
+      }, now);
+      return "stale";
+    }
     const stored = this.#store.enqueue(safe, first, now, privacy);
     if (stored !== "inserted") return stored;
     if (privacy?.kind === "start" || privacy?.kind === "all") this.#devDeliveryTexts.clear();
@@ -1056,6 +1093,67 @@ export class Agent extends DurableObject<Env> {
     return this.#trackAccountRpc(this.#connectKey(nonceHash, fields));
   }
 
+  connectAccount(nonceHash: string, raw: unknown): Promise<boolean> {
+    const keys = this.#deps.keys;
+    const agent = this.#store.agent();
+    const now = () => this.#deps.clock.now();
+    const allowed = () => !this.#erasure() && mayspend(this.#store.admission()) && this.#store.agent()?.status === "active";
+    if (this.env.CONNECTED_ACCOUNTS !== "1" || !agent || !keys.on || !allowed() || !this.#connections.hasTicket(nonceHash, now())) {
+      return Promise.resolve(false);
+    }
+    const form = ConnectionForm.safeParse(raw);
+    if (!form.success || (isLoopbackSetting(form.data.settings) && !(this.env.DEV_MODE === "1" && this.env.MODEL_BACKEND === "scripted"))) return Promise.resolve(false);
+    return this.#trackAccountRpc(this.#connections.add({ owner: agent.key, nonceHash, form: form.data, secret: keys.secrets.current, now, allowed }));
+  }
+
+  connectedAccounts(nonceHash: string): readonly Connection[] | null {
+    if (this.env.CONNECTED_ACCOUNTS !== "1" || this.#erasure() || !mayspend(this.#store.admission()) ||
+      !this.#connections.hasTicket(nonceHash, this.#deps.clock.now())) return null;
+    return this.#connections.list();
+  }
+
+  changeConnectedAccount(nonceHash: string, id: string, raw: unknown): boolean {
+    const change = ConnectionChange.safeParse(raw);
+    if (!change.success || this.connectedAccounts(nonceHash) === null ||
+      !this.#connections.consumeTicket(nonceHash, this.#deps.clock.now())) return false;
+    return this.#connections.update(id, change.data);
+  }
+
+  async startAccountOAuth(nonceHash: string, provider: OAuthProvider, kind: OAuthKind, browser: string): Promise<string | null> {
+    const keys = this.#deps.keys;
+    const now = this.#deps.clock.now();
+    const config = keys.on && oauthConfig(this.env, keys.publicUrl, provider, kind);
+    if (!keys.on || !config || this.connectedAccounts(nonceHash) === null || this.#store.held()) return null;
+    const state = await issueTicket(oauthTicketSecrets(keys.secrets, provider, kind, browser).current, this.ctx.id.toString(), (now + KEY_TICKET_MS) as EpochMs);
+    const url = await authorizationUrl(config, state.token, await oauthVerifier(state.token, browser));
+    if (this.connectedAccounts(nonceHash) === null || this.#store.held()) return null;
+    return this.#connections.transferTicket(nonceHash, state.nonceHash, state.expiresAt, this.#deps.clock.now()) ? url : null;
+  }
+
+  finishAccountOAuth(nonceHash: string, provider: OAuthProvider, kind: OAuthKind, code: string, verifier: string): Promise<boolean> {
+    const work = async () => {
+      const keys = this.#deps.keys;
+      const owner = this.#store.agent();
+      const now = () => this.#deps.clock.now();
+      const epoch = this.#store.forget().epoch;
+      const allowed = () => this.env.CONNECTED_ACCOUNTS === "1" && !this.#erasure() && !this.#store.held() &&
+        this.#store.forget().epoch === epoch && mayspend(this.#store.admission()) && this.#store.agent()?.status === "active";
+      const config = keys.on && oauthConfig(this.env, keys.publicUrl, provider, kind);
+      if (!keys.on || !config || !owner || !allowed()) return false;
+      const saveTicket = crypto.randomUUID();
+      if (!this.#connections.transferTicket(nonceHash, saveTicket, (now() + 30_000) as EpochMs, now())) return false;
+      const signal = AbortSignal.timeout(18_000);
+      const grant = await oauthToken({ config, fetch, now: now(), signal, exchange: { code, verifier } });
+      if (!grant || !allowed()) return false;
+      const address = kind === "mail" ? await oauthMailAddress(config, grant, fetch, signal) : null;
+      if (kind === "mail" && address === null) return false;
+      const name = provider === "google" ? (kind === "mail" ? "Gmail" : "Google Calendar") : (kind === "mail" ? "Outlook" : "Outlook Calendar");
+      return this.#connections.add({ owner: owner.key, nonceHash: saveTicket, secret: keys.secrets.current, now, allowed,
+        form: { label: address ? `${name} (${address})` : name, settings: { kind: "provider", accountKind: kind, provider, address }, password: JSON.stringify(grant) } });
+    };
+    return this.#trackAccountRpc(work());
+  }
+
   async #connectKey(nonceHash: string, fields: KeyFields): Promise<ConnectResult> {
     if (this.#erasure()) return { ok: false, error: "expired" };
     const version = this.#accountVersion;
@@ -1362,6 +1460,7 @@ export class Agent extends DurableObject<Env> {
       return this.#commit(planWithoutModel(view, { kind: "ignored" }), view, a.key, { kind: "none" });
     }
     if (first.kind === "choice" && first.choice.kind === "backup") return this.#backupTap(first.choice.revision, view, a.key);
+    if (first.kind === "choice" && first.choice.kind === "connection_write") return this.#applyConnectionWrite(first.choice.approval, a, claim, view);
     if (command) return this.#command(command, view, a, claim);
     const plan = (batch.items[0].catchUp ? catchUpPlan : null) ?? await this.#planNow(a.key, view.now);
     if (plan.kind === "lapsed") {
@@ -1384,18 +1483,103 @@ export class Agent extends DurableObject<Env> {
       canConnectKey: this.#deps.keys.on,
       devChannel: a.identity.channel === "dev",
     });
-    const system = `${TURN_SYSTEM}\n\n${facts}`;
-    const shown = await this.#historyThatFits(batch, a, view, plan, claim, noticeTrigger, { system, facts });
-    const box = this.#boxTurn(shown, facts);
+    const newest = batch.items.at(-1)?.event;
+    const accounts = this.env.CONNECTED_ACCOUNTS === "1" ? this.#connections.list().filter(({ state }) => state === "active") : [];
+    const mayUseConnections = first.kind === "message" && newest?.kind === "message" && !newest.edited && !newest.redacted && !hasFiles(batch);
+    const reader = mayUseConnections
+      ? this.#deps.readConnection ?? (accounts.length > 0 ? this.#connectedRead : undefined) : undefined;
+    const calendarCheckin = this.ctx.storage.kv.get<boolean>(CONNECTED_CHECKINS) === true &&
+      first.kind === "checkin" && a.status === "active" && view.unaskedLeftToday > 0 && accounts.some(({ kind }) => kind === "calendar") ? first.day : null;
+    const connectionContext = reader ? "For the person's live mail or calendar question, use read_connection as your only action. For calendar queries, use YYYY-MM-DD/YYYY-MM-DD in the person's time zone. For unread mail use unread, for latest use latest. Only act on the person's direct request. For a requested external write use write_connection alone. Code shows the person the exact action and requires a tap. Use ISO timestamps with offset for calendar writes. Connected accounts in this chat as JSON data:\n" +
+      JSON.stringify(accounts.map(({ id, label, kind }) => ({ id, label, kind }))) +
+      "\nRecent item references, newest first. Use a reference to open or reply to a mail or move an event only when the person asks for that item. For a mail reply use mail_reply with its reference and the requested body:\n" +
+      JSON.stringify(this.#connections.references(view.now)) : undefined;
+    const accountStatus = this.env.CONNECTED_ACCOUNTS === "1" && accounts.length === 0
+      ? "\n\nThere are no active mail or calendar accounts. If the person asks for their account data, tell them to open /accounts to connect or resume one."
+      : "";
+    const system = `${TURN_SYSTEM}\n\n${facts}${accountStatus}`;
+    const shown = await this.#historyThatFits(batch, a, view, plan, claim, noticeTrigger, { system, facts, connectionContext });
+    const box = this.#boxTurn(shown, facts, connectionContext);
     const access = this.#access(noticeTrigger);
     const catchUpBudget = batch.items[0].catchUp ? access.catchUpBudget(plan, this.#deps.clock.now()) ?? "unavailable" : null;
     const files = sent.files.length > 0 ? { files: sent.files } : {};
-    const call = () => access.call({ purpose: "turn", system, prompt: renderUser(shown), plan, box, claim, ...files });
+    const call = async () => {
+      const served = await access.call({ purpose: "turn", system, prompt: renderUser(shown, connectionContext), plan, box, claim, ...files, ...(reader ? { readConnection: true as const } : {}) });
+      if (served.kind === "ok" && calendarCheckin) {
+        const tomorrow = new Date(Date.parse(calendarCheckin + "T00:00:00Z") + 86_400_000).toISOString().slice(0, 10);
+        const read: ConnectionRead = { type: "read_connection", operation: "calendar_events", account: "", query: `${calendarCheckin}/${tomorrow}` };
+        const result = await this.#readConnection({ reader: this.#connectedRead, read,
+          question: "Give today's short calendar check-in in the person's language. Return an empty text when there are no events. Do not claim an unreadable calendar is empty.",
+          mixed: false, background: true, access, plan, claim, source: served.call, agent: a, view: shown });
+        return result === null ? { kind: "fenced" as const } : { kind: "connected" as const, ...result, trimmed: served.trimmed };
+      }
+      if (served.kind === "ok" && newest?.kind === "message" && !served.value.actions.some((action) => action.type === "forget")) {
+        const read = served.value.actions.slice(0, TURN.maxActions).find((action) => action.type === "read_connection");
+        if (read) {
+          const question = shown.batch.items.flatMap(({ event }) => event.kind === "message" && !event.edited ? [event.text] : []).join("\n");
+          const mixed = served.value.tasks.length > 0 || served.value.actions.some((action) => !["read_connection", "send", "quiet", "dont_remember"].includes(action.type));
+          const result = await this.#readConnection({ reader, read, question, mixed, access, plan, claim, source: served.call, agent: a, view: shown });
+          return result === null ? { kind: "fenced" as const } : { kind: "connected" as const, ...result, trimmed: served.trimmed };
+        }
+      }
+      return served;
+    };
     const served = intentOf(first) === "reply" ? await whileWorking(this.#deps.channels[a.identity.channel], a.identity, call) : await call();
-    const historyTrimmed = shown.historyLeftOut > 0 || ((served.kind === "ok" || served.kind === "failed") && served.trimmed);
+    const historyTrimmed = shown.historyLeftOut > 0 || ("trimmed" in served && served.trimmed);
     switch (served.kind) {
+      case "connected":
+        return this.#commit(served.current() ? served.commit : served.withheld, shown, a.key, { kind: "served", costMicro: served.costMicro, historyTrimmed });
       case "ok": {
         const turnCall = { kind: "served", costMicro: served.call.costMicro, historyTrimmed } as const;
+        const proposed = served.value.actions.slice(0, TURN.maxActions).find((action) => action.type === "write_connection");
+        if (mayUseConnections && proposed && !served.value.actions.some((action) => action.type === "forget")) {
+          const connection = accounts.find(({ id }) => id === proposed.account);
+          const keys = this.#deps.keys;
+          const requested = proposed.effect;
+          const target = requested.kind === "mail_reply" && connection?.kind === "mail" && keys.on && claim.live()
+            ? await this.#connections.use(a.key, connection, keys.secrets, AbortSignal.timeout(12_000), (settings, password, signal) =>
+                settings.kind === "mail" ? replyTarget(settings, password, this.#connections.item(connection, requested.reference, shown.now), signal)
+                  : Promise.resolve(null)).catch(() => null) : null;
+          const parsed = ConnectionEffectSchema.safeParse(requested.kind !== "mail_reply" ? requested : target &&
+            { kind: "mail_send", to: target.to, subject: target.subject, body: requested.body });
+          if (!parsed.success) return this.#reply(shown, a.key, shown.language === "th" ? "ยังเตรียมรายการนี้ไม่ได้ค่ะ" : "I couldn't prepare that action.");
+          const effect = parsed.data;
+          const providerKind = connection ? this.#connections.providerOf(connection.id) : null;
+          const sender = connection?.kind === "mail" ? this.#connections.fromAddress(connection.id) : null;
+          const calendarItem = connection && effect.kind === "calendar_move"
+            ? CalendarItem.safeParse(this.#connections.item(connection, effect.reference, shown.now)) : null;
+          const providerItem = providerKind === "google" && connection && effect.kind === "calendar_move"
+            ? ProviderEventItem.safeParse(this.#connections.item(connection, effect.reference, shown.now)) : null;
+          const calendar = providerKind === null && connection?.kind === "calendar" && effect.kind === "calendar_create" && keys.on && claim.live()
+            ? await this.#connections.use(a.key, connection, keys.secrets, AbortSignal.timeout(12_000), (settings, password, signal) =>
+                settings.kind === "calendar" ? onlyCalendar(settings, password, signal, this.#localConnections) : Promise.resolve(null)).catch(() => null)
+            : null;
+          const valid = connection && this.#connections.current(connection) && claim.live() &&
+            (effect.kind === "mail_send" ? sender !== null : effect.kind === "calendar_create" ? calendar !== null || providerKind !== null : calendarItem?.success || providerItem?.success);
+          const shownEffect = effect.kind === "calendar_move" && calendarItem?.success
+            ? { ...effect, title: calendarItem.data.title || (shown.language === "th" ? "ไม่มีชื่อ" : "Untitled event") }
+            : effect.kind === "calendar_move" && providerItem?.success ? { ...effect, title: providerItem.data.title } : effect;
+          const preview = valid ? writePreview(sender ?? connection.label, shownEffect, shown.language) : null;
+          const draft = preview === null || !connection ? null : prepareOutsideWrite({
+            intent: `connection:${item.key}`, provider: "connected_account", action: effect.kind,
+            args: { account: connection.id, revision: connection.revision, sender, effect,
+              ...(calendar ? { calendar } : {}), ...(calendarItem?.success ? { item: calendarItem.data } : {}),
+              ...(providerItem?.success ? { providerItem: providerItem.data } : {}), ...(target ? { mailThread: target.mailThread } : {}) },
+            epoch: claim.epoch, now: shown.now, approval: { owner: a.key, expiresAt: (shown.now + 15 * 60_000) as EpochMs },
+          });
+          if (draft?.approval && preview && claim.live()) {
+            const old = calendarItem?.success ? [calendarItem.data.start.iso, calendarItem.data.end.iso]
+              : providerItem?.success ? [providerItem.data.start, providerItem.data.end] : null;
+            const oldTime = old ? `\n${shown.language === "th" ? "เวลาเดิม" : "Original time"} ${old.join(" → ")}` : "";
+            const text = shown.language === "th" ? `${preview}${oldTime}\n\nแตะยืนยันเพื่อดำเนินการ` : `${preview}${oldTime}\n\nTap Approve to go ahead.`;
+            const commit = planWithoutModel(shown, { kind: "command", text, note: shown.language === "th" ? "ส่งรายการให้ตรวจสอบแล้วค่ะ" : "Asked for approval on an account action." });
+            return this.#commit(commit, shown, a.key, turnCall, null, [], null, { write: draft.write, approval: draft.approval });
+          }
+          return this.#commit(planWithoutModel(shown, {
+            kind: "command", text: shown.language === "th" ? "ตอนนี้ยังทำรายการนี้ไม่ได้ค่ะ" : "I couldn't prepare that action.",
+            note: shown.language === "th" ? "ไม่ได้ทำรายการค่ะ" : "No account action was prepared.",
+          }), shown, a.key, turnCall);
+        }
         const overflowingCorrections = new Set<number>();
         for (;;) {
           const commit = planTurn(served.value, shown, overflowingCorrections);
@@ -1439,6 +1623,124 @@ export class Agent extends DurableObject<Env> {
       default:
         return assertNever(served);
     }
+  }
+
+  get #localConnections(): boolean {
+    return this.env.DEV_MODE === "1" && this.env.MODEL_BACKEND === "scripted";
+  }
+
+  #connectedRead: ConnectionReader = async ({ request, signal, tz }) => {
+    const a = this.#store.agent();
+    const keys = this.#deps.keys;
+    if (!a || !keys.on || this.#erasure() || !mayspend(this.#store.admission()) || a.status !== "active") return { kind: "unavailable" };
+    const kind = request.operation.startsWith("mail_") ? "mail" : "calendar";
+    const accounts = this.#connections.list().filter((account) => account.kind === kind && account.state === "active" &&
+      (request.account === "" || account.id === request.account)).slice(0, 4);
+    if (accounts.length === 0 || request.query.length > 500) return { kind: "unavailable" };
+    const results = await Promise.all(accounts.map(async (connection) => {
+      const text = await this.#connections.use(a.key, connection, keys.secrets, signal, async (settings, password, localSignal, replace) => {
+        const bind = (value: unknown) => this.#connections.rememberItem(connection, value, this.#deps.clock.now());
+        const find = (id: string) => this.#connections.item(connection, id, this.#deps.clock.now());
+        if (settings.kind === "provider") {
+          const session = await providerSession({ env: this.env, settings, publicUrl: this.#deps.publicUrl, secret: password,
+            signal: localSignal, now: this.#deps.clock.now(), replace });
+          return session ? readProviderAccount({ settings, session, request, zone: tz, bind, find }) : null;
+        }
+        if (settings.kind === "mail") return readMailAccount(settings, password, request, localSignal, { bind, find });
+        return readCalendarAccount({ settings, password, request, signal: localSignal, zone: tz, dev: this.#localConnections, bindItem: bind });
+      }).catch(() => null);
+      return { account: connection.label, result: text };
+    }));
+    const current = () => !this.#erasure() && mayspend(this.#store.admission()) && accounts.every((account) => this.#connections.current(account));
+    if (!results.some(({ result }) => result !== null) || !current()) return { kind: "unavailable" };
+    return { kind: "evidence", text: JSON.stringify(results), current };
+  };
+
+  async #applyConnectionWrite(token: string, owner: AgentRow, claim: Claim, view: TurnView): Promise<void> {
+    const keys = this.#deps.keys;
+    const now = this.#deps.clock.now();
+    const first = view.batch.items[0].event;
+    const write = this.env.CONNECTED_ACCOUNTS === "1" && keys.on && claim.live() && owner.status === "active" &&
+      first.kind === "choice" && (first.epoch ?? 0) === claim.epoch ? this.#store.releaseConnectedWrite(token, owner.key, now, claim.epoch) : null;
+    const args = ConnectionWriteArgs.safeParse(write?.args);
+    let status: "none" | "sent" | "failed" | "uncertain" = "none";
+    if (write && args.success && keys.on) {
+      const { account, revision, sender, effect, calendar, item, providerItem, mailThread } = args.data;
+      const connection = this.#connections.get(account);
+      const provider: OutsideProvider = {
+        write: async (call, signal) => {
+          if (!connection || connection.revision !== revision || !this.#connections.current(connection) || !claim.live()) {
+            return { kind: "rejected", reason: "connection unavailable" };
+          }
+          const result = await this.#connections.use(owner.key, connection, keys.secrets, signal, async (settings, password, localSignal, replace) => {
+            const rejected = { kind: "rejected", reason: "operation unavailable" } as const;
+            if (!claim.live()) return rejected;
+            if (settings.kind === "provider") {
+              const session = await providerSession({ env: this.env, settings, publicUrl: this.#deps.publicUrl, secret: password,
+                signal: localSignal, now: this.#deps.clock.now(), replace });
+              if (!session || !claim.live() || (effect.kind === "mail_send" && settings.address !== sender)) return rejected;
+              return writeProviderAccount({ settings, connection: session.connection, effect, operationId: call.operationId, item: providerItem });
+            }
+            if (effect.kind === "mail_send") {
+              return settings.kind === "mail" && sender !== null
+                ? sendMailAccount({ settings, password, sender, ...effect, mailThread, operationId: call.operationId, date: write.createdAt, signal: localSignal })
+                : rejected;
+            }
+            if (settings.kind !== "calendar") return rejected;
+            const common = { settings, password, effect, signal: localSignal, dev: this.#localConnections };
+            const changed = effect.kind === "calendar_create" && calendar
+              ? await writeCalendarAccount({ ...common, kind: "create", operationId: call.operationId, title: effect.title, calendar })
+              : effect.kind === "calendar_move" && item
+                ? await writeCalendarAccount({ ...common, kind: "move", item }) : null;
+            if (changed?.kind === "applied") return { kind: "accepted_event" } as const;
+            if (changed?.kind === "uncertain") return { kind: "uncertain" } as const;
+            return rejected;
+          });
+          if (!result || result.kind === "uncertain") throw new Error("account write is uncertain");
+          if (result.kind === "accepted_event") return { kind: "accepted", receipt: { messageId: null } };
+          return result.kind === "accepted" ? { kind: "accepted", receipt: { messageId: result.messageId } }
+            : { kind: "rejected", reason: result.reason };
+        },
+        check: async () => ({ kind: "unknown" }),
+      };
+      const result = await advanceOutsideWrite(this.#store, provider, write.id, this.#deps.clock);
+      status = result?.status === "succeeded" ? "sent" : result?.status === "failed" || result?.status === "dropped" ? "failed" : "uncertain";
+    }
+    if (!claim.live()) return;
+    const text = (view.language === "th"
+      ? { none: "รายการนี้ใช้ไม่ได้แล้วค่ะ", sent: "ทำรายการแล้วค่ะ", failed: "ทำรายการไม่สำเร็จค่ะ", uncertain: "ยังยืนยันผลไม่ได้ค่ะ" }
+      : { none: "That approval is unavailable.", sent: "Done.", failed: "The account action failed.", uncertain: "I couldn't confirm the account action. Check the account before trying again." })[status];
+    return this.#reply(view, owner.key, text);
+  }
+
+  async #readConnection(input: {
+    reader: ConnectionReader | undefined; read: ConnectionRead; question: string; mixed: boolean; background?: true; access: ModelAccess; plan: Plan;
+    claim: Claim; source: CallRecord; agent: AgentRow; view: TurnView;
+  }): Promise<{ commit: TurnCommit; withheld: TurnCommit; costMicro: MicroUsd; current: () => boolean } | null> {
+    const { reader, read, question, access, plan, claim, source, agent, view } = input;
+    if (!claim.live()) return null;
+    const unavailable = view.language === "th" ? "ตอนนี้ใช้การเชื่อมต่อนี้ไม่ได้ค่ะ" : "That connection is unavailable.";
+    let text = input.background ? "" : unavailable;
+    let costMicro = source.costMicro;
+    let current = claim.live;
+    const evidence = await reader?.({ request: read, identity: agent.identity, tz: view.tz, signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    if (evidence?.kind === "evidence" && claim.live() && evidence.current()) {
+      const answered = await access.call({
+        purpose: "planning", system: CONNECTION_ANSWER_SYSTEM, prompt: connectionAnswerPrompt(question, evidence.text),
+        plan, claim: { ...claim, live: () => claim.live() && evidence.current() }, continueFrom: source,
+      });
+      if (answered.kind === "ok" || answered.kind === "failed") costMicro = (costMicro + answered.call.costMicro) as MicroUsd;
+      if (answered.kind === "ok" && evidence.current()) {
+        text = connectionAnswerText(answered.value.text) || text;
+        current = () => claim.live() && evidence.current();
+      }
+    }
+    if (!claim.live()) return null;
+    const actions: TurnOutput["actions"] = [text ? { type: "send", text } : { type: "quiet" }, { type: "dont_remember" }];
+    if (input.mixed) actions.push({ type: "send", text: view.language === "th" ? "ถ้าต้องการให้ทำอย่างอื่นด้วย พิมพ์ขอแยกอีกข้อความนะคะ" : "Please ask separately for the other action." });
+    const commit = planTurn({ actions, tasks: [], about: "" }, view);
+    const fallback: TurnOutput["actions"] = [input.background ? { type: "quiet" } : { type: "send", text: unavailable }, { type: "dont_remember" }];
+    return { commit, withheld: planTurn({ actions: fallback, tasks: [], about: "" }, view), costMicro, current };
   }
 
   /**
@@ -1485,23 +1787,25 @@ export class Agent extends DurableObject<Env> {
     return { batch, files };
   }
 
-  #boxTurn(view: TurnView, facts: string): BoxTurnPrompt {
+  #boxTurn(view: TurnView, facts: string, connectionContext?: string): BoxTurnPrompt {
     const held = this.#store.boxSession();
     let overflow: Parameters<typeof renderBoxTurn>[3];
     if (view.historyLeftOut > 0 && this.#boxLane().state() === "signed_in") {
       const fresh = this.#store.oldestBoxHistory(0);
       overflow = { fresh, unseen: held ? this.#store.oldestBoxHistory(held.seenSeq) : fresh };
     }
-    return renderBoxTurn(view, held, facts, overflow);
+    return renderBoxTurn(view, held, facts, overflow, connectionContext);
   }
 
   /**
    * When turns are due to compact or the first lane would drop history or notes, one compaction step runs first.
    * If compaction is backing off or fails, each lane fits the turn to its own prompt.
    */
-  async #historyThatFits(batch: Batch, a: AgentRow, view: TurnView, plan: Plan, claim: Claim, noticeTrigger: NoticeTrigger, prompts: { system: string; facts: string }): Promise<TurnView> {
-    const box = this.#boxTurn(view, prompts.facts);
-    const fit = this.#access(noticeTrigger).turnFit({ system: prompts.system, prompt: renderUser(view), box, plan });
+  async #historyThatFits(batch: Batch, a: AgentRow, view: TurnView, plan: Plan, claim: Claim, noticeTrigger: NoticeTrigger, prompts: { system: string; facts: string; connectionContext?: string }): Promise<TurnView> {
+    const box = this.#boxTurn(view, prompts.facts, prompts.connectionContext);
+    const fit = this.#access(noticeTrigger).turnFit({
+      system: prompts.system, prompt: renderUser(view, prompts.connectionContext), box, plan, readConnection: prompts.connectionContext !== undefined,
+    });
     if (fit !== "memory" && view.recent.length === 0) return view;
     const dueTurns = this.#store.compactionInput().turnCount > COMPACTION.triggerTurns;
     if (fit === "whole" && !dueTurns) return view;
@@ -1564,10 +1868,11 @@ export class Agent extends DurableObject<Env> {
     box: Box | null = null,
     extraLogs: readonly LogRow[] = [],
     seen: BoxSessionSeen | null = null,
+    draft?: { readonly write: NewOutsideWrite; readonly approval: NewOutsideApproval },
   ): void {
     const now = this.#deps.clock.now();
     const logs = logsForTurn({ agent, commit, view, call, startedAt: view.now, now });
-    this.#store.commitTurn(commit, logs.concat(extraLogs), now, box, seen);
+    this.#store.commitTurn(commit, logs.concat(extraLogs), now, box, seen, draft);
   }
 
   async #admission(view: TurnView, a: AgentRow): Promise<void> {
@@ -1615,6 +1920,31 @@ export class Agent extends DurableObject<Env> {
     const agent = a.key;
     if (this.#deps.admission === "beta" && (command.kind === "invite" || command.kind === "join")) return this.#betaCommand(command, view, agent);
     switch (command.kind) {
+      case "connection_checkins": {
+        if (this.env.CONNECTED_ACCOUNTS === "1") this.ctx.storage.kv.put(CONNECTED_CHECKINS, command.on);
+        const thai = view.language === "th";
+        const text = this.env.CONNECTED_ACCOUNTS !== "1" ? (thai ? "ตอนนี้ยังเชื่อมต่อปฏิทินไม่ได้ค่ะ" : "Calendar connections are unavailable.")
+          : command.on ? (thai ? "จะรวมปฏิทินในข้อความเช็กอินค่ะ" : "I’ll include your calendar in daily check-ins.")
+          : (thai ? "จะไม่เปิดปฏิทินตอนเช็กอินแล้วค่ะ" : "I’ll leave your calendar out of daily check-ins.");
+        return this.#reply(view, agent, text);
+      }
+      case "connections": {
+        const thai = view.language === "th";
+        const keys = this.#deps.keys;
+        if (this.env.CONNECTED_ACCOUNTS !== "1" || !keys.on) {
+          return this.#reply(view, agent, thai ? "ตอนนี้ยังเชื่อมต่ออีเมลหรือปฏิทินไม่ได้ค่ะ" : "Mail and calendar connections are unavailable.");
+        }
+        const now = this.#deps.clock.now();
+        const t = await issueTicket(connectionTicketSecrets(keys.secrets).current, this.ctx.id.toString(), (now + KEY_TICKET_MS) as EpochMs);
+        if (this.#erasure() || !mayspend(this.#store.admission())) return;
+        this.#connections.issueTicket(t.nonceHash, t.expiresAt, now);
+        const linkText = thai ? "จัดการบัญชีอีเมลและปฏิทิน" : "Manage your mail and calendar accounts";
+        const note = thai ? "แสดงรายการบัญชีและส่งลิงก์ตั้งค่าแล้วค่ะ" : "Shared the connected accounts and a setup link.";
+        const link = `${keys.publicUrl}/accounts#t=${t.token}&l=${view.language}`;
+        return this.#reply(view, agent, `${linkText}\n${link}`, note);
+      }
+      case "connection_change":
+        return this.#reply(view, agent, view.language === "th" ? "ไม่พบการเชื่อมต่อนี้ค่ะ" : "That connection is unavailable.");
       case "status":
         return this.#statusCommand(view, agent);
       case "watch_list": {

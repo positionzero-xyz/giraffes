@@ -494,7 +494,7 @@ describe("money a provider may have billed", () => {
 
   test("a provider that never answers times out as in_doubt, is charged at the estimate, and the next message is still answered", async () => {
     const provider = fakeProvider([{ kind: "hang" }, reply("Back.")]);
-    const c = await devChat("nan", { model: null, provider, at: "2099-11-04T10:00", timeouts: { turn: 30, compaction: 30, probe: 30 } });
+    const c = await devChat("nan", { model: null, provider, at: "2099-11-04T10:00", timeouts: { turn: 30, compaction: 30, planning: 30, probe: 30 } });
     await giveKey(c.agent);
 
     await c.say("hello");
@@ -522,7 +522,7 @@ describe("money a provider may have billed", () => {
         ),
       { steps: [], seen: [] },
     );
-    const c = await devChat("ned", { model: null, provider: stalled, at: "2099-11-04T10:00", timeouts: { turn: 30, compaction: 30, probe: 30 } });
+    const c = await devChat("ned", { model: null, provider: stalled, at: "2099-11-04T10:00", timeouts: { turn: 30, compaction: 30, planning: 30, probe: 30 } });
     await giveKey(c.agent);
 
     await c.say("hello");

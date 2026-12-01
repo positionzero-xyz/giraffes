@@ -790,6 +790,34 @@ const CLEAR_PRIVATE_HISTORY = `
 
 const ADD_CONSENT_VERSION = "ALTER TABLE admission ADD COLUMN consent_version INTEGER";
 
+const ADD_CONNECTIONS = `
+  CREATE TABLE IF NOT EXISTS connection (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('mail', 'calendar')),
+    state TEXT NOT NULL CHECK (state IN ('active', 'paused')),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    settings TEXT NOT NULL,
+    iv BLOB NOT NULL,
+    ciphertext BLOB NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS connection_ticket (
+    nonce_hash TEXT PRIMARY KEY,
+    expires INTEGER NOT NULL
+  );
+`;
+
+const ADD_CONNECTION_ITEMS = `
+  CREATE TABLE IF NOT EXISTS connection_item (
+    id TEXT PRIMARY KEY,
+    account TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    expires INTEGER NOT NULL
+  );
+`;
+
 const PAGE_WATCH = `
   CREATE TABLE IF NOT EXISTS page_watch (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -844,9 +872,12 @@ const OUTBOX_FILES = `
   );
 `;
 
-export const MIGRATIONS: readonly string[] = [
-  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES, CONVERSATION_RESTART, OUTBOX_SENT_PARTS, OUTBOX_FILES,
+const AFTER_CORRECTIONS = [
+  CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES, CONVERSATION_RESTART, OUTBOX_SENT_PARTS, OUTBOX_FILES,
+  ADD_CONNECTIONS, ADD_CONNECTION_ITEMS,
 ];
+
+export const MIGRATIONS: readonly string[] = [...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, ...AFTER_CORRECTIONS];
 
 export function migrate(storage: DurableObjectStorage): void {
   const sql = storage.sql;
@@ -876,12 +907,7 @@ export function migrate(storage: DurableObjectStorage): void {
     storage.transactionSync(() => {
       for (const migration of MAIN_MIGRATIONS.slice(mainVersion)) sql.exec(migration);
       for (const migration of CORRECTION_MIGRATIONS.slice(correctionsApplied)) sql.exec(migration);
-      sql.exec(CLEAR_PRIVATE_HISTORY);
-      apply(ADD_CONSENT_VERSION);
-      apply(PAGE_WATCH);
-      apply(REQUESTED_WATCH_NOTICES);
-      apply(CONVERSATION_RESTART);
-      apply(OUTBOX_SENT_PARTS);
+      for (const migration of AFTER_CORRECTIONS) apply(migration);
       record(MIGRATIONS.length);
     });
     return;

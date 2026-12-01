@@ -187,6 +187,8 @@ describe("agent tools", () => {
       ["set_locale", ["timeZone", "language"]],
       ["forget", []],
       ["dont_remember", []],
+      ["read_connection", ["operation", "account", "query"]],
+      ["write_connection", ["account", "effect"]],
       ["task", ["op", "ref", "kind", "title", "plan"]],
     ]);
     const task = AGENT_TOOLS.find((t) => t.name === "task")?.inputSchema;

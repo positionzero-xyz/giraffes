@@ -1041,17 +1041,20 @@ export class AgentStore {
     readonly acceptable: AcceptableProposal | null;
     readonly tapped: readonly TappedProposal[];
   } {
-    const memory = this.sql.exec<{ summary: string; through: number }>("SELECT summary, through_turn_seq AS through FROM memory").one();
+    const memory = this.sql.exec<{ summary: string; through: number; restart: number }>(
+      "SELECT summary, through_turn_seq AS through, conversation_after_turn_seq AS restart FROM memory",
+    ).one();
+    const visibleAfter = Math.max(memory.through, memory.restart);
     const notes = this.sql
       .exec<{ text: string }>("SELECT text FROM memory_note ORDER BY id DESC LIMIT ?", limitNotes)
       .toArray()
       .reverse()
       .map((n) => n.text);
     const recent = this.sql
-      .exec<SeqTurn>("SELECT seq, role, text, at FROM turn WHERE seq > ? ORDER BY seq DESC LIMIT ?", memory.through, limitTurns)
+      .exec<SeqTurn>("SELECT seq, role, text, at FROM turn WHERE seq > ? ORDER BY seq DESC LIMIT ?", visibleAfter, limitTurns)
       .toArray()
       .reverse();
-    const unsummarized = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM turn WHERE seq > ?", memory.through).one().n;
+    const unsummarized = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM turn WHERE seq > ?", visibleAfter).one().n;
     return {
       summary: memory.summary,
       notes,
@@ -1178,7 +1181,7 @@ export class AgentStore {
 
   oldestBoxHistory(after: number): readonly SeqTurn[] {
     return this.sql.exec<SeqTurn>(
-      "SELECT seq, role, text, at FROM turn WHERE seq > MAX(?, (SELECT through_turn_seq FROM memory)) ORDER BY seq LIMIT ?",
+      "SELECT seq, role, text, at FROM turn WHERE seq > MAX(?, (SELECT MAX(through_turn_seq, conversation_after_turn_seq) FROM memory)) ORDER BY seq LIMIT ?",
       after,
       COMPACTION.promptTurns,
     ).toArray();
@@ -1229,6 +1232,10 @@ export class AgentStore {
           seen.memory,
           JSON.stringify(replyBackfill),
         );
+      }
+      if (commit.restartConversation) {
+        this.sql.exec("UPDATE memory SET conversation_after_turn_seq = (SELECT COALESCE(MAX(seq), 0) FROM turn)");
+        this.sql.exec("DELETE FROM box_session");
       }
       const cancelledIds: WakeupId[] = [];
       for (const key of commit.wakeupsCancel) {
@@ -2777,17 +2784,21 @@ export class AgentStore {
     });
   }
 
-  compactionInput(): CompactionInput {
-    const memory = this.sql.exec<{ summary: string; through_turn_seq: number }>("SELECT summary, through_turn_seq FROM memory").one();
+  compactionInput(allTurns = false): CompactionInput {
+    const memory = this.sql.exec<{ summary: string; through_turn_seq: number; conversation_after_turn_seq: number }>(
+      "SELECT summary, through_turn_seq, conversation_after_turn_seq FROM memory",
+    ).one();
     const through = memory.through_turn_seq;
-    const kept = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM turn WHERE seq <= ?", through).one().n;
+    const restart = memory.conversation_after_turn_seq;
+    const kept = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM turn WHERE seq <= ? AND seq > ?", through, restart).one().n;
+    const turnCount = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM turn WHERE seq > ?", Math.max(through, restart)).one().n;
     return {
       summary: memory.summary,
       throughSeq: through,
-      turnCount: this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM turn WHERE seq > ?", through).one().n,
+      turnCount,
       oldestTurns: this.sql
         .exec<{ seq: number; role: TurnRow["role"]; text: string; at: EpochMs; transient: number }>(
-          "SELECT seq, role, text, at, transient FROM turn ORDER BY seq LIMIT ?", kept + COMPACTION.foldTurns,
+          "SELECT seq, role, text, at, transient FROM turn WHERE seq > ? ORDER BY seq LIMIT ?", restart, kept + (allTurns ? turnCount : COMPACTION.foldTurns),
         )
         .toArray()
         .map((t) => ({ ...t, transient: t.transient === 1 })),
@@ -2900,7 +2911,8 @@ export class AgentStore {
     const min = (query: string) => this.sql.exec<{ t: EpochMs | null }>(query).one().t;
     const compaction = this.sql
       .exec<{ retry_at: EpochMs; turns: number; notes: number }>(
-        `SELECT compaction_retry_at AS retry_at, (SELECT COUNT(*) FROM turn WHERE seq > memory.through_turn_seq) AS turns,
+        `SELECT compaction_retry_at AS retry_at,
+           (SELECT COUNT(*) FROM turn WHERE seq > MAX(memory.through_turn_seq, memory.conversation_after_turn_seq)) AS turns,
            (SELECT COUNT(*) FROM memory_note) AS notes
          FROM memory`,
       )
@@ -3111,7 +3123,7 @@ export class AgentStore {
     this.sql.exec("DELETE FROM outside_write");
     this.sql.exec("DELETE FROM undo_turn");
     this.sql.exec("DELETE FROM turn");
-    this.sql.exec("UPDATE memory SET summary = '', through_turn_seq = 0, compaction_failures = 0, compaction_retry_at = 0");
+    this.sql.exec("UPDATE memory SET summary = '', through_turn_seq = 0, conversation_after_turn_seq = 0, compaction_failures = 0, compaction_retry_at = 0");
     this.sql.exec("DELETE FROM inbox WHERE kind IN ('wakeup', 'checkin')");
     this.sql.exec("UPDATE inbox SET payload = '{}' WHERE status IN ('done', 'failed')");
     this.sql.exec("UPDATE outbox SET texts = '[]', correction_spans = NULL, choice = NULL, options = NULL, reply_token = NULL, reply_expires = NULL, telegram_message_id = NULL, event_key = 'forgotten' WHERE status IN ('sent', 'dropped')");

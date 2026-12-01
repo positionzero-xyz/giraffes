@@ -15,7 +15,7 @@ function factsFrom(system: unknown, heading: string): string {
 }
 
 function expectSharedFacts(facts: string, confirmButton: string) {
-  for (const value of [...quietHours, "/erase", "/forget", "/export", "/memory", "/plan", "/key", confirmButton, NOTICE_URL]) {
+  for (const value of [...quietHours, "/erase", "/new", "/compact", "/forget", "/export", "/memory", "/plan", "/key", confirmButton, NOTICE_URL]) {
     expect(facts).toContain(value);
   }
   expect(facts).not.toMatch(/anthropic|claude|haiku|sonnet|opus|openai|gpt|gemini|mistral|qwen|brave|cloudflare|fly\.io|stripe/i);

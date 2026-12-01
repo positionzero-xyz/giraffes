@@ -39,7 +39,7 @@ const durable = {
   log_flush: { operational: "one failures retry_at" },
   log_outbox: { identity: "id", operational: "stream row created_at" },
   line_message: { identity: "id outbox_id", operational: "position created_at" },
-  memory: { chat: "summary", operational: "one through_turn_seq updated_at compaction_failures compaction_retry_at" },
+  memory: { chat: "summary", operational: "one through_turn_seq conversation_after_turn_seq updated_at compaction_failures compaction_retry_at" },
   memory_note: { saved: "text", identity: "id event_key", operational: "created_at" },
   meta: { operational: "k v" },
   model_key: {

@@ -7,6 +7,8 @@ export const CHAT_COMMANDS = {
   forget: "/forget",
   key: "/key",
   memory: "/memory",
+  new: "/new",
+  compact: "/compact",
   plan: "/plan",
 } as const;
 
@@ -22,6 +24,8 @@ export type Command =
   | { readonly kind: "plan" }
   | { readonly kind: "feedback"; readonly submitted: boolean }
   | { readonly kind: "export" }
+  | { readonly kind: "new_conversation" }
+  | { readonly kind: "compact" }
   | { readonly kind: "memory" }
   | { readonly kind: "memory_next" }
   | { readonly kind: "status" }
@@ -40,6 +44,8 @@ const EXACT: ReadonlyMap<string, Command> = new Map<string, Command>([
   ["/invite", { kind: "invite" }],
   ["/leave", { kind: "leave" }],
   [CHAT_COMMANDS.export, { kind: "export" }],
+  [CHAT_COMMANDS.new, { kind: "new_conversation" }],
+  [CHAT_COMMANDS.compact, { kind: "compact" }],
 ]);
 
 const KEY: ReadonlyMap<string, Command> = new Map<string, Command>([

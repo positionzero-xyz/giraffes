@@ -524,6 +524,7 @@ export type TurnCommit = {
   readonly turns: readonly NewTurn[];
   /** The person asked not to keep this batch in history. */
   readonly transient: boolean;
+  readonly restartConversation?: boolean;
   readonly outbound: Outbound | null;
   readonly wakeupsCancel: readonly WakeupKey[];
   readonly wakeupsAdd: readonly ReminderAdd[];

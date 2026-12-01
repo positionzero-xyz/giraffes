@@ -1361,7 +1361,7 @@ export class Agent extends DurableObject<Env> {
       return this.#commit(planWithoutModel(view, { kind: "ignored" }), view, a.key, { kind: "none" });
     }
     if (first.kind === "choice" && first.choice.kind === "backup") return this.#backupTap(first.choice.revision, view, a.key);
-    if (command) return this.#command(command, view, a);
+    if (command) return this.#command(command, view, a, claim);
     const plan = (batch.items[0].catchUp ? catchUpPlan : null) ?? await this.#planNow(a.key, view.now);
     if (plan.kind === "lapsed") {
       const alreadyToldToday = this.#store.toldToday("lapsed", startOfLocalDay(view.now, view.tz));
@@ -1610,7 +1610,7 @@ export class Agent extends DurableObject<Env> {
     this.#store.releaseBatch(keys, (now + MODEL_RETRY_BASE_MS * 2 ** (attempts - 1)) as EpochMs, [], now);
   }
 
-  async #command(command: Exclude<Command, { kind: "memory" | "memory_next" | "claude_remove" | "export" | "withheld_secret" }>, view: TurnView, a: AgentRow): Promise<void> {
+  async #command(command: Exclude<Command, { kind: "memory" | "memory_next" | "claude_remove" | "export" | "withheld_secret" }>, view: TurnView, a: AgentRow, claim: Claim): Promise<void> {
     const agent = a.key;
     if (this.#deps.admission === "beta" && (command.kind === "invite" || command.kind === "join")) return this.#betaCommand(command, view, agent);
     switch (command.kind) {
@@ -1628,6 +1628,10 @@ export class Agent extends DurableObject<Env> {
         const reply = planWithoutModel(view, { kind: "command", text, note: text });
         return this.#commit({ ...reply, watchStop: command.key }, view, agent, { kind: "none" });
       }
+      case "new_conversation":
+        return this.#newConversation(view, agent);
+      case "compact":
+        return this.#compactCommand(view, a, claim);
       case "claude":
         return this.#boxCommand(view, agent);
       case "key":
@@ -1660,6 +1664,29 @@ export class Agent extends DurableObject<Env> {
       default:
         return assertNever(command);
     }
+  }
+
+  #newConversation(view: TurnView, agent: AgentKey): void {
+    const text = NOTICES[view.language].newConversation;
+    const commit = planWithoutModel(view, { kind: "command", text, note: text });
+    this.#commit({ ...commit, restartConversation: true }, view, agent, { kind: "none" });
+  }
+
+  async #compactCommand(view: TurnView, a: AgentRow, claim: Claim): Promise<void> {
+    const agent = a.key;
+    const t = NOTICES[view.language];
+    const input = this.#store.compactionInput(true);
+    if (input.turnCount === 0) return this.#reply(view, agent, t.compactEmpty);
+    const person = await this.#planNow(agent, view.now);
+    if (person.kind === "lapsed") return this.#reply(view, agent, t.compactBusy);
+
+    try {
+      if (!(await this.#compactStep(person, "asked", claim, "answer", true))) return this.#reply(view, agent, t.compactBusy);
+    } catch {
+      diagnostic("turn_compaction_failed");
+      return this.#reply(view, agent, t.compactBusy);
+    }
+    return this.#reply(view, agent, t.compacted);
   }
 
   #exportCommand(view: TurnView, a: AgentRow): void {
@@ -2430,11 +2457,11 @@ export class Agent extends DurableObject<Env> {
   }
 
   /** One compaction page sized to the smallest budget among the person's lanes. Returns true on commit. */
-  async #compactStep(person: Plan, trigger: CompactionTrigger, claim: Claim, noticeTrigger: NoticeTrigger = "background"): Promise<boolean> {
+  async #compactStep(person: Plan, trigger: CompactionTrigger, claim: Claim, noticeTrigger: NoticeTrigger = "background", allTurns = false): Promise<boolean> {
     if (this.#store.compactionRetryAt() > this.#deps.clock.now()) return false;
     const budget = this.#access(noticeTrigger).budget("compaction", COMPACTION_SYSTEM, person);
     if (budget === null) return false;
-    const plan = planCompaction(this.#store.compactionInput(), budget, trigger);
+    const plan = planCompaction(this.#store.compactionInput(allTurns), budget, trigger);
     if (!plan) return false;
     let served: Served<"compaction">;
     try {

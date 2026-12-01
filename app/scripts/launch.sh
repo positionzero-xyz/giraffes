@@ -145,7 +145,7 @@ if [ -n "$tg" ]; then
   put TELEGRAM_BOT_TOKEN "$tg"
   put TELEGRAM_WEBHOOK_SECRET "$tg_secret"
   if [ $dry = 0 ]; then
-    curl -fsS "https://api.telegram.org/bot$tg/setWebhook" --data-urlencode "url=$url/webhook/telegram" --data-urlencode "secret_token=$tg_secret" >/dev/null
+    curl -fsS "https://api.telegram.org/bot$tg/setWebhook" --data-urlencode "url=$url/webhook/telegram" --data-urlencode "secret_token=$tg_secret" --data-urlencode 'allowed_updates=["message","edited_message","callback_query","my_chat_member","message_reaction"]' >/dev/null
     echo "   Telegram webhook points at $url/webhook/telegram"
   fi
 fi

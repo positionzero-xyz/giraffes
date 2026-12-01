@@ -27,6 +27,15 @@ const Message = z.looseObject({
   reply_to_message: QuotedMessage,
 });
 type Message = z.infer<typeof Message>;
+const ReactionType = z.looseObject({ type: z.string(), emoji: z.string().optional().catch(undefined) });
+const MessageReaction = z.object({
+  message_id: MessageId,
+  date: z.number().int().positive().max(Math.floor(Number.MAX_SAFE_INTEGER / 1000)),
+  chat: Chat,
+  user: Sender,
+  old_reaction: z.array(ReactionType),
+  new_reaction: z.array(ReactionType),
+});
 const TelegramFile = z.object({ ok: z.literal(true), result: z.object({ file_path: z.string().regex(/^[\w./-]+$/).refine((p) => !p.includes("..")).optional(), file_size: FileSize }) });
 const InlineButton = z.object({ text: z.string(), callback_data: z.string().optional() });
 const InlineMarkup = z.object({ inline_keyboard: z.array(z.array(InlineButton)) });
@@ -40,6 +49,7 @@ const Update = z.object({
   callback_query: z
     .object({ id: z.string(), from: Sender, message: z.object({ chat: Chat, reply_markup: InlineMarkup.optional() }).optional(), data: z.string().optional() })
     .optional(),
+  message_reaction: MessageReaction.optional(),
 });
 type Update = z.infer<typeof Update>;
 type TelegramEvent = { readonly chatId: number; readonly at: EpochMs; readonly event: ChannelEvent; readonly languageCode: string | undefined };
@@ -80,8 +90,25 @@ function optionReply(data: string, markup: z.infer<typeof InlineMarkup> | undefi
   return button?.callback_data === data ? { kind: "message", text: button.text, optionEpoch: epoch as ForgetEpoch } : null;
 }
 
+function addedEmoji(oldReaction: readonly z.infer<typeof ReactionType>[], newReaction: readonly z.infer<typeof ReactionType>[]): string | null {
+  const before = new Set(oldReaction.flatMap((r) => (r.type === "emoji" && r.emoji !== undefined ? [r.emoji] : [])));
+  return newReaction.find((r) => r.type === "emoji" && r.emoji !== undefined && !before.has(r.emoji))?.emoji ?? null;
+}
+
 /** A tap carries no time of its own, so `now` stands in for it. */
 function toEvent(u: Update, now: EpochMs): TelegramEvent | null {
+  const reaction = u.message_reaction;
+  if (reaction?.chat.type === "private") {
+    const emoji = addedEmoji(reaction.old_reaction, reaction.new_reaction);
+    if (emoji === null) return null;
+    const at = (reaction.date * 1000) as EpochMs;
+    return {
+      chatId: reaction.chat.id,
+      at,
+      event: { kind: "reaction", emoji, messageId: String(reaction.message_id) },
+      languageCode: reaction.user?.language_code,
+    };
+  }
   const tap = u.callback_query;
   if (tap?.message?.chat.type === "private") {
     const b = tap.data === undefined ? null : parseButton(tap.data);

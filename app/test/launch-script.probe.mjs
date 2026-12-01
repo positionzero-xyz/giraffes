@@ -60,3 +60,12 @@ ${secretStep}
     api.close();
   }
 });
+
+test("launch asks Telegram for every update kind Giraffe handles, including reactions", async () => {
+  const app = fileURLToPath(new URL("../", import.meta.url));
+  const launch = await readFile(join(app, "scripts", "launch.sh"), "utf8");
+  const call = launch.split("\n").find((line) => line.includes("setWebhook")) ?? "";
+  for (const kind of ["message", "edited_message", "callback_query", "my_chat_member", "message_reaction"]) {
+    assert.ok(call.includes(`\"${kind}\"`), `${kind} is missing from setWebhook allowed_updates`);
+  }
+});

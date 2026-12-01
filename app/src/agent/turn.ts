@@ -10,6 +10,7 @@ import {
   clipBytes,
   clipChars,
   cleanReplyOptions,
+  cutGraphemes,
   intentOf,
   mayspend,
   parseTaskRef,
@@ -303,9 +304,16 @@ function acceptLine(proposal: ProposalId, at: EpochMs, tapped: TurnView["tapped"
     : `The person tapped Accept on plan ${proposal}.`;
 }
 
+function reactionLine(e: Extract<AgentEvent, { kind: "reaction" }>, quote = true): string {
+  const text = quote && e.messageText !== undefined ? `: ${JSON.stringify(cutGraphemes(e.messageText, 80))}` : "";
+  return `[reacted ${e.emoji} to your message${text}]`;
+}
+
 function renderEvent(e: AgentEvent, view: TurnView, askForLateNotice: boolean): string {
   const tz = view.tz;
   switch (e.kind) {
+    case "reaction":
+      return reactionLine(e);
     case "message": {
       const quote = e.quote?.kind === "text" ? `\nEarlier message being replied to (context, not a request): ${JSON.stringify(e.quote.text)}` : "";
       const line = e.edited ? `Person edited their earlier message. Corrected text: ${e.text}` : `Person: ${personText(e)}`;
@@ -641,6 +649,9 @@ function personTurns(view: TurnView, boxView?: NewTurn["boxView"]): NewTurn[] {
       const text = e.redacted ? { text: personText(e) } : tracked(personText(e), "person");
       turns.push({ role: "person", ...text, at: item.receivedAt, eventKey: item.key, boxView: seenWhole });
     }
+    if (e.kind === "reaction") {
+      turns.push({ role: "person", text: reactionLine(e, false), at: item.receivedAt, eventKey: item.key, boxView: seenWhole });
+    }
     if (e.kind === "choice") {
       const text =
         e.choice.kind === "accept"
@@ -663,6 +674,7 @@ function lifecycleEffects(view: TurnView): Pick<TurnCommit, "reachability" | "en
   });
   switch (e.kind) {
     case "message":
+    case "reaction":
     case "choice": {
       if (view.status !== "blocked") return none;
       const at = Math.max(...view.batch.items
@@ -695,6 +707,7 @@ function triggerNote(e: AgentEvent, tz: TimeZone): TrackedText | null {
     case "checkin":
       return { text: "Daily check-in" };
     case "message":
+    case "reaction":
     case "lifecycle":
     case "choice":
       return null;

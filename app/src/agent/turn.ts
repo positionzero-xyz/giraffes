@@ -127,7 +127,7 @@ const StandardActionSchema = z.discriminatedUnion("type", [
     repeat: z
       .union([z.enum(REPEATS), z.number()])
       .nullish()
-      .describe(`Only for a routine the person asked for: daily, weekdays (Monday to Friday), weekly (weekday of at), monthly (day of at, or month end if shorter), or a whole number from ${REPEAT_DAYS.min} to ${REPEAT_DAYS.max} for every N days. Omit for a one-off.`),
+      .describe(`Requested routines only: daily, weekdays (Mon-Fri), weekly (weekday of at), monthly (use the requested day in at even if the first month is shorter; code uses month end), or an integer ${REPEAT_DAYS.min}-${REPEAT_DAYS.max} for every N days. Omit for one-offs.`),
     timeZone: z.string().nullable()
       .describe("IANA zone of at, such as Europe/London. Omit unless the person specified a zone for this reminder.")
       .transform((zone) => zone && /^[A-Za-z]/.test(zone) ? parseTimeZone(zone) : null)

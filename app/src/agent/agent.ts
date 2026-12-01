@@ -263,6 +263,19 @@ type RunningTurn = {
   stopped: boolean;
 };
 
+/**
+ * /stop stops only the person's own messages, reactions and /compact. A reminder, check-in, tap or other command runs to
+ * the end: stopping it would drop what it owes them, or leave an account change half done with no word of it.
+ */
+function stoppable(batch: Batch): boolean {
+  return batch.items.every(({ event }) => {
+    if (event.kind === "reaction") return true;
+    if (event.kind !== "message") return false;
+    const command = commandOf(event);
+    return command === null || command.kind === "compact";
+  });
+}
+
 export type AgentSnapshot = {
   readonly agent: { readonly key: AgentKey; readonly status: PersonStatus; readonly tz: TimeZone; readonly language: Language } | null;
   readonly turns: readonly TurnRow[];
@@ -409,7 +422,7 @@ export class Agent extends DurableObject<Env> {
   /** Finalise the in-flight batch before aborting it, so its late answer is dropped rather than retried. */
   #stopRunningTurn(): boolean {
     const running = this.#runningTurn;
-    if (!running || running.stopped) return false;
+    if (!running || running.stopped || !stoppable(running.batch)) return false;
     running.stopped = true;
     const a = this.#agent();
     const view = running.view ?? this.#view(running.batch, a);
@@ -1608,7 +1621,7 @@ export class Agent extends DurableObject<Env> {
         const read: ConnectionRead = { type: "read_connection", operation: "calendar_events", account: "", query: `${calendarCheckin}/${tomorrow}` };
         const result = await this.#readConnection({ reader: this.#connectedRead, read,
           question: "Give today's short calendar check-in in the person's language. Return an empty text when there are no events. Do not claim an unreadable calendar is empty.",
-          mixed: false, background: true, access, plan, claim, source: served.call, agent: a, view: shown });
+          mixed: false, background: true, access, plan, claim, stop: running.abort.signal, source: served.call, agent: a, view: shown });
         return result === null ? { kind: "fenced" as const } : { kind: "connected" as const, ...result, trimmed: served.trimmed };
       }
       if (served.kind === "ok" && newest?.kind === "message" && !served.value.actions.some((action) => action.type === "forget")) {
@@ -1616,7 +1629,7 @@ export class Agent extends DurableObject<Env> {
         if (read) {
           const question = shown.batch.items.flatMap(({ event }) => event.kind === "message" && !event.edited ? [event.text] : []).join("\n");
           const mixed = served.value.tasks.length > 0 || served.value.actions.some((action) => !["read_connection", "send", "quiet", "dont_remember"].includes(action.type));
-          const result = await this.#readConnection({ reader, read, question, mixed, access, plan, claim, source: served.call, agent: a, view: shown, file: (served.value as TurnOutput).file, fileProblem: (served.value as TurnOutput).fileProblem });
+          const result = await this.#readConnection({ reader, read, question, mixed, access, plan, claim, stop: running.abort.signal, source: served.call, agent: a, view: shown, file: (served.value as TurnOutput).file, fileProblem: (served.value as TurnOutput).fileProblem });
           return result === null ? { kind: "fenced" as const } : { kind: "connected" as const, ...result, trimmed: served.trimmed };
         }
       }
@@ -1814,19 +1827,19 @@ export class Agent extends DurableObject<Env> {
 
   async #readConnection(input: {
     reader: ConnectionReader | undefined; read: ConnectionRead; question: string; mixed: boolean; background?: true; access: ModelAccess; plan: Plan;
-    claim: Claim; source: CallRecord; agent: AgentRow; view: TurnView; file?: TurnOutput["file"]; fileProblem?: TurnOutput["fileProblem"];
+    claim: Claim; stop: AbortSignal; source: CallRecord; agent: AgentRow; view: TurnView; file?: TurnOutput["file"]; fileProblem?: TurnOutput["fileProblem"];
   }): Promise<{ commit: TurnCommit; withheld: TurnCommit; costMicro: MicroUsd; current: () => boolean } | null> {
-    const { reader, read, question, access, plan, claim, source, agent, view } = input;
+    const { reader, read, question, access, plan, claim, stop, source, agent, view } = input;
     if (!claim.live()) return null;
     const unavailable = view.language === "th" ? "ตอนนี้ใช้การเชื่อมต่อนี้ไม่ได้ค่ะ" : "That connection is unavailable.";
     let text = input.background ? "" : unavailable;
     let costMicro = source.costMicro;
     let current = claim.live;
-    const evidence = await reader?.({ request: read, identity: agent.identity, tz: view.tz, signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    const evidence = await reader?.({ request: read, identity: agent.identity, tz: view.tz, signal: AbortSignal.any([AbortSignal.timeout(15_000), stop]) }).catch(() => null);
     if (evidence?.kind === "evidence" && claim.live() && evidence.current()) {
       const answered = await access.call({
         purpose: "planning", system: CONNECTION_ANSWER_SYSTEM, prompt: connectionAnswerPrompt(question, evidence.text),
-        plan, claim: { ...claim, live: () => claim.live() && evidence.current() }, continueFrom: source,
+        plan, claim: { ...claim, live: () => claim.live() && evidence.current() }, stop, continueFrom: source,
       });
       if (answered.kind === "ok" || answered.kind === "failed") costMicro = (costMicro + answered.call.costMicro) as MicroUsd;
       if (answered.kind === "ok" && evidence.current()) {
@@ -2788,6 +2801,8 @@ export class Agent extends DurableObject<Env> {
       case "unauthorized":
         this.#store.applyBox(needsEnsure(box, now), null, [missed("rejected")], now, noticeTrigger);
         return { kind: "moved_on", transient: true, told: false };
+      case "stopped":
+        return { kind: "fenced" };
       case "unavailable":
         diagnostic("box_unavailable");
         if (this.#backupKeyCanServe(now, purpose)) this.#skipBoxUntil = now + BOX.skipAfterUnavailableMs;

@@ -42,6 +42,8 @@ export type BoxReply =
   | { readonly kind: "stale" }
   | { readonly kind: "unauthorized" }
   | { readonly kind: "unavailable"; readonly detail: string }
+  /** The caller stopped the request, so it says nothing about the box. */
+  | { readonly kind: "stopped" }
   /** The box's image has no files route yet, so it can't read this turn's photos and PDFs. */
   | { readonly kind: "no_files" };
 
@@ -227,7 +229,7 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
       if (takeover && res.ok && res.headers.get("content-type") === "application/x-ndjson") res = await takeoverReply(res, takeover);
       text = await res.text();
     } catch (err) {
-      return { kind: "unavailable", detail: reason(err) };
+      return stop?.aborted ? { kind: "stopped" } : { kind: "unavailable", detail: reason(err) };
     }
     if (res.status === 409) return { kind: "signed_out" };
     if (res.status === 412 && Stale.safeParse(jsonOrNull(text)).success) return { kind: "stale" };

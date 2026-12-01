@@ -588,6 +588,51 @@ describe("reminders", () => {
   });
 });
 
+describe("stopping a turn", () => {
+  const told = (c: DevChat, text: string) =>
+    vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain(text), { timeout: 3000, interval: 10 });
+
+  test("/stop ends a held turn on our lane at once, nothing retries it, and the next message is answered", async () => {
+    const model = scripted([hold(chat("Too late.")), chat("After stop.")]);
+    const c = await devChat("stopdev", { model, at: "2099-11-04T10:00" });
+
+    await c.post("slow question");
+    await until(() => model.calls.length === 1);
+    await c.post("/stop");
+    await told(c, "Stopped.");
+    await c.settle();
+    await c.say("next question");
+
+    expect(await c.received()).toEqual(["Stopped.", "After stop."]);
+    expect(c.logs("turn").map((l) => [l.eventKind, l.outcome])).toEqual([["message", "stopped"], ["message", "no_model"], ["message", "acted"]]);
+    expect(c.logs("model_call").map((l) => [l.backend, l.status])).toEqual([["included", "in_doubt"], ["included", "settled"]]);
+    model.assertDone();
+  });
+
+  test.each([
+    ["one-off reminder", schedule("call-mom", "2099-11-04T18:00", "Remind: call mom")],
+    ["daily routine", routine("call-mom", "2099-11-04T18:00", "Remind: call mom", "daily")],
+  ])("/stop during a %s's turn says nothing is running, and the reminder still arrives", async (_, set) => {
+    const model = scripted([turn({ actions: [set, send("Set.")] }), hold(chat("Time to call mom."))]);
+    const c = await devChat("stoprem", { model, at: "2099-11-04T10:00" });
+    await c.say("remind me at 6pm to call mom");
+    expect(await c.received()).toEqual(["Set."]);
+
+    c.clock.set(local("2099-11-04T18:00"));
+    const firing = c.settle();
+    await until(() => model.calls.length === 2);
+    await c.post("/stop");
+    await told(c, "Nothing is running.");
+    model.release();
+    await firing;
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Nothing is running.", "Time to call mom."]);
+    expect(c.logs("turn").map((l) => l.outcome)).not.toContain("stopped");
+    model.assertDone();
+  });
+});
+
 describe("routines", () => {
   const reminders = async (c: Awaited<ReturnType<typeof devChat>>) =>
     (await c.snapshot()).pendingWakeups.filter((w) => w.kind === "reminder").map((w) => [w.key, wall(w.dueAt), w.kind === "reminder" ? w.repeat : null]);

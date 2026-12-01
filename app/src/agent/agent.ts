@@ -752,12 +752,12 @@ export class Agent extends DurableObject<Env> {
     const now = this.#deps.clock.now();
     const wipeDeadline = "wipeFailedAt" in box && box.wipeFailedAt !== undefined
       ? box.wipeFailedAt + ACCOUNT_WIPE_GRACE_MS : null;
-    const removingDisk = (box.kind === "remove-volume" || box.kind === "remove-app" ||
-      (box.kind === "relocate" && box.resume !== "wipe-fly")) &&
-      (box.target?.disk != null || (box.target?.disks?.length ?? 0) > 0);
+    // An app with no disk left backs off too, so a failing app delete is not retried every minute.
+    const removing = (box.kind === "remove-volume" || box.kind === "remove-app" ||
+      (box.kind === "relocate" && box.resume !== "wipe-fly")) && box.target != null;
     let delay = box.kind === "unverified" && job.billing.kind === "done" ? ACCOUNT_RECEIPT_MS : ACCOUNT_RETRY_MS;
     const wipingStaticBox = box.kind === "wipe-static";
-    if (wipingStaticBox || wipeDeadline !== null || removingDisk) {
+    if (wipingStaticBox || wipeDeadline !== null || removing) {
       const graceLeft = wipeDeadline === null ? 0 : wipeDeadline - now;
       const waitingFor = wipingStaticBox || graceLeft > 0 ? "box-wipe" : "disk-delete";
       const attempts = job.boxRetry?.waitingFor === waitingFor ? job.boxRetry.attempts : 0;
@@ -841,6 +841,18 @@ export class Agent extends DurableObject<Env> {
     return this.#resolveAccountBox(person, reference);
   }
 
+  #failedWipe(step: Extract<EraseBox, { kind: "relocate"; resume: "wipe-fly" }>, eraseAccount?: true): EraseBox {
+    const now = this.#deps.clock.now();
+    const { box } = step;
+    const wipeFailedAt = eraseAccount ? (step.wipeFailedAt ?? now) : undefined;
+    const wipeFailures = box.neverServed === true && box.setup != null ? (step.wipeFailures ?? 0) + 1 : undefined;
+    if ((wipeFailures !== undefined && wipeFailures >= FAILED_SETUP_MAX_WIPE_ATTEMPTS) ||
+      (wipeFailedAt !== undefined && now - wipeFailedAt >= ACCOUNT_WIPE_GRACE_MS)) {
+      return { kind: "remove-volume", box, target: step.target, wipeSkipped: true };
+    }
+    return { ...step, wipeFailures, wipeFailedAt };
+  }
+
   async #retireBoxStep({ person, epoch, box: step, eraseAccount }: {
     readonly person: AgentKey; readonly epoch: ForgetEpoch; readonly box: EraseBox; readonly eraseAccount?: true;
   }): Promise<EraseBox> {
@@ -870,9 +882,10 @@ export class Agent extends DurableObject<Env> {
         if (check && !check.ok && check.missing) return { kind: "reclaimed", host: "fly" };
         if (!check?.ok) return step;
         if (check.state === "gone") {
-          // A disk that disappears before the box acknowledged a wipe never becomes a wiped box.
+          // A disk that disappears before the box acknowledged a wipe never becomes a wiped box. It waits out
+          // the wipe grace like a failed wipe, so one wrong "gone" reading can't delete a live disk early.
           return step.resume === "wipe-fly"
-            ? { kind: "reclaimed", host: "fly" }
+            ? this.#failedWipe(step, eraseAccount)
             : { kind: "remove-app", box, target: step.target, wipeSkipped: step.wipeSkipped, diskDeleteAccepted: step.diskDeleteAccepted };
         }
         return step.resume === "wipe-fly"
@@ -885,17 +898,7 @@ export class Agent extends DurableObject<Env> {
         const fallback = step.kind === "wipe-fly"
           ? { kind: "relocate", box, target: step.target, resume: "wipe-fly", wipeFailures: step.wipeFailures, wipeFailedAt: step.wipeFailedAt } satisfies EraseBox
           : step;
-        const failedWipe = (): EraseBox => {
-          if (fallback.kind !== "relocate") return fallback;
-          const now = this.#deps.clock.now();
-          const wipeFailedAt = eraseAccount ? (fallback.wipeFailedAt ?? now) : undefined;
-          const wipeFailures = box.neverServed === true && box.setup != null ? (fallback.wipeFailures ?? 0) + 1 : undefined;
-          if ((wipeFailures !== undefined && wipeFailures >= FAILED_SETUP_MAX_WIPE_ATTEMPTS) ||
-            (wipeFailedAt !== undefined && now - wipeFailedAt >= ACCOUNT_WIPE_GRACE_MS)) {
-            return { kind: "remove-volume", box, target: fallback.target, wipeSkipped: true };
-          }
-          return { ...fallback, wipeFailures, wipeFailedAt };
-        };
+        const failedWipe = (): EraseBox => fallback.kind === "relocate" ? this.#failedWipe(fallback, eraseAccount) : fallback;
         if (!box.incarnation) {
           const health = await deps.client.health(box.url, token);
           if (health.kind !== "up" || !health.box) return failedWipe();
@@ -915,7 +918,7 @@ export class Agent extends DurableObject<Env> {
       }
       case "remove-volume": {
         const retired = await fly?.retireWipedDisk(box.name, step.target);
-        const progress = eraseAccount && step.wipeSkipped && retired?.diskDeleteAccepted
+        const progress = eraseAccount && retired?.diskDeleteAccepted
           ? { ...step, diskDeleteAccepted: true } satisfies EraseBox
           : step;
         if (retired?.ok) return { ...progress, kind: "remove-app" };
@@ -926,12 +929,11 @@ export class Agent extends DurableObject<Env> {
       case "remove-app": {
         const removed = await fly?.removeRetiredApp(box.name);
         if (removed?.ok) {
-          if (eraseAccount && step.wipeSkipped && step.diskDeleteAccepted) {
-            return { kind: "reclaimed", host: "fly", deletedWithoutWipe: true };
-          }
-          return step.target.disk === null || step.wipeSkipped
-            ? { kind: "reclaimed", host: "fly" }
-            : { kind: "wiped", host: "fly" };
+          if (step.target.disk !== null && !step.wipeSkipped) return { kind: "wiped", host: "fly" };
+          if (!eraseAccount) return { kind: "reclaimed", host: "fly" };
+          return step.diskDeleteAccepted
+            ? { kind: "reclaimed", host: "fly", deletedWithoutWipe: true }
+            : { kind: "reclaimed", host: "fly", deletedNoDiskLeft: true };
         }
         return removed && !removed.ok && removed.missing
           ? { ...step, kind: "relocate", resume: "remove-app" }
@@ -949,7 +951,9 @@ export class Agent extends DurableObject<Env> {
       id: job.id, to: job.to, intent: "requested", reply: job.reply,
       texts: [[
         copy.receipt,
-        ...(job.box?.kind === "reclaimed" ? [job.box.deletedWithoutWipe ? copy.deletedUnwipedBox : copy.reclaimedBox] : []),
+        ...(job.box?.kind === "reclaimed"
+          ? [job.box.deletedWithoutWipe ? copy.deletedUnwipedBox : job.box.deletedNoDiskLeft ? copy.deletedBoxNoDisk : copy.reclaimedBox]
+          : []),
         ...(job.box?.host === "fly" ? [copy.flyCopies] : []),
         ...(job.endedSubscription ? [copy.subscriptionEnded] : []),
         copy.stripeRecords,

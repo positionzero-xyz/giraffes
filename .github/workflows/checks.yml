@@ -25,6 +25,9 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
+      - name: box packages for the dev bridge types
+        run: npm ci
+        working-directory: box
       - name: typecheck
         run: npx tsc --noEmit
       - name: app tests

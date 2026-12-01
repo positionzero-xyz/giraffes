@@ -204,7 +204,11 @@ export type AgentRequest = {
 export type AgentFile = { readonly type: "image" | "document"; readonly media_type: string; readonly data: string };
 export type SessionUsed = { readonly id: string; readonly resumed: boolean };
 export type AgentCall = { readonly name: string; readonly input: Json };
-type ToolCalls = { readonly calls: AgentCall[]; readonly refusedCalls: (AgentCall & { readonly problems: string[] })[] };
+type ToolCalls = {
+  readonly calls: AgentCall[];
+  readonly refusedCalls: (AgentCall & { readonly problems: string[] })[];
+  readonly webOutcome?: "lookup" | "actions_blocked";
+};
 export type AgentReply =
   | { readonly status: 200; readonly body: ToolCalls & { text: string; session: SessionUsed; usage: Usage | null; stop: "end" | "refusal" | "max_tokens"; costUsd: number | null } }
   | { readonly status: 409; readonly body: { error: "signed_out" } }
@@ -322,21 +326,32 @@ function toolProblems(content: unknown): string[] {
 function toolCalls(events: readonly Json[]): ToolCalls {
   const byId = new Map<string, AgentCall>();
   const results = new Map<string, Json>();
-  let usedWeb = false;
+  const lookups = new Set<string>();
+  let sawWebResult = false;
+  let blockedAction = false;
   for (const e of events) {
     const message = isObject(e.message) ? e.message : null;
     const content = Array.isArray(message?.content) ? message.content : [];
-    // From this point the model can see outside text. Apply only actions it proposed before the lookup.
-    if (e.type === "assistant" && content.some((block) => isObject(block) && isWebUse(block))) usedWeb = true;
     for (const block of content) {
       if (!isObject(block)) continue;
-      if (!usedWeb && e.type === "assistant" && block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string" && block.name.startsWith(TOOL_PREFIX)) {
-        byId.set(block.id, { name: block.name.slice(TOOL_PREFIX.length), input: isObject(block.input) ? block.input : {} });
+      if (e.type === "assistant" && block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+        if (isWebUse(block)) lookups.add(block.id);
+        if (block.name.startsWith(TOOL_PREFIX)) {
+          if (sawWebResult) blockedAction = true;
+          else byId.set(block.id, { name: block.name.slice(TOOL_PREFIX.length), input: isObject(block.input) ? block.input : {} });
+        }
       }
-      if (e.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string") results.set(block.tool_use_id, block);
+      if (e.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string") {
+        // An error result can also carry outside text. A lookup request alone cannot.
+        if (lookups.has(block.tool_use_id)) sawWebResult = true;
+        results.set(block.tool_use_id, block);
+      }
     }
   }
-  const out: ToolCalls = { calls: [], refusedCalls: [] };
+  const out: ToolCalls = {
+    calls: [], refusedCalls: [],
+    ...(lookups.size === 0 ? {} : { webOutcome: blockedAction ? "actions_blocked" : "lookup" }),
+  };
   for (const [id, call] of byId) {
     const result = results.get(id);
     if (!result) continue;
@@ -443,10 +458,13 @@ export async function agentTurn(cli: Cli, req: AgentRequest, signal: AbortSignal
     run = await runClaude(cli, agentArgs(req, toolsFile, session), input(), TURN_TIMEOUT_MS, signal, env);
   }
   rmSync(dirname(toolsFile), { recursive: true, force: true });
-  deleteSessionTranscripts(configDir, [...(req.ephemeral === true ? [session.id] : []), ...(replaced === null ? [] : [replaced])]);
-  if (signal?.aborted) return { status: 502, body: { error: "claude_failed" } };
   const events = run.stdout.split("\n").map(parseJson).filter(isObject);
   const result = events.findLast((e) => e.type === "result");
+  const actions = toolCalls(events);
+  const incomplete = signal?.aborted || run.code !== 0 || !result || result.is_error !== false;
+  const discard = req.ephemeral || actions.webOutcome !== undefined || (req.web !== undefined && incomplete);
+  deleteSessionTranscripts(configDir, [...(discard ? [session.id] : []), ...(replaced === null ? [] : [replaced])]);
+  if (signal?.aborted) return { status: 502, body: { error: "claude_failed" } };
   if (run.code !== 0 || !result || result.is_error !== false) {
     diagnostic({ code: "agent_failed", exit: run.code });
     const status = await authStatus(cli, signal);
@@ -458,7 +476,7 @@ export async function agentTurn(cli: Cli, req: AgentRequest, signal: AbortSignal
     status: 200,
     body: {
       text: typeof result.result === "string" ? webReply(result.result, events) : "",
-      ...toolCalls(events),
+      ...actions,
       session: { id: session.id, resumed: session.resume },
       usage: usageOf(result.usage),
       stop: result.stop_reason === "refusal" ? "refusal" : result.stop_reason === "max_tokens" ? "max_tokens" : "end",

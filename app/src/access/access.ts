@@ -430,7 +430,8 @@ export class ModelAccess {
     const historyCut = (startedFresh ? fresh : turn).historyCut;
     const firstOmitted = historyCut > 0 ? prompt.historySeqs?.at(-historyCut) : undefined;
     const sentThrough = firstOmitted === undefined ? prompt.sentThrough : firstOmitted - 1;
-    const call: CallRecord = { lane: "box", model: route.ref, costMicro: 0 as MicroUsd, box: { session: answer.session?.id ?? null, sentThrough } };
+    const sessionUsed = attempt.kind === "ok" && attempt.value.webOutcome !== undefined ? null : answer.session?.id ?? null;
+    const call: CallRecord = { lane: "box", model: route.ref, costMicro: 0 as MicroUsd, box: { session: sessionUsed, sentThrough } };
     const trimmed = historyCut > 0;
     return { kind: "served", served: attempt.kind === "ok" ? { kind: "ok", value: attempt.value, call, trimmed } : { kind: "failed", call, trimmed } };
   }

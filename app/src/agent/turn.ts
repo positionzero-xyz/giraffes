@@ -39,7 +39,7 @@ import { NOTICES, type FixedNotice, type Notices } from "../notices";
 import { AGENT_SYSTEM } from "./prompt";
 import { bytesOf, fitPrompt, renderPrompt, type PromptParts, type PromptSection } from "../model/prompt";
 import type { JsonSchema } from "../model/client";
-import type { BoxWebPolicy } from "../box/client";
+import { BoxWebOutcome, type BoxWebPolicy } from "../box/client";
 import {
   admitReminder,
   checkinWakeup,
@@ -201,7 +201,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
 
 const AgentCall = z.object({ name: z.string(), input: z.record(z.string(), z.unknown()) });
 const RefusedCalls = z.array(AgentCall.extend({ problems: z.array(z.string()) })).optional();
-const AgentReply = z.object({ text: z.string(), calls: z.array(AgentCall), refusedCalls: RefusedCalls });
+const AgentReply = z.object({ text: z.string(), calls: z.array(AgentCall), refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
 
 /** An agent session's reply as a turn output, for the same checks as any other; null when the box sent something else. */
 export function turnFromAgent(raw: unknown): unknown {
@@ -219,6 +219,7 @@ export function turnFromAgent(raw: unknown): unknown {
   return {
     actions: [...reply.data.calls.filter((c) => c.name !== TASK_TOOL).map((c) => ({ ...c.input, type: c.name })), text ? { type: "send", text } : { type: "quiet" }],
     refusedCalls,
+    webOutcome: reply.data.webOutcome,
     tasks,
     about: tasks.at(-1)?.ref ?? "",
   };
@@ -243,7 +244,7 @@ export const TurnOutputSchema = z.object({
   tasks: z.array(TaskOpSchema).describe(`At most ${TASKS.maxOps}. Use [] when the turn is chat or a reminder.`),
   about: z.string().describe('The ref of the open task your messages this turn are about, or "".'),
 });
-export const BoxTurnOutputSchema = TurnOutputSchema.extend({ refusedCalls: RefusedCalls });
+export const BoxTurnOutputSchema = TurnOutputSchema.extend({ refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
 export type TurnOutput = z.infer<typeof BoxTurnOutputSchema>;
 
 export type InboxItem = {
@@ -717,7 +718,8 @@ function triggerNote(e: AgentEvent, tz: TimeZone): TrackedText | null {
 }
 
 export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrections?: ReadonlySet<number>): TurnCommit {
-  if (out.actions.some((a) => a.type === "forget")) return planWithoutModel(given, { kind: "forget_offer" });
+  const webActionsBlocked = out.webOutcome === "actions_blocked";
+  if (out.actions.some((a) => a.type === "forget")) return planWithoutModel(given, { kind: "forget_offer", webActionsBlocked });
   const transient = out.actions.some((a) => a.type === "dont_remember");
   const actions = out.actions.slice(0, TURN.maxActions);
   let options = transient || out.options == null ? null : cleanReplyOptions(out.options, TURN.maxOptionGraphemes);
@@ -749,6 +751,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   let checkin: CheckinChange = { kind: "unchanged" };
   const notices = new Map<string, TrackedText>();
   const addNotice = (text: string) => notices.set(text, { text });
+  if (webActionsBlocked) addNotice(t.webActionsBlocked);
   const reject = (action: string, reason: ActionRejection, tellPerson: boolean) => {
     rejected.push({ action, reason });
     const notice = REJECTION_NOTICE[reason];
@@ -972,7 +975,9 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   const note = said.length > 0 ? triggerNote(first, view.tz) : null;
   if (note !== null) turns.push({ role: "note", ...note, at: view.now, eventKey: view.batch.items[0].key, boxView: batchWhole(view)[0] === true ? input : undefined });
   for (const [i, text] of agentTexts.entries()) {
-    turns.push({ role: "agent", ...text, at: view.now, eventKey: view.batch.items[0].key, boxView: { kind: "reply", notice: i === 0 ? lateNotice : null } });
+    // The outbox delivers the lookup answer, but the next model turn and compaction must not read it back.
+    const savedReply = out.webOutcome === undefined ? text : { text: t.webLookupHistory };
+    turns.push({ role: "agent", ...savedReply, at: view.now, eventKey: view.batch.items[0].key, boxView: { kind: "reply", notice: i === 0 ? lateNotice : null } });
   }
   if (noticeText !== null) turns.push({ role: "note", ...noticeText, at: view.now, eventKey: view.batch.items[0].key });
   if (plan !== null) turns.push({ role: "agent", ...plan, at: view.now, eventKey: view.batch.items[0].key, boxView: { kind: "reply", notice: null } });
@@ -1021,7 +1026,7 @@ export type NoModelReason =
   | { readonly kind: "command"; readonly text: string; readonly note: string }
   | { readonly kind: "feedback"; readonly text: string }
   /** The model flagged a forget: only the fixed offer goes out, and nothing else the turn did is kept. */
-  | { readonly kind: "forget_offer" }
+  | { readonly kind: "forget_offer"; readonly webActionsBlocked?: boolean }
   | { readonly kind: "admission"; readonly commit: AdmissionCommit; readonly text: string | null; readonly consent: boolean };
 
 export function bypassModel(view: TurnView): Extract<NoModelReason, { kind: "block" | "blocked_edit" | "stale_lifecycle" }> | null {
@@ -1111,6 +1116,7 @@ export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit
     case "forget_offer":
       outcome = "no_model";
       text = { text: FORGET_TEXT[view.language].offer };
+      if (why.webActionsBlocked) text = joinTracked([text, { text: t.webActionsBlocked }]);
       break;
     case "admission":
       return planAdmissionTurn(view, why);

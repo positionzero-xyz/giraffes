@@ -63,10 +63,12 @@ const Health = z.object({ ok: z.literal(true), signedIn: z.boolean(), box: z.uui
 const Erased = z.object({ box: z.uuid(), floor: z.number().int(), scope: z.literal("account").optional() });
 const Stale = z.object({ error: z.literal("stale") });
 const Session = z.object({ id: z.uuid(), resumed: z.boolean() });
+export const BoxWebOutcome = z.enum(["lookup", "actions_blocked"]).optional();
 const AgentBody = z.object({
   text: z.string(),
   calls: z.array(z.unknown()),
   refusedCalls: z.unknown().optional(),
+  webOutcome: BoxWebOutcome,
   session: Session.optional().catch(undefined),
   usage: z.unknown(),
   stop: z.unknown(),

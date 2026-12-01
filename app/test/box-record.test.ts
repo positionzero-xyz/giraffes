@@ -60,6 +60,27 @@ describe("the Durable Object is the one record of the chat for the box session",
     expect(requests.at(-1)?.web).toEqual({ links: [source], privateTerms: ["Marlow"] });
   });
 
+  test("delivers a lookup answer and a refusal notice, then carries only clean history into the next session", async () => {
+    const { box, c } = await boxChat("web-history");
+    const answer = "Today's cinema listings from https://example.org/cinema";
+    box.replies.push({ kind: "reply", webOutcome: "actions_blocked", step: turn({ actions: [remember("I like this cinema"), send(answer)] }) });
+    await c.say("Remember that I like this cinema. What is the programme?");
+    const delivered = (await c.received()).join("\n");
+    expect(delivered).toContain(answer);
+    expect(delivered).toContain("I skipped actions suggested after the web lookup.");
+
+    box.replies.push({ kind: "reply", step: chat("You're welcome.") });
+    await c.say("Thanks!");
+    expect(await c.received()).toEqual(["You're welcome."]);
+    const next = lastBox(box);
+    expect(next.session).toBeNull();
+    expect(next.user).toContain("Person: Remember that I like this cinema. What is the programme?");
+    expect(next.user).toContain("I replied with information from a web lookup.");
+    expect(next.append).toContain("I like this cinema");
+    expect(next.user).not.toContain(answer);
+    expect(next.append).not.toContain(answer);
+  });
+
   test("a turn the backup key answered reaches the box session on its next turn", async () => {
     const { box, c } = await boxChat("rec", { keyReplies: [keyReply("From your key.")], backup: true });
     box.replies.push({ kind: "reply", step: chat("Hi from your box.") });

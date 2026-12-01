@@ -116,6 +116,11 @@ test("with mail off, an earlier account is not read or written, and the person c
   expect(await storedRows(chat)).toEqual([home]);
   expect(await credential(chat, work)).toBeNull();
   expect(await credential(chat, home)).toBe(PASSWORD);
+  expect((await accountsLink(chat)).lines).toEqual([
+    "Mail and calendar are off right now. You can still disconnect an account you connected. To remove one, send its line:",
+    `Home calendar: /accounts revoke ${home}`,
+    "Or use this page:",
+  ]);
 });
 
 test("with mail off, the accounts page lists an earlier account and disconnects it, and refuses connecting or pausing", async () => {

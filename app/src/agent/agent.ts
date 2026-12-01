@@ -1676,16 +1676,20 @@ export class Agent extends DurableObject<Env> {
   async #compactCommand(view: TurnView, a: AgentRow, claim: Claim): Promise<void> {
     const agent = a.key;
     const t = NOTICES[view.language];
+    const busy = () => {
+      const waitMs = this.#store.compactionRetryAt() - this.#deps.clock.now();
+      return t.compactBusy(Math.max(1, Math.ceil(waitMs / 60_000)));
+    };
     const input = this.#store.compactionInput(true);
     if (input.turnCount === 0) return this.#reply(view, agent, t.compactEmpty);
     const person = await this.#planNow(agent, view.now);
-    if (person.kind === "lapsed") return this.#reply(view, agent, t.compactBusy);
+    if (person.kind === "lapsed") return this.#reply(view, agent, busy());
 
     try {
-      if (!(await this.#compactStep(person, "asked", claim, "answer", true))) return this.#reply(view, agent, t.compactBusy);
+      if (!(await this.#compactStep(person, "asked", claim, "answer", true))) return this.#reply(view, agent, busy());
     } catch {
       diagnostic("turn_compaction_failed");
-      return this.#reply(view, agent, t.compactBusy);
+      return this.#reply(view, agent, busy());
     }
     return this.#reply(view, agent, t.compacted);
   }

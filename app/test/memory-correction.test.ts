@@ -183,7 +183,7 @@ describe("a correction", () => {
   });
 
   test("trims the already sent copies at a word boundary instead of refusing the correction", async () => {
-    const reply = "fox " + "route ".repeat(582) + "home";
+    const reply = "fox " + "route ".repeat(594) + "home";
     const model = scripted([
       turn({ actions: [{ type: "remember", note: "The label is fox." }, send(reply)] }),
       turn({ actions: [correct("fox", "longer animal ".repeat(8).trimEnd()), send("Updated.")] }),
@@ -191,11 +191,11 @@ describe("a correction", () => {
     ]);
     const c = await devChat("correct-sent-cap", { model, at: "2099-11-04T10:00" });
     const original = await later(c, "Remember the label fox.");
-    expect(original[0]).toHaveLength(TURN.maxTextChars);
+    expect(original[0]).toHaveLength(TURN.maxTurnTextChars);
     expect(await later(c, "Change the label.")).toEqual(["Updated."]);
     expect(await holding(c.agent, "fox")).toEqual([]);
     const [stored] = await sql<{ text: string }>(c, "SELECT json_extract(texts, '$[0]') AS text FROM outbox ORDER BY rowid LIMIT 1");
-    expect(stored.text.length).toBeLessThanOrEqual(TURN.maxTextChars);
+    expect(stored.text.length).toBeLessThanOrEqual(TURN.maxTurnTextChars);
     expect(stored.text).toMatch(/ route(?:…)?$/);
     expect(await sql(c, "SELECT text FROM turn WHERE role = 'agent' ORDER BY seq LIMIT 1")).toEqual([stored]);
     await later(c, "Hello.");

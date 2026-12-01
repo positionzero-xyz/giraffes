@@ -192,10 +192,14 @@ export type ReplyOptions =
  * One row because a LINE reply token is single-use and carries up to 5 messages, so a turn's texts
  * must go out in one call.
  */
+export type TextSpan = { readonly start: number; readonly length: number };
+
 export type OutboundMessage = {
   readonly id: OutboxId;
   readonly to: Identity;
   readonly texts: readonly [string, ...string[]];
+  /** Parallel to `texts`: the spans the model wrote as Markdown. Everything else is code-written and literal. */
+  readonly markdown?: readonly (readonly TextSpan[])[];
   readonly intent: Intent;
   readonly document?: { readonly fileName: string; readonly mimeType: string; readonly payload: string };
   readonly reply?: ReplyHandle;

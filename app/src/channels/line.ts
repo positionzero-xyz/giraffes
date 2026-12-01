@@ -246,7 +246,7 @@ export function lineChannel(
 const MAX_LABEL = 20;
 
 function toMessages(msg: OutboundMessage): object[] {
-  const texts = msg.texts.flatMap((text) => splitAtParagraphs(formatMarkdown(text).plain, MAX_TEXT)).slice(0, MAX_MESSAGES);
+  const texts = msg.texts.flatMap((text, i) => splitAtParagraphs(formatMarkdown(text, msg.markdown?.[i] ?? []).plain, MAX_TEXT)).slice(0, MAX_MESSAGES);
   const attachment = outboundAttachment(msg);
   return texts.map((text, i) => {
     const message = { type: "text", text };

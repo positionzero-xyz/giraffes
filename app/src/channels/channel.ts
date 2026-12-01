@@ -26,10 +26,17 @@ export type OperatorAlertDelivery = Delivery
   | { readonly kind: "chat_unavailable"; readonly detail: string }
   | { readonly kind: "chat_migrated"; readonly chatId: string; readonly detail: string };
 
+export type DeliveryProgress = {
+  /** Parts already accepted before this attempt; the adapter starts at this index. */
+  readonly startPart: number;
+  /** Persist one accepted part before the next one is sent. */
+  readonly sent: (position: number, providerMessageId: string | null) => void | Promise<void>;
+};
+
 export interface ChannelAdapter {
   receive(req: Request): Promise<Received>;
   /** `live`, when given, is asked right before every request after the first; the caller asks it before calling. */
-  deliver(msg: OutboundMessage, now: EpochMs, live?: () => boolean): Promise<Delivery>;
+  deliver(msg: OutboundMessage, now: EpochMs, live?: () => boolean, progress?: DeliveryProgress): Promise<Delivery>;
   deliverOperatorAlert?(msg: OutboundMessage, now: EpochMs): Promise<OperatorAlertDelivery>;
   /** A sign that a reply is being made. It is not a message, so it spends no reply token; it fades unless shown again within `everyMs`. Never throws. */
   readonly working?: { readonly everyMs: number; show(to: Identity): Promise<void> };

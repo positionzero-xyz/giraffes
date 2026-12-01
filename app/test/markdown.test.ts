@@ -69,6 +69,41 @@ describe("Markdown subset conversion", () => {
     expect(formatMarkdown("**unclosed").html).toBe("**unclosed");
     expect(formatMarkdown("**unclosed").plain).toBe("**unclosed");
   });
+
+  test("markers inside words, file names or numbers stay literal", () => {
+    for (const text of [
+      "5*3*2 = 30",
+      "2*3*4=24 and 10*10*10=1000",
+      "a*b*c",
+      "my_file_name_v2.txt and __init__.py",
+      "ราคา 5*3*2 บาท",
+      "นี่คือ_ตัวอย่าง_ที่ดี",
+    ]) {
+      expect(formatMarkdown(text)).toEqual({ html: text, plain: text });
+    }
+    expect(formatMarkdown("rate 5% * 3 months **after** tax").html).toBe("rate 5% * 3 months <b>after</b> tax");
+  });
+
+  test("bare links are not parsed for emphasis", () => {
+    const text = "Open https://x.example/a/-_x_-/ and https://x.example/signin#t=_abc-def_ now";
+    expect(formatMarkdown(text).plain).toBe(text);
+    expect(formatMarkdown(text).html).not.toContain("<i>");
+  });
+
+  test("random base64url tokens in export links are unchanged", () => {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let seed = 12345;
+    const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+    let altered = 0;
+    for (let i = 0; i < 20_000; i++) {
+      let token = "";
+      for (let k = 0; k < 43; k++) token += alphabet[Math.floor(random() * alphabet.length)];
+      const text = `Open https://giraffe.example/export/p%3Atelegram%3A777/${token} to download.`;
+      const formatted = formatMarkdown(text);
+      if (formatted.plain !== text || /<(i|b)>/.test(formatted.html)) altered++;
+    }
+    expect(altered).toBe(0);
+  });
 });
 
 describe("splitAtParagraphs", () => {

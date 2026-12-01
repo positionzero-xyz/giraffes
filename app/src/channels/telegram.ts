@@ -1,7 +1,7 @@
 import { diagnostic } from "../diagnostics";
 import { z } from "zod";
-import { buttonData, eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type ForgetEpoch, type Identity, type Language, type OutboundMessage, type Unreadable } from "../domain";
-import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, sameSecret, type ChannelAdapter, type Delivery, type OperatorAlertDelivery, type Received } from "./channel";
+import { buttonData, eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type ForgetEpoch, type Identity, type Language, type OutboundMessage, type TextSpan, type Unreadable } from "../domain";
+import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, sameSecret, type ChannelAdapter, type Delivery, type DeliveryProgress, type OperatorAlertDelivery, type Received } from "./channel";
 import { fetchFile, FILES, type FetchedFile } from "./files";
 import { formatMarkdown, splitAtParagraphs } from "./markdown";
 
@@ -257,8 +257,27 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
     return description?.includes("can't parse entities") === true;
   }
 
-  async function sendTextPart(part: string, keyboard: InlineKeyboard | null, position: number, chatId: string): Promise<OperatorAlertDelivery> {
-    const formatted = formatMarkdown(part);
+  function joinedMarkdown(msg: OutboundMessage): readonly TextSpan[] {
+    const spans: TextSpan[] = [];
+    let offset = 0;
+    for (const [i, text] of msg.texts.entries()) {
+      for (const span of msg.markdown?.[i] ?? []) spans.push({ start: span.start + offset, length: span.length });
+      offset += text.length + 2;
+    }
+    return spans;
+  }
+
+  function partMarkdown(spans: readonly TextSpan[], start: number, length: number): readonly TextSpan[] {
+    const end = start + length;
+    return spans.flatMap((span) => {
+      const from = Math.max(span.start, start);
+      const to = Math.min(span.start + span.length, end);
+      return to > from ? [{ start: from - start, length: to - from }] : [];
+    });
+  }
+
+  async function sendTextPart(part: string, keyboard: InlineKeyboard | null, position: number, chatId: string, markdown: readonly TextSpan[]): Promise<OperatorAlertDelivery> {
+    const formatted = formatMarkdown(part, markdown);
     const base = {
       chat_id: chatId,
       link_preview_options: { is_disabled: true },
@@ -271,7 +290,7 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
 
   async function sendDocument(msg: OutboundMessage, document: NonNullable<OutboundMessage["document"]>, text: string): Promise<OperatorAlertDelivery> {
     const { fileName, mimeType, payload } = document;
-    const formatted = formatMarkdown(text);
+    const formatted = formatMarkdown(text, []);
     const post = (caption: string, html: boolean) => {
       const form = new FormData();
       form.set("chat_id", msg.to.channelUserId);
@@ -289,7 +308,7 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
    * Telegram sends have no idempotency key, so a crash after a send succeeds but before the row is
    * marked sent re-sends it on recovery. Rows only split when one Telegram message cannot hold them.
    */
-  async function send(msg: OutboundMessage, live: () => boolean = () => true): Promise<OperatorAlertDelivery> {
+  async function send(msg: OutboundMessage, live: () => boolean = () => true, progress?: DeliveryProgress): Promise<OperatorAlertDelivery> {
     const attachment = outboundAttachment(msg);
     const keyboard: InlineKeyboard | null =
       attachment?.kind === "button"
@@ -301,11 +320,24 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
       const text = msg.texts.join("\n\n");
       if (msg.document) return await sendDocument(msg, msg.document, text);
       const parts = splitAtParagraphs(text, SEND_MESSAGE_MAX_CHARS);
+      const markdown = joinedMarkdown(msg);
       const providerMessages: { id: string; position: number }[] = [];
+      const startPart = progress?.startPart ?? 0;
+      let search = 0;
       for (const [position, part] of parts.entries()) {
+        const at = text.indexOf(part, search);
+        search = (at === -1 ? search : at) + part.length;
+        if (position < startPart) continue;
         if (position > 0 && !live()) return { kind: "fenced" };
-        const result = await sendTextPart(part, position === parts.length - 1 ? keyboard : null, position, msg.to.channelUserId);
+        const result = await sendTextPart(
+          part,
+          position === parts.length - 1 ? keyboard : null,
+          position,
+          msg.to.channelUserId,
+          at === -1 ? [] : partMarkdown(markdown, at, part.length),
+        );
         if (result.kind !== "sent") return result;
+        await progress?.sent(position, result.providerMessages?.[0]?.id ?? null);
         if (result.providerMessages) providerMessages.push(...result.providerMessages);
       }
       return providerMessages.length > 0 ? { kind: "sent", via: "push", providerMessages } : { kind: "sent", via: "push" };
@@ -341,8 +373,8 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
       };
     },
 
-    async deliver(msg: OutboundMessage, _now: EpochMs, live?: () => boolean): Promise<Delivery> {
-      const result = await send(msg, live);
+    async deliver(msg: OutboundMessage, _now: EpochMs, live?: () => boolean, progress?: DeliveryProgress): Promise<Delivery> {
+      const result = await send(msg, live, progress);
       if (result.kind === "chat_migrated" || result.kind === "chat_unavailable") return { kind: "failed", detail: result.detail };
       return result;
     },

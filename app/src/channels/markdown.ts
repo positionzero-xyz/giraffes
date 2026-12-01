@@ -1,4 +1,4 @@
-import { graphemes } from "../domain";
+import { graphemes, type TextSpan } from "../domain";
 
 type Inline =
   | { readonly kind: "text"; readonly text: string }
@@ -12,26 +12,31 @@ const escapeHtml = (text: string): string => text.replace(/&/g, "&amp;").replace
 const escapeAttribute = (text: string): string => escapeHtml(text).replace(/"/g, "&quot;");
 const whitespace = (char: string | undefined): boolean => char !== undefined && /\s/u.test(char);
 const punctuation = (char: string | undefined): boolean => char !== undefined && /[\p{P}\p{S}]/u.test(char);
-const alphanumeric = (char: string | undefined): boolean => char !== undefined && /[\p{L}\p{N}]/u.test(char);
+const alphanumeric = (char: string | undefined): boolean => char !== undefined && /[\p{L}\p{M}\p{N}]/u.test(char);
 const before = (text: string, at: number): string | undefined => text.slice(0, at).match(/.$/su)?.[0];
 const after = (text: string, at: number): string | undefined => text.slice(at).match(/^./su)?.[0];
 
 type Delimiter = "**" | "*" | "_";
 
+function insideBefore(text: string, at: number, delimiter: Delimiter): string | undefined {
+  let end = at;
+  while (delimiter[0] === "*" && end > 0 && text[end - 1] === delimiter[0]) end--;
+  return before(text, end);
+}
+
+/** Emphasis is a word-edge marker: space or punctuation outside, a letter or number inside. */
 function opens(text: string, at: number, delimiter: Delimiter): boolean {
   const prior = before(text, at);
   const next = after(text, at + delimiter.length);
-  if (next === undefined || whitespace(next)) return false;
-  if (delimiter === "_" && alphanumeric(prior) && alphanumeric(next)) return false;
-  return !punctuation(next) || prior === undefined || whitespace(prior) || punctuation(prior);
+  if (next === undefined || whitespace(next) || !alphanumeric(next) || prior === delimiter[0]) return false;
+  return prior === undefined || whitespace(prior) || punctuation(prior);
 }
 
 function closes(text: string, at: number, delimiter: Delimiter): boolean {
-  const prior = before(text, at);
+  const prior = insideBefore(text, at, delimiter);
   const next = after(text, at + delimiter.length);
-  if (prior === undefined || whitespace(prior)) return false;
-  if (delimiter === "_" && alphanumeric(prior) && alphanumeric(next)) return false;
-  return !punctuation(prior) || next === undefined || whitespace(next) || punctuation(next);
+  if (prior === undefined || whitespace(prior) || !alphanumeric(prior)) return false;
+  return next === undefined || whitespace(next) || punctuation(next);
 }
 
 type ParseResult = { readonly nodes: readonly Inline[]; readonly end: number; readonly closed: boolean };
@@ -62,6 +67,17 @@ function httpUrl(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+function bareUrlEnd(text: string, at: number): number | null {
+  const start = text.slice(at, at + 8).toLowerCase();
+  if (!start.startsWith("http://") && !start.startsWith("https://")) return null;
+  const prior = before(text, at);
+  if (prior !== undefined && !whitespace(prior) && !punctuation(prior)) return null;
+  const raw = /^https?:\/\/[^\s<>()"']+/iu.exec(text.slice(at))?.[0];
+  if (raw === undefined) return null;
+  const url = raw.replace(/[.,;!?*]+$/u, "");
+  return url.length === 0 ? null : at + url.length;
 }
 
 function parseInline(text: string, start = 0, closing?: Delimiter, depth = 0): ParseResult {
@@ -96,11 +112,20 @@ function parseInline(text: string, start = 0, closing?: Delimiter, depth = 0): P
         const url = httpUrl(link.url);
         nodes.push(url === null
           ? { kind: "text", text: link.raw }
-          : { kind: "link", label: parseInline(link.label, 0, undefined, depth + 1).nodes, url });
+          : { kind: "link", label: [{ kind: "text", text: link.label }], url });
         at = link.end;
         textStart = at;
         continue;
       }
+    }
+
+    const urlEnd = bareUrlEnd(text, at);
+    if (urlEnd !== null) {
+      flush(at);
+      nodes.push({ kind: "text", text: text.slice(at, urlEnd) });
+      at = urlEnd;
+      textStart = at;
+      continue;
     }
 
     const delimiter: Delimiter | null = text.startsWith("**", at) ? "**" : text[at] === "*" ? "*" : text[at] === "_" ? "_" : null;
@@ -160,8 +185,7 @@ function plainInline(nodes: readonly Inline[]): string {
 
 const fence = (line: string): boolean => /^ {0,3}```/.test(line);
 
-/** The small Markdown subset a model may write, rendered for Telegram HTML and for a plain-text channel. */
-export function formatMarkdown(markdown: string): FormattedText {
+function formatWholeMarkdown(markdown: string): FormattedText {
   const lines = markdown.split("\n");
   const html: string[] = [];
   const plain: string[] = [];
@@ -187,6 +211,47 @@ export function formatMarkdown(markdown: string): FormattedText {
     plain.push(`${prefix}${plainInline(nodes)}`);
   }
   return { html: html.join("\n"), plain: plain.join("\n") };
+}
+
+function markdownRanges(text: string, ranges: readonly TextSpan[]): readonly TextSpan[] {
+  const clean = ranges
+    .map(({ start, length }) => {
+      const from = Math.max(0, Math.min(text.length, start));
+      return { start: from, end: Math.max(from, Math.min(text.length, start + length)) };
+    })
+    .filter(({ start, end }) => end > start)
+    .sort((a, b) => a.start - b.start);
+  const merged: { start: number; end: number }[] = [];
+  for (const range of clean) {
+    const last = merged.at(-1);
+    if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else merged.push({ ...range });
+  }
+  return merged.map(({ start, end }) => ({ start, length: end - start }));
+}
+
+/**
+ * The small Markdown subset a model may write, rendered for Telegram HTML and for a plain-text channel.
+ * With `only`, only those spans are model-written Markdown; everything around them is code-written and literal.
+ */
+export function formatMarkdown(markdown: string, only?: readonly TextSpan[]): FormattedText {
+  if (only === undefined) return formatWholeMarkdown(markdown);
+  const ranges = markdownRanges(markdown, only);
+  if (ranges.length === 1 && ranges[0].start === 0 && ranges[0].length === markdown.length) return formatWholeMarkdown(markdown);
+  const html: string[] = [];
+  const plain: string[] = [];
+  let at = 0;
+  for (const range of ranges) {
+    html.push(escapeHtml(markdown.slice(at, range.start)));
+    plain.push(markdown.slice(at, range.start));
+    const formatted = formatWholeMarkdown(markdown.slice(range.start, range.start + range.length));
+    html.push(formatted.html);
+    plain.push(formatted.plain);
+    at = range.start + range.length;
+  }
+  html.push(escapeHtml(markdown.slice(at)));
+  plain.push(markdown.slice(at));
+  return { html: html.join(""), plain: plain.join("") };
 }
 
 function hardParts(text: string, maxChars: number): string[] {

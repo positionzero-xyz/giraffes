@@ -828,8 +828,11 @@ const CONVERSATION_RESTART = `
   ALTER TABLE memory ADD COLUMN conversation_after_turn_seq INTEGER NOT NULL DEFAULT 0;
 `;
 
+/** Positions Telegram accepted, with their provider message id when Telegram returned one. */
+const OUTBOX_SENT_PARTS = "ALTER TABLE outbox ADD COLUMN sent_parts TEXT NOT NULL DEFAULT '[]'";
+
 export const MIGRATIONS: readonly string[] = [
-  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES, CONVERSATION_RESTART,
+  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES, CONVERSATION_RESTART, OUTBOX_SENT_PARTS,
 ];
 
 export function migrate(storage: DurableObjectStorage): void {
@@ -846,6 +849,7 @@ export function migrate(storage: DurableObjectStorage): void {
   const apply = (migration: string) => {
     if (migration === ADD_CONSENT_VERSION && hasColumn("admission", "consent_version")) return;
     if (migration === CONVERSATION_RESTART && hasColumn("memory", "conversation_after_turn_seq")) return;
+    if (migration === OUTBOX_SENT_PARTS && hasColumn("outbox", "sent_parts")) return;
     sql.exec(migration);
   };
   // Earlier correction branches used main's migration numbers for different changes.
@@ -864,6 +868,7 @@ export function migrate(storage: DurableObjectStorage): void {
       apply(PAGE_WATCH);
       apply(REQUESTED_WATCH_NOTICES);
       apply(CONVERSATION_RESTART);
+      apply(OUTBOX_SENT_PARTS);
       record(MIGRATIONS.length);
     });
     return;

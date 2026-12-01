@@ -77,7 +77,7 @@ export const TURN = {
   recentNotes: 50,
   maxBatchMessages: 10,
   maxSendsPerTurn: 3,
-  maxTextChars: 3_500,
+  maxTurnTextChars: 3_571,
   maxOptionGraphemes: 60,
   /** A memory note, in characters as JavaScript counts them, so Thai gets as many as English. */
   maxNoteChars: 300,
@@ -110,7 +110,7 @@ const atMost = (n: number) => `At most ${n} characters.`;
 const atMostBytes = (n: number) => `At most ${n} bytes of UTF-8: about ${n} English or ${Math.floor(n / 3)} Thai characters.`;
 
 const ActionSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("send"), text: z.string().min(1).describe(atMost(TURN.maxTextChars)) }),
+  z.object({ type: z.literal("send"), text: z.string().min(1).describe(atMost(TURN.maxTurnTextChars)) }),
   StartWatch,
   z.object({
     type: z.literal("schedule_wakeup"),
@@ -787,6 +787,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   const tasks = planned.commit;
   for (const r of planned.rejected) reject(r.action, r.reason, false);
   const sendCap = TURN.maxSendsPerTurn - (tasks.propose ? 1 : 0);
+  let sendTextRoom = TURN.maxTurnTextChars;
 
   for (const a of out.actions.slice(TURN.maxActions)) {
     reject(actionLabel(a), "too_many_actions", a.type === "cancel_wakeup" || a.type === "set_checkin" || a.type === "set_locale" || (a.type === "schedule_wakeup" && a.asked));
@@ -800,8 +801,15 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
     switch (a.type) {
       case "send":
         if (startsWatch) break;
-        if (sends.length < sendCap) sends.push(fit(a.text, TURN.maxTextChars, "send"));
-        else reject("send", "too_many_sends", false);
+        if (sends.length < sendCap) {
+          if (sendTextRoom <= 0) {
+            reject("send", "too_long", false);
+          } else {
+            const text = fit(a.text, sendTextRoom, "send");
+            sends.push(text);
+            sendTextRoom -= text.length;
+          }
+        } else reject("send", "too_many_sends", false);
         break;
       case "start_watch": {
         if (first.kind !== "message" || transient) {

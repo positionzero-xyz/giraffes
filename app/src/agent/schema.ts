@@ -2,6 +2,15 @@ export const ROUTINE_OUTBOX = `o.trigger_kind = 'wakeup' AND EXISTS (
   SELECT 1 FROM wakeup WHERE id = CAST(substr(o.event_key, length('wake:') + 1) AS INTEGER) AND repeat IS NOT NULL
 )`;
 
+function savedItemTriggers(table: string): string {
+  return ["INSERT", "UPDATE", "DELETE"].map((op) => {
+    const personOnly = table !== "wakeup" ? "" : op === "UPDATE" ? "WHEN OLD.origin = 'person' OR NEW.origin = 'person'"
+      : `WHEN ${op === "DELETE" ? "OLD" : "NEW"}.origin = 'person'`;
+    return `CREATE TRIGGER saved_${table}_${op} AFTER ${op} ON ${table} ${personOnly}
+      BEGIN UPDATE saved_items SET revision = revision + 1; END;`;
+  }).join("\n");
+}
+
 const SHARED_MIGRATIONS: readonly string[] = [
   `
   CREATE TABLE agent (
@@ -507,14 +516,7 @@ const SHARED_MIGRATIONS: readonly string[] = [
   CREATE TRIGGER saved_settings_update AFTER UPDATE OF language, tz, checkin_local ON agent
   WHEN NEW.language IS NOT OLD.language OR NEW.tz IS NOT OLD.tz OR NEW.checkin_local IS NOT OLD.checkin_local
   BEGIN UPDATE saved_items SET revision = revision + 1; END;
-  ${["memory_note", "wakeup", "task", "task_fact"].flatMap((table) =>
-    ["INSERT", "UPDATE", "DELETE"].map((op) => {
-      const personOnly = table !== "wakeup" ? "" : op === "UPDATE" ? "WHEN OLD.origin = 'person' OR NEW.origin = 'person'"
-        : `WHEN ${op === "DELETE" ? "OLD" : "NEW"}.origin = 'person'`;
-      return `CREATE TRIGGER saved_${table}_${op} AFTER ${op} ON ${table} ${personOnly}
-        BEGIN UPDATE saved_items SET revision = revision + 1; END;`;
-    }),
-  ).join("\n")}
+  ${["memory_note", "wakeup", "task", "task_fact"].map(savedItemTriggers).join("\n")}
   `,
   `
   DELETE FROM log_outbox;
@@ -872,9 +874,44 @@ const OUTBOX_FILES = `
   );
 `;
 
+const MONTHLY_AND_INTERVAL_REPEATS = `
+  CREATE TABLE wakeup_next (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    key         TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('reminder', 'checkin')),
+    origin      TEXT NOT NULL CHECK (origin IN ('person', 'agent', 'system')),
+    note        TEXT NOT NULL,
+    due_at      INTEGER NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'fired', 'skipped', 'cancelled')),
+    created_at  INTEGER NOT NULL,
+    created_by  TEXT NOT NULL,
+    closed_at   INTEGER,
+    task_id     INTEGER,
+    bookkeeping INTEGER NOT NULL DEFAULT 0,
+    repeat CHECK (repeat IN ('daily', 'weekdays', 'weekly', 'monthly')
+      OR (typeof(repeat) IN ('integer', 'real') AND repeat BETWEEN 2 AND 30 AND repeat = CAST(repeat AS INTEGER))),
+    repeat_anchor TEXT CHECK ((repeat IS NULL) = (repeat_anchor IS NULL)),
+    time_zone   TEXT,
+    CHECK ((kind = 'checkin') = (origin = 'system'))
+  );
+  INSERT INTO wakeup_next (id, key, kind, origin, note, due_at, status, created_at, created_by,
+                           closed_at, task_id, bookkeeping, repeat, repeat_anchor, time_zone)
+    SELECT id, key, kind, origin, note, due_at, status, created_at, created_by,
+           closed_at, task_id, bookkeeping, repeat, repeat_anchor, time_zone FROM wakeup;
+  -- A deleted wake-up may still have an outbox event keyed by its ID.
+  UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'wakeup'), 0))
+    WHERE name = 'wakeup_next';
+  DROP TABLE wakeup;
+  ALTER TABLE wakeup_next RENAME TO wakeup;
+  CREATE UNIQUE INDEX wakeup_pending_key ON wakeup (key) WHERE status = 'pending';
+  CREATE INDEX wakeup_due ON wakeup (status, due_at);
+  ${savedItemTriggers("wakeup")}
+`;
+
 const AFTER_CORRECTIONS = [
   CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES, CONVERSATION_RESTART, OUTBOX_SENT_PARTS, OUTBOX_FILES,
-  ADD_CONNECTIONS, ADD_CONNECTION_ITEMS,
+  ADD_CONNECTIONS, ADD_CONNECTION_ITEMS, MONTHLY_AND_INTERVAL_REPEATS,
 ];
 
 export const MIGRATIONS: readonly string[] = [...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, ...AFTER_CORRECTIONS];

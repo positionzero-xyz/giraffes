@@ -1,11 +1,13 @@
 import {
   CHECKIN_KEY,
   eventKey,
+  isRepeatDays,
   parseWakeupKey,
   type AgentEvent,
   type AgentEventKind,
   type EpochMs,
   type EventKey,
+  type Language,
   type LocalDate,
   type PersonStatus,
   type Repeat,
@@ -16,7 +18,7 @@ import {
   type WakeupKey,
 } from "../domain";
 import { quietUntil } from "./outreach";
-import { dayOfWeek, fromLocal, localDate, nextLocalTime, parseLocalDateTime, toLocal } from "./time";
+import { calendarDaysBetween, dayOfWeek, fromLocal, isMonthlyAnchor, localDate, monthLastDay, nextLocalTime, parseLocalDateTime, toLocal } from "./time";
 
 const MINUTE_MS = 60 * 1000;
 
@@ -47,7 +49,7 @@ export function wakeupOrigin(trigger: AgentEventKind, askedFor: boolean): "perso
   return trigger === "message" && askedFor ? "person" : "agent";
 }
 
-export const REMINDER_REJECTIONS = ["duplicate", "limit", "past", "too_far", "bad_time", "bad_key", "reserved_key"] as const;
+export const REMINDER_REJECTIONS = ["duplicate", "limit", "past", "too_far", "bad_time", "bad_repeat", "bad_key", "reserved_key"] as const;
 export type ReminderRejection = (typeof REMINDER_REJECTIONS)[number];
 
 export type ReminderAdmission =
@@ -55,29 +57,61 @@ export type ReminderAdmission =
   | { readonly ok: false; readonly reason: ReminderRejection };
 
 export function admitReminder(
-  req: { readonly key: string; readonly at: string; readonly note: string; readonly origin: "person" | "agent"; readonly repeat: Repeat["every"] | null; readonly timeZone?: TimeZone },
+  req: { readonly key: string; readonly at: string; readonly note: string; readonly origin: "person" | "agent"; readonly repeat: Exclude<Repeat["every"], number> | number | null; readonly timeZone?: TimeZone },
   ctx: { readonly now: EpochMs; readonly tz: TimeZone; readonly pending: ReadonlyMap<WakeupKey, NewWakeup> },
 ): ReminderAdmission {
   const key = parseWakeupKey(req.key);
   if (key === null) return { ok: false, reason: "bad_key" };
   if (key === CHECKIN_KEY) return { ok: false, reason: "reserved_key" };
-  const at = parseLocalDateTime(req.at);
+  const every = req.repeat;
+  if (typeof every === "number" && !isRepeatDays(every)) return { ok: false, reason: "bad_repeat" };
+  const monthly = every === "monthly" && isMonthlyAnchor(req.at) ? req.at : null;
+  const at = parseLocalDateTime(monthly === null ? req.at : clampMonthlyDate(monthly));
   if (at === null) return { ok: false, reason: "bad_time" };
   const dueAt = fromLocal(at, req.timeZone ?? ctx.tz);
   const earliest = req.origin === "person" ? ctx.now - (ctx.now % MINUTE_MS) : ctx.now + SCHEDULE.agentMinLeadMs;
   if (dueAt < earliest) return { ok: false, reason: "past" };
   if (dueAt > ctx.now + SCHEDULE.maxHorizonMs) return { ok: false, reason: "too_far" };
   if (ctx.pending.has(key)) return { ok: false, reason: "duplicate" };
-  const repeat = req.repeat === null ? null : { every: req.repeat, anchor: at };
+  const repeat: Repeat | null = every === null ? null : every === "monthly"
+    ? { every, anchor: monthly ?? at }
+    : { every, anchor: at };
   return { ok: true, wakeup: { key, kind: "reminder", origin: req.origin, note: req.note, dueAt, bookkeeping: false, repeat, ...(req.timeZone && { timeZone: req.timeZone }) } };
+}
+
+function clampMonthlyDate(anchor: string): string {
+  const day = Math.min(Number(anchor.slice(8, 10)), monthLastDay(anchor));
+  return `${anchor.slice(0, 8)}${String(day).padStart(2, "0")}${anchor.slice(10)}`;
+}
+
+export function describeRepeat(repeat: { readonly every: Repeat["every"]; readonly anchor: string }, language: Language = "en"): string {
+  const { every, anchor } = repeat;
+  if (typeof every === "number") return language === "th" ? `ทุก ${every} วัน` : `every ${every} days`;
+  if (every !== "monthly") return every;
+  const day = Number(anchor.slice(8, 10));
+  if (language === "th") return `วันที่ ${day} ของทุกเดือน`;
+  const suffix = day >= 11 && day <= 13 ? "th" : ["th", "st", "nd", "rd"][day % 10] ?? "th";
+  return `monthly on the ${day}${suffix}`;
 }
 
 export function nextOccurrence(r: Repeat, after: EpochMs, tz: TimeZone): EpochMs {
   const time = r.anchor.slice(11) as TimeOfDay;
+  const { every, anchor } = r;
+  if (every === "monthly") {
+    const first = clampMonthlyDate(anchor).slice(0, 10);
+    const date = Number(anchor.slice(8, 10));
+    return nextLocalTime(after, tz, time, (day) => day >= first && Number(day.slice(8, 10)) === Math.min(date, monthLastDay(day)));
+  }
+  if (typeof every === "number") {
+    return nextLocalTime(after, tz, time, (day) => {
+      const elapsed = calendarDaysBetween(anchor, day);
+      return elapsed >= 0 && elapsed % every === 0;
+    });
+  }
   const anchorDay = dayOfWeek(r.anchor.slice(0, 10) as LocalDate);
   const fits = (t: EpochMs) => {
     const d = dayOfWeek(localDate(t, tz));
-    return r.every === "daily" || (r.every === "weekdays" ? d >= 1 && d <= 5 : d === anchorDay);
+    return every === "daily" || (every === "weekdays" ? d >= 1 && d <= 5 : d === anchorDay);
   };
   let t = nextLocalTime(after, tz, time);
   while (!fits(t)) t = nextLocalTime(t, tz, time);

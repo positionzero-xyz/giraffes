@@ -291,10 +291,12 @@ type WakeupCols = {
   due_at: EpochMs;
   task_id: TaskId | null;
   bookkeeping: number;
-  repeat: Repeat["every"] | null;
-  repeat_anchor: LocalDateTime | null;
   time_zone: TimeZone | null;
-};
+} & (
+  | { repeat: null; repeat_anchor: null }
+  | { repeat: "monthly"; repeat_anchor: Repeat["anchor"] }
+  | { repeat: Exclude<Repeat["every"], "monthly">; repeat_anchor: LocalDateTime }
+);
 const WAKEUP_COLS = "id, key, kind, origin, note, due_at, task_id, bookkeeping, repeat, repeat_anchor, time_zone";
 type OutboxCols = {
   id: OutboxId;
@@ -543,7 +545,9 @@ function checkinFromStored(raw: string): TimeOfDay | null {
 function toWakeup(r: WakeupCols): PendingWakeup {
   const base = { id: r.id, key: r.key, note: r.note, dueAt: r.due_at };
   if (r.kind === "checkin") return { ...base, kind: "checkin", origin: "system" };
-  const repeat = r.repeat && r.repeat_anchor ? { every: r.repeat, anchor: r.repeat_anchor } : null;
+  const repeat: Repeat | null = r.repeat === null ? null : r.repeat === "monthly"
+    ? { every: r.repeat, anchor: r.repeat_anchor }
+    : { every: r.repeat, anchor: r.repeat_anchor };
   return { ...base, kind: "reminder", origin: r.origin === "person" ? "person" : "agent", task: r.task_id, bookkeeping: r.bookkeeping === 1, repeat, ...(r.time_zone && { timeZone: r.time_zone }) };
 }
 

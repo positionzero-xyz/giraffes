@@ -9,6 +9,7 @@ export type Notices = {
   readonly reminderPast: string;
   readonly reminderTooFar: string;
   readonly reminderBadTime: string;
+  readonly reminderBadRepeat: string;
   readonly reminderDuplicate: string;
   readonly reminderKept: (dueLocal: string) => string;
   readonly reminderNotSet: string;
@@ -202,6 +203,7 @@ const en: Notices = {
   reminderPast: "(That time has already passed, so I didn't set it.)",
   reminderTooFar: "(I can only set reminders up to a year ahead, so I didn't set it.)",
   reminderBadTime: "(I couldn't read that time, so I didn't set the reminder.)",
+  reminderBadRepeat: "(For a reminder that repeats every few days, choose a whole number from 2 to 30.)",
   reminderDuplicate: "(I already have that reminder set, so I didn't change it.)",
   reminderKept: (dueLocal) => `(Your reminder is still set for ${dueLocal}.)`,
   reminderNotSet: "(I couldn't set that reminder.)",
@@ -454,6 +456,7 @@ const th: Notices = {
   reminderPast: "(เวลานั้นผ่านไปแล้ว เลยไม่ได้ตั้งเตือนให้ค่ะ)",
   reminderTooFar: "(ตั้งเตือนล่วงหน้าได้ไม่เกินหนึ่งปี เลยไม่ได้ตั้งให้ค่ะ)",
   reminderBadTime: "(อ่านเวลานั้นไม่ออก เลยยังไม่ได้ตั้งเตือนให้ค่ะ)",
+  reminderBadRepeat: "(ถ้าจะให้เตือนซ้ำทุก ๆ กี่วัน เลือกเป็นจำนวนเต็มตั้งแต่ 2 ถึง 30 วันค่ะ)",
   reminderDuplicate: "(มีเตือนนี้ตั้งไว้อยู่แล้ว เลยไม่ได้เปลี่ยนอะไรค่ะ)",
   reminderKept: (dueLocal) => `(เตือนเดิมยังตั้งไว้ที่ ${dueLocal} เหมือนเดิมค่ะ)`,
   reminderNotSet: "(ตั้งเตือนนั้นไม่ได้ค่ะ)",

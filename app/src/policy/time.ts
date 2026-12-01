@@ -1,4 +1,4 @@
-import type { EpochMs, LocalDate, LocalDateTime, TimeOfDay, TimeZone, UtcMonth } from "../domain";
+import type { EpochMs, LocalDate, LocalDateTime, MonthlyAnchor, TimeOfDay, TimeZone, UtcMonth } from "../domain";
 
 export const DEFAULT_TIME_ZONE = "Asia/Bangkok" as TimeZone;
 
@@ -32,6 +32,20 @@ export function parseLocalDateTime(raw: string): LocalDateTime | null {
   const date = new Date(Date.UTC(y, mo - 1, d));
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return null;
   return raw as LocalDateTime;
+}
+
+export function isMonthlyAnchor(raw: string): raw is MonthlyAnchor {
+  const match = LOCAL_DATE_TIME.exec(raw);
+  return match !== null && Number(match[3]) >= 1 && Number(match[3]) <= 31 &&
+    parseLocalDateTime(`${raw.slice(0, 8)}01${raw.slice(10)}`) !== null;
+}
+
+export function monthLastDay(day: string): number {
+  return new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7), 0)).getUTCDate();
+}
+
+export function calendarDaysBetween(start: string, end: LocalDate): number {
+  return (Date.parse(end) - Date.parse(start.slice(0, 10))) / DAY;
 }
 
 type Fields = { y: number; mo: number; d: number; h: number; mi: number; s: number };
@@ -123,11 +137,13 @@ function atLocal(day: LocalDate, hhmm: TimeOfDay, tz: TimeZone): EpochMs {
   return fromLocal(`${day}T${hhmm}` as LocalDateTime, tz);
 }
 
-export function nextLocalTime(after: EpochMs, tz: TimeZone, hhmm: TimeOfDay): EpochMs {
+export function nextLocalTime(after: EpochMs, tz: TimeZone, hhmm: TimeOfDay, matches?: (day: LocalDate) => boolean): EpochMs {
   let day = localDate(after, tz);
   for (;;) {
-    const t = atLocal(day, hhmm, tz);
-    if (t > after) return t;
+    if (matches === undefined || matches(day)) {
+      const t = atLocal(day, hhmm, tz);
+      if (t > after) return t;
+    }
     day = addDays(day, 1);
   }
 }

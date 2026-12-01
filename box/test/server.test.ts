@@ -228,9 +228,9 @@ describe("health and parse", () => {
   it("reports signedIn from the CLI's auth status, and names the volume", async () => {
     const out = (await call("GET", "/health", { auth: bearer })).body;
     assert.match(out.box, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-    assert.deepEqual(out, { ok: true, signedIn: false, authMethod: "none", version: "2.1.316", box: out.box });
+    assert.deepEqual(out, { ok: true, signedIn: false, authMethod: "none", version: "2.1.316", box: out.box, tools: false });
     signIn(true);
-    assert.deepEqual((await call("GET", "/health", { auth: bearer })).body, { ok: true, signedIn: true, authMethod: "claude.ai", version: "2.1.316", box: out.box });
+    assert.deepEqual((await call("GET", "/health", { auth: bearer })).body, { ok: true, signedIn: true, authMethod: "claude.ai", version: "2.1.316", box: out.box, tools: false });
   });
 
   it("keeps what the CLI printed to stderr out of the box's log", async () => {

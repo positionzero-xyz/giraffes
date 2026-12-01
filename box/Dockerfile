@@ -1,19 +1,26 @@
 # docker build -t giraffes-box:mvp box
 FROM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
 
+# bubblewrap and socat run Claude Code's Bash sandbox and wall off the browser; the Thai font draws Thai text in screenshots.
 RUN apt-get update \
  && apt-get upgrade -y --with-new-pkgs \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates bubblewrap socat fonts-tlwg-loma-otf \
  && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 1001 agent && useradd --uid 1001 --gid agent --no-create-home --home-dir /data/home --shell /usr/sbin/nologin agent
 
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 COPY package.json package-lock.json /opt/box/
 RUN cd /opt/box && npm ci --omit=dev && npm cache clean --force \
  && ln -s /opt/box/node_modules/.bin/claude /usr/local/bin/claude \
+ && apt-get update \
+ && node node_modules/@playwright/mcp/cli.js install-browser --with-deps --only-shell chromium \
+ && ln -s "$(echo /opt/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell)" /usr/local/bin/chrome-headless-shell \
+ && chrome-headless-shell --version \
+ && rm -rf /var/lib/apt/lists/* \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
  && claude --version \
- && rm -rf /tmp/* /var/tmp/*
+ && rm -rf /tmp/* /var/tmp/* /root/.cache
 COPY entrypoint.sh lockdown.sh /opt/box/
 COPY src/ /opt/box/src/
 

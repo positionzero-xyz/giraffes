@@ -28,10 +28,25 @@ export function allowsModelQuery(query: string, privateTerms: readonly string[])
   const words = Array.from(QUERY_WORDS.segment(query.normalize("NFKC"))).filter((part) => part.isWordLike).length;
   if (words === 0 || words > QUERY_MAX_WORDS) return false;
 
-  return !privateTerms.some((term) => {
+  return !mentionsPrivateTerm(normalized, privateTerms);
+}
+
+function mentionsPrivateTerm(normalized: string, privateTerms: readonly string[]): boolean {
+  return privateTerms.some((term) => {
     const privateText = normalizePrivateText(term);
     return privateText.length > 0 && normalized.includes(privateText);
   });
+}
+
+/** A public page the browser may open: no private hosts, and none of the person's private words anywhere in the address. */
+export function allowsBrowserUrl(raw: string, privateTerms: readonly string[]): boolean {
+  const url = publicUrl(raw);
+  if (!url) return false;
+  let text = url.href;
+  try {
+    text = decodeURIComponent(text.replaceAll("+", " "));
+  } catch {}
+  return !mentionsPrivateTerm(normalizePrivateText(text), privateTerms);
 }
 
 const PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home.arpa", ".onion"];

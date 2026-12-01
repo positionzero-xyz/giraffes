@@ -1,8 +1,9 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { readTicket, verifyBearer, type SigninTicket } from "./auth.ts";
-import { agentTurn, authStatus, cliVersion, deleteSessionTranscripts, parseTurn, readAgentRequest, readEraseRequest, readParseRequest, spawnClaude, stopClaude, type At, type Cli } from "./claude.ts";
+import { agentTurn, authStatus, cliVersion, deleteSessionTranscripts, parseTurn, readAgentRequest, readEraseRequest, readParseRequest, spawnClaude, stopClaude, type At, type BoxTools, type Cli } from "./claude.ts";
 import { diagnostic, errorCode } from "./diagnostics.ts";
 import { leftovers, loadOrCreateState, saveState, sessionFileFor, sweep, writeDurably, type PersonFiles } from "./erase.ts";
 import { readJson, readSigninJson, sendJson } from "./http.ts";
@@ -16,6 +17,8 @@ export type BoxOptions = {
   readonly scratchDirs: readonly string[];
   readonly stateFile: string;
   readonly requireEpoch?: boolean;
+  /** Bash, the file tools and the browser, in a workspace under home. Only where the sandbox works. */
+  readonly tools?: boolean;
   readonly now?: () => number;
 };
 
@@ -55,7 +58,7 @@ function signinUrl(output: string): string | undefined {
   return undefined;
 }
 
-export function createBox({ token, cli, sessionFile, home, configDir, scratchDirs, stateFile, requireEpoch = false, now = Date.now }: BoxOptions): Server {
+export function createBox({ token, cli, sessionFile, home, configDir, scratchDirs, stateFile, requireEpoch = false, tools = false, now = Date.now }: BoxOptions): Server {
   let login: Login | null = null;
   const usedTickets = new Map<string, number>();
   let turns: Promise<unknown> = Promise.resolve();
@@ -63,6 +66,7 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
   const resumableSessions = new Map<string, string>();
   let version: string | null = null;
   const files: PersonFiles = { home, configDir, scratchDirs, sessionFile, stateFile };
+  const boxTools: BoxTools | undefined = tools ? { workspace: join(home, "work"), home, configDir } : undefined;
   let state = loadOrCreateState(stateFile);
   const requireEpochs = () => {
     if (state.epochs) return;
@@ -173,7 +177,7 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
       return auth;
     });
     if (!status) return sendJson(res, 502, { error: "claude_failed" });
-    sendJson(res, 200, { ok: true, signedIn: status.loggedIn, authMethod: "authMethod" in status ? status.authMethod : undefined, version: version ?? "unknown", box: state.box });
+    sendJson(res, 200, { ok: true, signedIn: status.loggedIn, authMethod: "authMethod" in status ? status.authMethod : undefined, version: version ?? "unknown", box: state.box, tools });
   }
 
   async function parse(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -225,7 +229,7 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
       // cannot make an old transcript eligible, even if the CLI left it on disk.
       const eligible = resumableSessions.get(ownerKey);
       resumableSessions.delete(ownerKey);
-      const result = await agentTurn(cli, { ...parsed, session: eligible === parsed.session ? eligible : null }, abandoned.signal, configDir);
+      const result = await agentTurn(cli, { ...parsed, session: eligible === parsed.session ? eligible : null }, abandoned.signal, configDir, boxTools);
       if (result.status === 200 && result.body.webOutcome === undefined) {
         const { id } = result.body.session;
         const written = writeLegacySession(owner, id);

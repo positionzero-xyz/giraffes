@@ -6,6 +6,7 @@
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.316"
+    "@anthropic-ai/claude-code": "2.1.316",
+    "@playwright/mcp": "0.0.86"
   }
 }

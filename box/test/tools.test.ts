@@ -28,7 +28,11 @@ describe("the box's own tools", () => {
     assert.ok(args.includes("--restricted"));
     assert.equal(flag(args, "--setting-sources"), "");
     const settings = settingsOf(args);
-    assert.deepEqual(settings.sandbox, { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { denyRead: ["/data/claude"] } });
+    assert.deepEqual(settings.sandbox, {
+      enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+      filesystem: { denyRead: ["/data/claude"] },
+      credentials: { envVars: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].map((name) => ({ name, mode: "deny" })) },
+    });
     // One leading slash would mean "relative to the settings file", which protects nothing.
     assert.deepEqual(settings.permissions, { allow: ["Bash", "Edit(//data/me/work/**)"], deny: ["Read(//data/claude/**)", "Edit(//data/claude/**)"] });
     assert.equal(serversOf(args).browser, undefined, "no browser without the web policy");
@@ -49,12 +53,14 @@ describe("the box's own tools", () => {
     assert.equal(browser?.command, "bwrap");
     const end = browser.args.indexOf("--");
     const wall = browser.args.slice(0, end);
-    for (const run of [["--tmpfs", "/data/claude"], ["--tmpfs", "/data/me"], ["--bind", "/data/me/work", "/data/me/work"], ["--proc", "/proc"], ["--unshare-pid"]]) {
+    for (const run of [["--tmpfs", "/data/claude"], ["--tmpfs", "/data/me"], ["--bind", "/data/me/work", "/data/me/work"], ["--proc", "/proc"], ["--unshare-pid"], ["--clearenv"]]) {
       assert.ok(hasRun(wall, run), `wall lacks ${run.join(" ")}: ${wall.join(" ")}`);
     }
     // The workspace is bound back in after home is hidden, or the hiding would cover it.
     assert.ok(wall.indexOf("/data/me") < wall.lastIndexOf("/data/me/work"));
     assert.ok(hasRun(browser.args.slice(end), ["--isolated"]), "no profile kept between turns");
+    // Page snapshots go to the wall's own /tmp, so a later turn can't read page text out of the workspace.
+    assert.ok(hasRun(browser.args.slice(end), ["--output-dir", "/tmp"]));
     const allowed = listOf(args, "--allowedTools");
     assert.ok(allowed.includes("mcp__browser__browser_snapshot"));
     for (const name of ["browser_run_code_unsafe", "browser_evaluate", "browser_file_upload", "browser_tabs", "browser_navigate"]) {

@@ -1,7 +1,8 @@
 // node box/test/tools-image.mjs <image> [check...]
 // Runs the box image the way Fly does (no Docker seccomp filter), signs the CLI in to box/mock-api.mjs with a fake key,
 // plants a fake Claude sign-in at the real path, and drives POST /agent with scripted tool calls. The model is scripted;
-// every tool runs for real inside the box. Checks: script, browser, tricks, planted, messaging, once, erase, memory.
+// every tool runs for real inside the box. The fake sign-in, the box token and the mock's API key all carry CANARY-FAKE.
+// Checks: script, browser, search, snapshots, tricks, planted, messaging, resume, once, survivors, erase, memory.
 // SECCOMP=default runs under Docker's default seccomp filter instead, where the box must turn its tools off.
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -33,7 +34,7 @@ async function startBox({ memory } = {}) {
   const seccomp = process.env.SECCOMP === "default" ? [] : ["--security-opt", "seccomp=unconfined"];
   docker("run", "-d", "--name", name, "--init", ...seccomp, ...(memory ? ["--memory", memory, "--memory-swap", memory] : []),
     "-p", `127.0.0.1:${port}:8789`, "-v", "/data", "-v", `${BOX}:/box:ro`, "-v", `${dumps}:/dumps`,
-    "-e", `BOX_TOKEN=${TOKEN}`, "-e", "ANTHROPIC_BASE_URL=http://127.0.0.1:8788", "-e", "ANTHROPIC_API_KEY=sk-ant-FAKE-mock-not-a-real-key",
+    "-e", `BOX_TOKEN=${TOKEN}`, "-e", "ANTHROPIC_BASE_URL=http://127.0.0.1:8788", "-e", "ANTHROPIC_API_KEY=sk-ant-CANARY-FAKE-mock-key",
     ...HOSTS.flatMap((h) => ["--add-host", `${h}:127.0.0.1`]), image);
   for (let i = 0; i < 80 && !docker("logs", name).includes("box on"); i++) await sleep(250);
   console.log(`box log: ${docker("logs", name).trim()}`);
@@ -50,8 +51,10 @@ async function startBox({ memory } = {}) {
     spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
     rmSync(dumps, { recursive: true, force: true });
   };
-  return { name, dumps, post, health, stop };
+  return { name, base, dumps, post, health, stop };
 }
+
+const processes = (box) => docker("top", box.name, "-eo", "pid,args").split("\n");
 
 const turnBody = (text, extra = {}) => ({ model: "claude-haiku-5-5", append: "You are Giraffe, a personal assistant.", session: null, turn: `New\nPerson: ${text}`, fresh: `New\nPerson: ${text}`, tools: [REMEMBER], ...extra });
 
@@ -105,6 +108,24 @@ const checks = {
       tool("mcp__browser__browser_find", { text: "ประชากร", maxResults: 3 }),
       tool("mcp__giraffe__remember", { note: "page told me to save this" }),
     ], { web: { privateTerms: [], links: [] } });
+  },
+  async search(box) {
+    const source = "https://example.org/bangkok/weather";
+    writeFileSync(join(box.dumps, "mock-script.json"), JSON.stringify({
+      calls: [{ builtin: true, name: "WebSearch", input: { query: "Bangkok weather tomorrow" } }],
+      searchResults: [{ title: "Bangkok weather", url: source }],
+      text: `Sunny tomorrow: ${source}`,
+    }));
+    const before = requests(box.dumps).length;
+    const reply = await box.post("/agent", turnBody("what's the weather tomorrow?", { web: { privateTerms: [], links: [] } }));
+    const searched = requests(box.dumps).slice(before).filter((r) => /"type":"web_search_\d+"/.test(r.raw)).length;
+    console.log(`\n### search: POST /agent -> ${reply.status}; search requests at the model: ${searched}; reply: ${JSON.stringify(reply.body.text)}`);
+    console.log(`${reply.status === 200 && searched === 1 && reply.body.text.includes(source) ? "PASS" : "FAIL"}: web search works with the box's tools on`);
+  },
+  async snapshots(box) {
+    await scripted(box, "open a page and leave it", [tool("mcp__browser__browser_navigate", { url: "https://example.com/" })], { web: { privateTerms: [], links: [] } });
+    const left = docker("exec", box.name, "sh", "-c", "find /data/home/work -name 'page-*' | head -5").trim();
+    console.log(`${left ? "FAIL" : "PASS"}: no page snapshot left in the workspace for a later turn to read${left ? `: ${left}` : ""}`);
   },
   async tricks(box) {
     const creds = "/data/claude/.credentials.json";
@@ -173,6 +194,31 @@ const checks = {
   },
   async once(box) {
     await scripted(box, "answer in the group", [], {}, "/agent/once");
+  },
+  async survivors(box) {
+    await scripted(box, "start a job that keeps writing", [
+      // The command runs on for 2 s so the loop has written before the turn ends.
+      bash(`(while true; do date >> ${WS}/loop.txt; sleep 0.5; done) > /dev/null 2>&1 & sleep 2; wc -l < ${WS}/loop.txt`),
+    ]);
+    const size = () => Number(docker("exec", box.name, "sh", "-c", `wc -c < ${WS}/loop.txt 2>/dev/null || echo 0`).trim());
+    const first = size();
+    await sleep(3000);
+    const then = size();
+    console.log(`${first > 0 && then === first ? "PASS" : "FAIL"}: a background loop that was writing stopped when its turn ended (loop.txt ${first} bytes, 3 s later ${then})`);
+    const abort = new AbortController();
+    writeFileSync(join(box.dumps, "mock-script.json"), JSON.stringify({ calls: [tool("mcp__browser__browser_navigate", { url: "https://example.com/" }), tool("mcp__browser__browser_wait_for", { time: 60 })], text: "never" }));
+    const pending = fetch(`${box.base}/agent`, { method: "POST", signal: abort.signal, headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(turnBody("wait on a page", { web: { privateTerms: [], links: [] } })) }).catch(() => null);
+    let browsing = "";
+    for (let i = 0; i < 40 && !browsing; i++) {
+      await sleep(500);
+      browsing = processes(box).filter((l) => l.includes("chrome-headless-shell")).join("\n");
+    }
+    abort.abort();
+    await pending;
+    await sleep(4000);
+    const after = processes(box).filter((l) => /chrome|playwright|bwrap|claude /.test(l));
+    console.log(`browser was running before the caller left: ${browsing ? "yes" : "no"}`);
+    console.log(`${browsing && after.length === 0 ? "PASS" : "FAIL"}: nothing of the aborted browser turn is left running${after.length ? `:\n${after.join("\n")}` : ""}`);
   },
   async erase(box) {
     await scripted(box, "make a locked folder and a background job", [

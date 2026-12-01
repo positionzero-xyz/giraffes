@@ -287,12 +287,19 @@ const TOOLS_INSTRUCTIONS = (workspace: string, browser: boolean) => [
 // Claude Code reads a rule path with one leading slash as relative to the settings file, and with two as absolute.
 const absolute = (path: string) => `/${path}`;
 
-/** The process sandbox around the browser server: the sign-in and the person's home are empty there, and only the workspace is writable. */
+// Variables that can hold a Claude login, which neither Bash nor the browser may see.
+const LOGIN_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
+
+/**
+ * The process sandbox around the browser server: the sign-in and the person's home are empty there, only the workspace
+ * is writable, the environment is cleared, and its own /tmp, gone after the turn, holds the browser's profile and output.
+ */
 function browserWall({ workspace, home, configDir }: BoxTools): string[] {
   return [
     "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc",
     "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
     "--tmpfs", configDir, "--tmpfs", home, "--bind", workspace, workspace, "--chdir", workspace,
+    "--clearenv", "--setenv", "PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "--setenv", "HOME", "/tmp",
   ];
 }
 
@@ -451,7 +458,11 @@ const toolsFor = (req: AgentRequest, tools: BoxTools | undefined): BoxTools | un
  */
 function toolSettings({ workspace, configDir }: BoxTools) {
   return {
-    sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { denyRead: [configDir] } },
+    sandbox: {
+      enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+      filesystem: { denyRead: [configDir] },
+      credentials: { envVars: LOGIN_VARS.map((name) => ({ name, mode: "deny" })) },
+    },
     permissions: {
       // Every Bash command runs sandboxed, so allowing Bash outright only stops dontAsk refusing loops and subshells.
       allow: ["Bash", `Edit(${absolute(workspace)}/**)`],
@@ -471,7 +482,8 @@ export function agentArgs(req: AgentRequest, toolsFile: string, session: { reado
         browser: {
           type: "stdio",
           command: "bwrap",
-          args: [...browserWall(browser), "--", process.execPath, BROWSER_MCP, "--headless", "--isolated", "--browser", "chromium", "--executable-path", BROWSER_BIN, "--output-dir", browser.workspace],
+          // Page snapshots saved to the workspace would let a later turn read page text without a browser call.
+          args: [...browserWall(browser), "--", process.execPath, BROWSER_MCP, "--headless", "--isolated", "--browser", "chromium", "--executable-path", BROWSER_BIN, "--output-dir", "/tmp"],
         },
       } : {}),
     },

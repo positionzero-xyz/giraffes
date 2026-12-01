@@ -14,8 +14,9 @@ person's own Claude account and answers the Worker over HTTP. The contract is
 - `src/claude.ts` runs one `claude -p` turn. `app/dev/bridge.ts` serves the same turn locally without auth. When
   `main.ts` finds at start that bubblewrap can start a sandbox, the person's own turns get Bash, Read, Write, Edit, Glob and
   Grep in `$HOME/work`, and turns with the web policy also get a headless browser (Playwright MCP) walled off by bubblewrap.
-  `GET /health` reports it as `tools`. Docker's default seccomp filter stops bubblewrap, so the box turns its tools off there;
-  Fly Machines have no such filter. Run with `--security-opt seccomp=unconfined` to get tools locally.
+  `GET /health` reports it as `tools`. Docker's default seccomp filter stops bubblewrap, so the box turns its tools off there.
+  Fly Machines are expected to have no such filter (not yet checked on Fly). Run with `--security-opt seccomp=unconfined` to
+  get tools locally.
 - `Dockerfile` builds the image from this directory: `docker build -t giraffes-box:mvp box`. `entrypoint.sh` runs
   `lockdown.sh` as root, then drops to `agent` (uid 1001) and starts the server. `lockdown.sh` creates `/data/home` (`HOME`),
   `/data/claude` (`CLAUDE_CONFIG_DIR`) and `/data/box-state` (`BOX_STATE_DIR`) on the volume and hands them to `agent`. It

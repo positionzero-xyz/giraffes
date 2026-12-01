@@ -1,4 +1,4 @@
-import type { AgentEvent } from "../domain";
+import { parseWakeupKey, type AgentEvent, type WakeupKey } from "../domain";
 
 export const CHAT_COMMANDS = {
   connect: "/connect",
@@ -25,6 +25,8 @@ export type Command =
   | { readonly kind: "memory" }
   | { readonly kind: "memory_next" }
   | { readonly kind: "status" }
+  | { readonly kind: "watch_list" }
+  | { readonly kind: "watch_stop"; readonly key: WakeupKey }
   | { readonly kind: "invite" }
   | { readonly kind: "join"; readonly code: string }
   | { readonly kind: "leave" }
@@ -66,6 +68,11 @@ export function commandOf(e: AgentEvent): Command | null {
   const text = trimmed.replace(/\s+/g, " ");
   if (/^(?:\/status|status|what's my status|whats my status|my status|สถานะ|เช็คสถานะ)\??$/i.test(text)) return { kind: "status" };
   const lower = text.toLowerCase();
+  if (lower === "/watch") return { kind: "watch_list" };
+  if (lower.startsWith("/watch stop ")) {
+    const key = parseWakeupKey(lower.slice("/watch stop ".length));
+    if (key !== null) return { kind: "watch_stop", key };
+  }
   if (lower === "/undo" || lower === "undo" || lower === "undo that" || lower === "ยกเลิกเมื่อกี้") return { kind: "undo" };
   if (lower === "/retry") return { kind: "retry" };
   const join = text.match(/^\/join ([A-Za-z0-9]{4,16})$/);

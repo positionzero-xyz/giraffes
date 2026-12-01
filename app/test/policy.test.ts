@@ -178,6 +178,7 @@ describe("agent tools", () => {
     expect(schedule.required).toEqual(["key", "at", "note", "asked", "task"]);
     expect(Object.keys(schedule.properties)).toEqual(["key", "at", "note", "asked", "task", "repeat", "timeZone"]);
     expect(AGENT_TOOLS.map((t) => [t.name, (t.inputSchema as { required: string[] }).required])).toEqual([
+      ["start_watch", ["key", "url", "read", "target", "condition", "value", "end"]],
       ["schedule_wakeup", ["key", "at", "note", "asked", "task"]],
       ["cancel_wakeup", ["key"]],
       ["set_checkin", ["time"]],

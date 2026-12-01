@@ -19,7 +19,8 @@ async function fromOlderNotice(c: DevChat, version: number | null = CONSENT_VERS
       return;
     }
     storage.sql.exec("ALTER TABLE admission DROP COLUMN consent_version");
-    storage.sql.exec("UPDATE meta SET v = ? WHERE k = 'schema_version'", String(MIGRATIONS.length - 1));
+    const beforeNotice = MIGRATIONS.indexOf("ALTER TABLE admission ADD COLUMN consent_version INTEGER");
+    storage.sql.exec("UPDATE meta SET v = ? WHERE k = 'schema_version'", String(beforeNotice));
     migrate(storage);
     expect(storage.sql.exec("SELECT consent_version FROM admission").one()).toEqual({ consent_version: null });
   });

@@ -1,4 +1,5 @@
 import type { EpochMs } from "../domain";
+import { storedWatchRule } from "./page-watch";
 import type { AgentRow } from "./store";
 
 const iso = (at: number) => new Date(at).toISOString();
@@ -63,6 +64,20 @@ export function buildExport(sql: SqlStorage, agent: AgentRow, now: EpochMs): Exp
     sql,
     "SELECT task_id, kind, ref, detail, completes, person_decision, at FROM task_fact ORDER BY id",
   );
+  const watches = rows<{
+    key: string; url: string; rule: string; end_at: number; next_at: number; checked_at: number | null;
+    last_value: string | null; failures: number; closed_at: number | null;
+  }>(sql, "SELECT key, url, rule, end_at, next_at, checked_at, last_value, failures, closed_at FROM page_watch ORDER BY id").map((r) => ({
+    key: r.key,
+    url: r.url,
+    ...storedWatchRule(r.rule),
+    endAt: iso(r.end_at),
+    nextAt: r.closed_at === null ? iso(r.next_at) : null,
+    checkedAt: maybeIso(r.checked_at),
+    lastValue: r.last_value === null ? null : JSON.parse(r.last_value),
+    consecutiveFailures: r.failures,
+    closedAt: maybeIso(r.closed_at),
+  }));
   const tasks = rows<{ id: number; ref: string; kind: string; title: string; status: string; opened_at: number; touched_at: number; closed_at: number | null }>(
     sql,
     "SELECT id, ref, kind, title, status, opened_at, touched_at, closed_at FROM task ORDER BY id",
@@ -98,6 +113,7 @@ export function buildExport(sql: SqlStorage, agent: AgentRow, now: EpochMs): Exp
       memory: { summary: memory.summary, throughTurnSeq: memory.through_turn_seq, updatedAt: memory.updated_at === 0 ? null : iso(memory.updated_at) },
       notes,
       reminders,
+      watches,
       tasks,
       chat,
     },

@@ -1,5 +1,5 @@
 export type DrainPhase = "drain_turns_failed" | "drain_box_failed" | "drain_delivery_failed" | "drain_billing_alert_failed"
-  | "drain_log_flush_failed" | "drain_compaction_failed" | "drain_prune_failed" | "drain_forget_failed";
+  | "drain_log_flush_failed" | "drain_compaction_failed" | "drain_prune_failed" | "drain_forget_failed" | "drain_watches_failed";
 
 export type Diagnostic = DrainPhase
   | "admission_failed"

@@ -31,6 +31,7 @@ export interface Env {
 
   DEV_MODE?: string;
   DEV_CONSENT?: string;
+  DEV_WATCH_FIXTURE_PORT?: string;
   OPERATOR_CHAT?: string;
 
   BOX_HOST?: string;

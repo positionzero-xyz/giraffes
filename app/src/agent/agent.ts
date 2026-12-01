@@ -103,6 +103,7 @@ import { coveredByForget, forgetCommandOf, providerOrder, startConsentOrder, typ
 import { backupsWithin, HOST_BACKUP_DAYS } from "./backups";
 import type { Backups } from "./forget-text";
 import { migrate } from "./schema";
+import { readWatch, WATCH_COPY, watchFixtureAt, watchNetwork, type WatchNetwork } from "./page-watch";
 import {
   AgentStore,
   type BillingAlertSettlement,
@@ -163,6 +164,7 @@ const boxServes = (deps: BoxDeps | null, agent: AgentKey): deps is BoxDeps => de
 
 export type AgentDeps = {
   readonly connect: Connect;
+  readonly watchNetwork: WatchNetwork;
   readonly keys: KeysConfig;
   readonly removalSecret: string | null;
   readonly included: IncludedConfig;
@@ -220,6 +222,7 @@ export type AgentSnapshot = {
   readonly turns: readonly TurnRow[];
   readonly outbox: readonly OutboxView[];
   readonly pendingWakeups: readonly PendingWakeup[];
+  readonly pendingWatches: readonly { readonly key: WakeupKey }[];
   /** Newest first. */
   readonly memoryNotes: readonly string[];
   readonly unaskedSentToday: number;
@@ -1005,6 +1008,7 @@ export class Agent extends DurableObject<Env> {
         return delivery && (delivery.expiresAt === null || now < delivery.expiresAt) ? { ...row, texts: [delivery.text] } : row;
       }),
       pendingWakeups: this.#store.pendingWakeups(),
+      pendingWatches: this.#store.activeWatches(now).map(({ key }) => ({ key })),
       memoryNotes: this.#store.memoryNotes(20),
       unaskedSentToday: a ? this.#store.unaskedAdmitted(localDate(now, a.tz)) : 0,
       spendThisMonthMicro: (spent.byok + spent.included) as MicroUsd,
@@ -1183,11 +1187,11 @@ export class Agent extends DurableObject<Env> {
     return true;
   }
 
-  /** Dev only: the pending wake-up `key` falls due now and fires through the alarm, as it would at its time. */
-  async fireNow(key: WakeupKey): Promise<boolean> {
+  /** Dev only: the pending wake-up or watch falls due now and fires through the alarm. */
+  async fireNow(key: WakeupKey, watch = false): Promise<boolean> {
     if (this.#erasure()) return false;
     const now = this.#deps.clock.now();
-    if (!this.#store.makeDue(key, now)) return false;
+    if (!(watch ? this.#store.makeWatchDue(key, now) : this.#store.makeDue(key, now))) return false;
     await this.#armNoLaterThan(now);
     return true;
   }
@@ -1240,6 +1244,7 @@ export class Agent extends DurableObject<Env> {
       });
       await this.#phase("drain_box_failed", () => this.#stepBox());
       await this.#phase("drain_forget_failed", () => this.#stepForget());
+      await this.#phase("drain_watches_failed", () => this.#stepWatches());
       await this.#phase("drain_delivery_failed", () => this.#deliverReady());
       await this.#phase("drain_log_flush_failed", () => this.#flushLogs());
       await this.#phase("drain_compaction_failed", () => this.#compactIfDue());
@@ -1277,6 +1282,24 @@ export class Agent extends DurableObject<Env> {
     }
   }
 
+  async #stepWatches(): Promise<void> {
+    const a = this.#store.agent();
+    const claim = this.#store.claim();
+    if (!a || !claim || this.#erasure() || a.status === "blocked" || !mayspend(this.#store.admission()) ||
+        this.#store.channelEventWaiting()) return;
+    const now = this.#deps.clock.now();
+    this.#store.expireWatches(now);
+    const fixturePort = this.env.DEV_MODE === "1" && this.env.MODEL_BACKEND === "scripted" && a.identity.channel === "dev"
+      ? this.env.DEV_WATCH_FIXTURE_PORT : undefined;
+    const network = fixturePort === undefined ? this.#deps.watchNetwork : watchFixtureAt(fixturePort);
+    const checked = await Promise.all(this.#store.dueWatches(now).map(async (watch) => ({
+      watch, value: await readWatch(watch, network),
+    })));
+    if (!claim.live() || this.#erasure() || this.#store.channelEventWaiting() || !mayspend(this.#store.admission())) return;
+    const checkedAt = this.#deps.clock.now();
+    for (const { watch, value } of checked) this.#store.settleWatch(watch, value, checkedAt, a.language);
+  }
+
   #agent(): AgentRow {
     const a = this.#store.agent();
     if (!a) throw new Error("inbox rows exist without an agent row");
@@ -1296,6 +1319,7 @@ export class Agent extends DurableObject<Env> {
       admission: this.#store.admission(),
       batch,
       ...this.#store.turnContext(COMPACTION.promptTurns, TURN.recentNotes, batch),
+      watchKeys: this.#store.activeWatches(now).map((w) => w.key),
       unaskedLeftToday: Math.max(0, OUTREACH.dailyUnaskedBudget - admitted),
     };
   }
@@ -1592,6 +1616,18 @@ export class Agent extends DurableObject<Env> {
     switch (command.kind) {
       case "status":
         return this.#statusCommand(view, agent);
+      case "watch_list": {
+        const copy = WATCH_COPY[view.language];
+        const lines = this.#store.activeWatches(view.now).map(({ key, url }) => `${key} · ${new URL(url).hostname}`);
+        return this.#reply(view, agent, lines.length === 0 ? copy.none : [...lines, copy.list].join("\n"), copy.list);
+      }
+      case "watch_stop": {
+        const copy = WATCH_COPY[view.language];
+        if (!view.watchKeys?.includes(command.key)) return this.#reply(view, agent, copy.missing);
+        const text = copy.stopped(command.key);
+        const reply = planWithoutModel(view, { kind: "command", text, note: text });
+        return this.#commit({ ...reply, watchStop: command.key }, view, agent, { kind: "none" });
+      }
       case "claude":
         return this.#boxCommand(view, agent);
       case "key":
@@ -2267,7 +2303,9 @@ export class Agent extends DurableObject<Env> {
       }
     }
     if (!claim.live()) return;
-    const delivery = await this.#deps.channels[row.to.channel].deliver({ ...row, texts, ...(document ? { document } : {}) }, now, claim.live);
+    const delivery = await this.#deps.channels[row.to.channel].deliver({
+      ...row, texts, ...(document ? { document } : {}),
+    }, now, claim.live);
     const after = this.#deps.clock.now();
     if (row.routine) this.#store.finishRoutineDelivery(row.id, delivery.kind === "sent" || delivery.kind === "in_doubt" ? after : null);
     switch (delivery.kind) {
@@ -2437,6 +2475,10 @@ export class Agent extends DurableObject<Env> {
     const a = this.#store.agent();
     const held = this.#store.held();
     const fireTimes = a && !held && !r.channelEventWaiting ? r.earliestWakeups.map((w) => fireAt(w, a.tz)) : [];
+    if (a?.status === "active" && !held && !r.channelEventWaiting && mayspend(this.#store.admission())) {
+      const watchAt = this.#store.nextWatchAt();
+      if (watchAt !== null) fireTimes.push(watchAt);
+    }
     const box = this.#store.box();
     const retiring = box?.state === "reclaiming" && box.reason === "removed";
     const t = nextAlarm({
@@ -2511,6 +2553,7 @@ function defaultDeps(env: Env): AgentDeps {
   const ledger = d1Ledger(env.LEDGER);
   return {
     connect: connect((input, init) => fetch(input, init)),
+    watchNetwork,
     keys: config.keys,
     removalSecret: config.removalSecret,
     included: config.included,

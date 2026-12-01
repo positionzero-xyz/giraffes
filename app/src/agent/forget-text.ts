@@ -25,7 +25,7 @@ const listEn = (n: readonly number[]) => (n.length === 1 ? `${n[0]}` : `${n.slic
 const listTh = (n: readonly number[]) => (n.length === 1 ? `${n[0]}` : `${n.slice(0, -1).join(", ")} และ ${n[n.length - 1]}`);
 
 function deletedEn(deleted: readonly Deleted[]): string {
-  if (deleted.includes("all")) return "deleted your saved notes, reminders and tasks, and reset your time zone and daily check-in time";
+  if (deleted.includes("all")) return "deleted your saved notes, reminders, tasks and page watches, and reset your time zone and daily check-in time";
   const lists = deleted.filter((d): d is readonly number[] => d !== "all" && d.length > 0);
   if (lists.length === 0) return "kept all your saved items";
   if (lists.length === 1) return `deleted saved ${lists[0].length === 1 ? "item" : "items"} ${listEn(lists[0])}`;
@@ -33,7 +33,7 @@ function deletedEn(deleted: readonly Deleted[]): string {
 }
 
 function deletedTh(deleted: readonly Deleted[]): string {
-  if (deleted.includes("all")) return "ลบบันทึก การเตือน และงานที่บันทึกไว้แล้ว รวมทั้งรีเซ็ตเขตเวลาและเวลาทักทายประจำวัน";
+  if (deleted.includes("all")) return "ลบบันทึก การเตือน งาน และรายการติดตามหน้าเว็บที่บันทึกไว้แล้ว รวมทั้งรีเซ็ตเขตเวลาและเวลาทักทายประจำวัน";
   const lists = deleted.filter((d): d is readonly number[] => d !== "all" && d.length > 0);
   if (lists.length === 0) return "เก็บรายการที่บันทึกไว้ทั้งหมดไว้ตามเดิม";
   if (lists.length === 1) return `ลบรายการที่บันทึกไว้หมายเลข ${listTh(lists[0])} แล้ว`;

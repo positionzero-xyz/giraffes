@@ -56,6 +56,7 @@ const durable = {
   plan: { identity: "own_subscription seat_subscription seat_owner", operational: "one trial_ends_at own_plan updated_at" },
   private_quote_id: { identity: "id" },
   private_quote_window: { operational: "start_at end_at id_missing" },
+  page_watch: { saved: "key url rule end_at last_value", identity: "id", operational: "next_at checked_at failures closed_at" },
   proposal: { chat: "text", identity: "id task_id outbox_id", operational: "version kind status created_at decided_at" },
   quote_rewrite: { chat: "text", operational: "digest expires_at" },
   rate_event: { identity: "id", operational: "kind at" },
@@ -132,6 +133,7 @@ test("a correction rewrites or deletes every chat and saved column that can hold
     "task.kind", "task.status", "task.opened_at", "task.touched_at", "task.closed_at",
     "task_fact.kind", "task_fact.ref", "task_fact.detail", "task_fact.completes", "task_fact.person_decision", "task_fact.cause_kind", "task_fact.cause_at", "task_fact.at",
     "wakeup.due_at", "wakeup.status", "wakeup.repeat", "wakeup.repeat_anchor", "wakeup.time_zone",
+    "page_watch.end_at", "page_watch.last_value",
   ];
   const personal = Object.entries(durable).flatMap(([table, groups]: [string, Classification]) =>
     [groups.chat, groups.saved].flatMap((columns) => columns?.split(" ").map((c) => `${table}.${c}`) ?? []),

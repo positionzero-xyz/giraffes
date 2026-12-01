@@ -26,6 +26,7 @@ import type { BoxHostKind } from "../box/host";
 import { dueAt, type Box, type BoxState, type ReclaimReason } from "../box/machine";
 import { commandOf } from "./commands";
 import { buildExport, type ExportFile } from "./export";
+import { storedWatchRule, WATCH, WATCH_COPY, watchMatched, type PageWatch, type WatchDraft, type WatchValue } from "./page-watch";
 import { REMINDER_ITEM, renderSavedPage, snapshotSavedItems, savedPageNotice, type SavedCursor, type SavedPage } from "./saved-items";
 import { FORGET_TEXT, type Backups, type Deleted, type Receipt } from "./forget-text";
 import type { BoxName, BoxSetup } from "../box/names";
@@ -111,7 +112,7 @@ import {
 } from "./tasks";
 import type { AdmissionChange, AdmissionCommit } from "./admission";
 import { coveredByForget, laterCutoff, newForgetCode, providerOrder, quoteAfterForget, type Claim, type ForgetCommand, type ForgetState, type ProviderOrder } from "./forget";
-import { clipCorrectedCopy, CorrectionOverflow, correctSlug, correctText, correctTracked, jsonStrings, legacyAgentSpans, legacyNoteSpans, type Correction, type CorrectionSpan } from "./correct";
+import { clipCorrectedCopy, CorrectionOverflow, correctSlug, correctText, correctTracked, interpolated, jsonStrings, legacyAgentSpans, legacyNoteSpans, type Correction, type CorrectionSpan } from "./correct";
 import { CLEAR_PRIVATE_OUTBOX, DROP_PRIVATE_INBOX_QUOTES, privateQuoteMatch, ROUTINE_OUTBOX } from "./schema";
 import { TURN, type Asked, type Batch, type BoxReplyBackfill, type BoxSession, type BoxSessionSeen, type InboxItem, type Outbound, type SeqTurn, type TurnCommit, type TurnRow } from "./turn";
 
@@ -140,6 +141,12 @@ export type AgentRow = {
 
 export type RateEventKind = "feedback" | "invite";
 
+type WatchColumns = {
+  id: number; key: WakeupKey; url: string; rule: string; end_at: EpochMs; next_at: EpochMs;
+  checked_at: EpochMs | null; last_value: string | null; failures: number;
+};
+const WATCH_PENDING_NOTICE = "EXISTS (SELECT 1 FROM outbox WHERE event_key = 'watch:' || page_watch.id AND status IN ('pending', 'sending'))";
+
 /** `answer`: the notice answers the person's own action in this handling. `background`: an alarm or background job produced it. */
 export type NoticeTrigger = "answer" | "background";
 export type OutboxTriggerKind = AgentEventKind | "background";
@@ -147,7 +154,6 @@ export type OutboxTriggerKind = AgentEventKind | "background";
 type SavedReference = SavedCursor & { readonly snapshot: string | null };
 
 export type OutboxRow = Omit<OutboundMessage, "texts" | "document"> & {
-  readonly eventKey: EventKey;
   /** Set on the forget's own messages: its pages, notices and receipt, which may go out during its hold. */
   readonly privacy: Privacy | null;
   readonly epoch: ForgetEpoch | null;
@@ -287,7 +293,6 @@ type WakeupCols = {
 const WAKEUP_COLS = "id, key, kind, origin, note, due_at, task_id, bookkeeping, repeat, repeat_anchor, time_zone";
 type OutboxCols = {
   id: OutboxId;
-  event_key: EventKey;
   trigger_kind: OutboxTriggerKind;
   intent: Intent;
   texts: string;
@@ -985,6 +990,7 @@ export class AgentStore {
       if (this.admission().state === "removed") return;
       this.writeAdmission({ next: { state: "removed", at: now }, change: "removed", ensureCheckin: null, trialEndsAt: null }, now);
       this.sql.exec("DELETE FROM key_ticket");
+      this.sql.exec("DELETE FROM page_watch");
       const agent = this.agent()?.key;
       const unasked = this.sql
         .exec<{ id: OutboxId; trigger_kind: AgentEventKind; task_id: TaskId | null; purpose: UnaskedPurpose | null }>(
@@ -1192,6 +1198,8 @@ export class AgentStore {
       ).toArray() : [];
       const seen = commit.transient ? null : boxSeen;
       if (commit.transient) this.sql.exec("DELETE FROM box_session");
+      if (commit.watchesAdd?.length) this.insertWatches(commit.watchesAdd, now);
+      if (commit.watchStop) this.stopWatch(commit.watchStop, now);
       if (box) this.writeBox(box);
       const outboxId = crypto.randomUUID() as OutboxId;
       const tasks = this.applyTasks(commit.tasks, commit.trigger, commit.outbound ? outboxId : null, now);
@@ -1487,6 +1495,14 @@ export class AgentStore {
     for (const w of writes.filter((w) => [...jsonStrings(w.args), ...jsonStrings(w.receipt)].some((s) => correctText(s, c) !== s))) {
       this.sql.exec("DELETE FROM outside_approval WHERE write_id = ?", w.id);
       this.sql.exec("DELETE FROM outside_write WHERE id = ?", w.id);
+    }
+    const watches = this.sql.exec<{ id: number; key: string; url: string; rule: string }>("SELECT id, key, url, rule FROM page_watch").toArray();
+    for (const watch of watches) {
+      const { read } = storedWatchRule(watch.rule);
+      const target = read.kind === "number" ? read.label : read.match;
+      if (correctSlug(watch.key, c) !== watch.key || [watch.url, target].some((s) => correctText(s, c) !== s)) {
+        this.deleteWatch(watch.id, now);
+      }
     }
     this.sql.exec("DELETE FROM box_session");
     return true;
@@ -1995,6 +2011,83 @@ export class AgentStore {
     return this.sql.exec("UPDATE wakeup SET due_at = ? WHERE key = ? AND status = 'pending'", now, key).rowsWritten > 0;
   }
 
+  activeWatches(now: EpochMs): readonly { readonly key: WakeupKey; readonly url: string }[] {
+    return this.sql.exec<{ key: WakeupKey; url: string }>(
+      `SELECT key, url FROM page_watch WHERE (closed_at IS NULL AND end_at > ?) OR ${WATCH_PENDING_NOTICE} ORDER BY id`, now,
+    ).toArray();
+  }
+
+  private insertWatches(watches: readonly WatchDraft[], now: EpochMs): void {
+    this.expireWatches(now);
+    if (this.activeWatches(now).length + watches.length > WATCH.limit) throw new Error("page watch limit exceeded");
+    for (const watch of watches) {
+      this.sql.exec(
+        "INSERT INTO page_watch (key, url, rule, end_at, next_at) VALUES (?, ?, ?, ?, ?)",
+        watch.key, watch.url, JSON.stringify({ read: watch.read, condition: watch.condition }), watch.endAt, now,
+      );
+    }
+  }
+
+  private stopWatch(key: WakeupKey, now: EpochMs): void {
+    for (const { id } of this.sql.exec<{ id: number }>("SELECT id FROM page_watch WHERE key = ?", key).toArray()) this.deleteWatch(id, now);
+  }
+
+  private deleteWatch(id: number, now: EpochMs): void {
+    this.sql.exec(
+      `UPDATE outbox SET status = 'dropped', drop_reason = 'forgotten', closed_at = ?, texts = '[]'
+       WHERE status = 'pending' AND event_key = ?`, now, eventKey.watch(id),
+    );
+    this.sql.exec("DELETE FROM page_watch WHERE id = ?", id);
+  }
+
+  expireWatches(now: EpochMs): void {
+    this.sql.exec("UPDATE page_watch SET closed_at = ? WHERE closed_at IS NULL AND end_at <= ?", now, now);
+  }
+
+  nextWatchAt(): EpochMs | null {
+    return this.sql.exec<{ at: EpochMs | null }>(
+      "SELECT MIN(MIN(next_at, end_at)) AS at FROM page_watch WHERE closed_at IS NULL",
+    ).one().at;
+  }
+
+  dueWatches(now: EpochMs): readonly PageWatch[] {
+    return this.sql.exec<WatchColumns>(
+      `SELECT id, key, url, rule, end_at, next_at, checked_at, last_value, failures FROM page_watch
+       WHERE closed_at IS NULL AND next_at <= ? AND end_at > ? ORDER BY next_at, id LIMIT ?`, now, now, WATCH.limit,
+    ).toArray().map((row) => ({
+      ...storedWatchRule(row.rule),
+      id: row.id, key: row.key, url: row.url, endAt: row.end_at, nextAt: row.next_at, checkedAt: row.checked_at,
+      lastValue: row.last_value === null ? null : fromJson<WatchValue>(row.last_value), failures: row.failures,
+    }));
+  }
+
+  settleWatch(watch: PageWatch, value: WatchValue | null, now: EpochMs, language: Language): void {
+    const failures = value === null ? watch.failures + 1 : 0;
+    const copy = WATCH_COPY[language];
+    const notice = value === null
+      ? failures >= WATCH.maxFailures ? copy.missed(watch.key) : null
+      : watchMatched(watch, value) ? copy.matched(watch.key, value) : null;
+    this.tx(() => {
+      const changed = this.sql.exec(
+        `UPDATE page_watch SET next_at = ?, checked_at = ?, last_value = COALESCE(?, last_value), failures = ?, closed_at = ?
+         WHERE id = ? AND closed_at IS NULL AND next_at = ? AND end_at > ?`,
+        now + WATCH.intervalMs, now, value === null ? null : JSON.stringify(value), failures, notice === null ? null : now,
+        watch.id, watch.nextAt, now,
+      ).rowsWritten;
+      if (changed === 0 || notice === null) return;
+      this.insertOutbox(crypto.randomUUID() as OutboxId, eventKey.watch(watch.id), {
+        texts: [notice], intent: "requested", triggerKind: "background",
+        replyOnly: false, taskId: null, choice: null, options: null, spans: [interpolated(notice, watch.key).spans ?? []],
+      }, now);
+    });
+  }
+
+  makeWatchDue(key: WakeupKey, now: EpochMs): boolean {
+    return this.sql.exec(
+      "UPDATE page_watch SET next_at = ? WHERE key = ? AND closed_at IS NULL AND end_at > ?", now, key, now,
+    ).rowsWritten > 0;
+  }
+
   dueWakeups(now: EpochMs): readonly PendingWakeup[] {
     return this.sql
       .exec<WakeupCols>(
@@ -2078,7 +2171,7 @@ export class AgentStore {
     const { epoch, op } = this.forget();
     return this.sql
       .exec<OutboxCols>(
-        `SELECT id, event_key, trigger_kind, intent, texts, reply_token, reply_expires, admitted_day, in_doubt, attempts, task_id, purpose, choice, options, reply_only,
+        `SELECT id, trigger_kind, intent, texts, reply_token, reply_expires, admitted_day, in_doubt, attempts, task_id, purpose, choice, options, reply_only,
                 saved_snapshot, saved_item, saved_offset, privacy, epoch,
                 EXISTS (SELECT 1 FROM export_request WHERE outbox_id = o.id) AS export_requested, (${ROUTINE_OUTBOX}) AS routine
          FROM outbox o WHERE status = 'pending' AND ready_at <= ? AND (? = 0 OR epoch = ?) ORDER BY created_at, rowid LIMIT ?`,
@@ -2094,7 +2187,6 @@ export class AgentStore {
           id: r.id,
           to: agent.identity,
           intent: r.intent,
-          eventKey: r.event_key,
           triggerKind: r.trigger_kind,
           admittedDay: r.admitted_day,
           routine: r.routine === 1,
@@ -3034,6 +3126,7 @@ export class AgentStore {
   private deleteAll(): void {
     this.sql.exec("DELETE FROM memory_note");
     this.sql.exec("DELETE FROM wakeup");
+    this.sql.exec("DELETE FROM page_watch");
     this.sql.exec("DELETE FROM task_fact");
     this.sql.exec("DELETE FROM task");
     this.sql.exec("UPDATE outbox SET task_id = NULL");
@@ -3047,6 +3140,7 @@ export class AgentStore {
     if (items.some((i) => i === undefined)) return false;
     for (const { kind, id } of items) {
       if (kind === "note") this.sql.exec("DELETE FROM memory_note WHERE id = ?", id);
+      if (kind === "watch") this.sql.exec("DELETE FROM page_watch WHERE id = ?", id);
       if (kind === "reminder") {
         this.sql.exec(`DELETE FROM wakeup WHERE origin = 'person' AND ${REMINDER_ITEM} = (SELECT ${REMINDER_ITEM} FROM wakeup WHERE id = ?)`, id);
       }
@@ -3214,6 +3308,7 @@ export class AgentStore {
     this.sql.exec("DELETE FROM export_link WHERE expires_at <= ?", now);
     this.sql.exec("DELETE FROM inbox WHERE status IN ('done', 'failed') AND finished_at < ?", now - DEDUPE_WINDOW_MS);
     this.sql.exec("DELETE FROM outbox WHERE status IN ('sent', 'dropped') AND closed_at < ?", now - OUTBOX_KEEP_MS);
+    this.sql.exec("DELETE FROM page_watch WHERE closed_at < ?", now - OUTBOX_KEEP_MS);
     this.sql.exec("DELETE FROM line_message WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.id = line_message.outbox_id)");
     this.sql.exec("DELETE FROM quote_rewrite WHERE expires_at <= ?", now);
     this.sql.exec("DELETE FROM routine_delivery WHERE at <= ? AND sending_id IS NULL", now - DAY_MS);

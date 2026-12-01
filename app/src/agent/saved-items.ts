@@ -3,7 +3,7 @@ import { SEND_MESSAGE_MAX_CHARS } from "../channels/telegram";
 import { DEFAULT_TIME_ZONE, fromLocal, toLocal } from "../policy/time";
 import type { AgentRow } from "./store";
 
-type SavedItem = { readonly kind: "note" | "reminder" | "task" | "setting"; readonly id: number };
+type SavedItem = { readonly kind: "note" | "reminder" | "task" | "watch" | "setting"; readonly id: number };
 export type SavedCursor = { readonly item: number; readonly offset: number };
 export type SavedPage = { readonly text: string; readonly next: SavedCursor | null };
 
@@ -11,7 +11,7 @@ const labels = {
   en: {
     heading: "Saved items", more: "Send /memory next for the next page.", done: "End of saved items.",
     restart: "Send /memory to start a list.", changed: "Your saved items changed. Send /memory to start again.",
-    note: "Note", reminder: "Reminder", task: "Task", setting: "Setting", continued: "continued",
+    note: "Note", reminder: "Reminder", task: "Task", watch: "Page watch", setting: "Setting", continued: "continued",
     key: "Key", status: "Status", due: "Due", defaultDue: "Due in the default time zone", repeat: "Repeat",
     anchor: "Repeat anchor", ref: "Reference", kind: "Type", decision: "Person's decision", completes: "Completed the task",
     recorded: "Recorded", cause: "Cause", language: "Language", zone: "Time zone", checkin: "Daily check-in",
@@ -19,7 +19,7 @@ const labels = {
   th: {
     heading: "รายการที่บันทึกไว้", more: "พิมพ์ /memory next เพื่อดูหน้าถัดไปค่ะ", done: "จบรายการที่บันทึกไว้ค่ะ",
     restart: "พิมพ์ /memory เพื่อเริ่มดูรายการค่ะ", changed: "รายการที่บันทึกไว้เปลี่ยนแล้ว พิมพ์ /memory เพื่อเริ่มใหม่ค่ะ",
-    note: "บันทึก", reminder: "การเตือน", task: "งาน", setting: "การตั้งค่า", continued: "ต่อ",
+    note: "บันทึก", reminder: "การเตือน", task: "งาน", watch: "หน้าที่ติดตาม", setting: "การตั้งค่า", continued: "ต่อ",
     key: "ชื่ออ้างอิง", status: "สถานะ", due: "กำหนดเวลา", defaultDue: "กำหนดเวลาในเขตเวลาเริ่มต้น", repeat: "การเตือนซ้ำ",
     anchor: "เวลาเริ่มการเตือนซ้ำ", ref: "ชื่ออ้างอิง", kind: "ประเภท", decision: "การตัดสินใจของคุณ", completes: "ทำให้งานเสร็จ",
     recorded: "เวลาบันทึก", cause: "ที่มา", language: "ภาษา", zone: "เขตเวลา", checkin: "เวลาทักทายประจำวัน",
@@ -43,6 +43,7 @@ export function snapshotSavedItems(sql: SqlStorage): void {
          FROM wakeup WHERE origin = 'person'
        ) WHERE nth = 1
        UNION ALL SELECT 'task', id FROM task
+       UNION ALL SELECT 'watch', id FROM page_watch
      )`,
   );
   const { next } = sql.exec<{ next: number }>("SELECT COALESCE(MAX(ordinal) + 1, 0) AS next FROM saved_item").one();
@@ -97,6 +98,10 @@ function itemText(sql: SqlStorage, item: SavedItem, a: AgentRow): string {
     }
     case "setting":
       return item.id === 1 ? `${t.language}: ${a.language}` : item.id === 2 ? `${t.zone}: ${a.tz}` : `${t.checkin}: ${a.checkinLocal ?? "off"}`;
+    case "watch": {
+      const watch = sql.exec<{ key: string; url: string; end_at: EpochMs }>("SELECT key, url, end_at FROM page_watch WHERE id = ?", item.id).one();
+      return `${watch.key} · ${new URL(watch.url).hostname}\n${t.due}: ${zoned(watch.end_at, a.tz)}`;
+    }
   }
 }
 

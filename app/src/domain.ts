@@ -43,6 +43,7 @@ export const eventKey = {
   telegram: (updateId: number): EventKey => `tg:${updateId}` as EventKey,
   dev: (clientId: string): EventKey => `dev:${clientId}` as EventKey,
   wakeup: (id: WakeupId): EventKey => `wake:${id}` as EventKey,
+  watch: (id: number): EventKey => `watch:${id}` as EventKey,
   checkin: (day: LocalDate): EventKey => `checkin:${day}` as EventKey,
   box: (name: string): EventKey => `box:${name}` as EventKey,
   billing: (what: string): EventKey => `billing:${what}` as EventKey,

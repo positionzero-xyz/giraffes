@@ -254,15 +254,15 @@ async function forget(req: Request, env: Env): Promise<Response> {
   return Response.json({ ended: await stub.endForget(body.data.op) });
 }
 
-const Fire = z.object({ user: z.string(), key: z.string() });
+const Fire = z.object({ user: z.string(), key: z.string(), watch: z.boolean().optional() });
 
 async function fire(req: Request, env: Env): Promise<Response> {
   const body = Fire.safeParse(await req.json().catch(() => null));
   const identity = body.success ? devIdentity(body.data.user) : null;
   const key = body.success ? parseWakeupKey(body.data.key) : null;
-  if (!identity || !key) return new Response("body must be {user, key}", { status: 400 });
-  const fired = await agentStub(env, personAgentKey(identity)).fireNow(key);
-  return fired ? new Response("ok") : new Response("no pending wake-up with that key", { status: 404 });
+  if (!body.success || !identity || !key) return new Response("body must be {user, key, watch?}", { status: 400 });
+  const fired = await agentStub(env, personAgentKey(identity)).fireNow(key, body.data.watch);
+  return fired ? new Response("ok") : new Response("no pending timer with that key", { status: 404 });
 }
 
 const Removal = z.object({ agent: z.string().regex(/^p:(line|telegram|dev):[^:]+$/) });

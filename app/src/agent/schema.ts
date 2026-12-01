@@ -790,7 +790,43 @@ const CLEAR_PRIVATE_HISTORY = `
 
 const ADD_CONSENT_VERSION = "ALTER TABLE admission ADD COLUMN consent_version INTEGER";
 
-export const MIGRATIONS: readonly string[] = [...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION];
+const PAGE_WATCH = `
+  CREATE TABLE IF NOT EXISTS page_watch (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL,
+    url TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    end_at INTEGER NOT NULL,
+    next_at INTEGER NOT NULL,
+    checked_at INTEGER,
+    last_value TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    closed_at INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS page_watch_active_key ON page_watch(key) WHERE closed_at IS NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS outbox_watch_event ON outbox(event_key) WHERE event_key GLOB 'watch:*';
+  ALTER TABLE saved_item RENAME TO saved_item_before_watches;
+  CREATE TABLE saved_item (
+    ordinal INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('note', 'reminder', 'task', 'watch', 'setting')),
+    source_id INTEGER NOT NULL
+  );
+  INSERT INTO saved_item SELECT * FROM saved_item_before_watches;
+  DROP TABLE saved_item_before_watches;
+  CREATE TRIGGER IF NOT EXISTS saved_watch_insert AFTER INSERT ON page_watch
+    BEGIN UPDATE saved_items SET revision = revision + 1; END;
+  CREATE TRIGGER IF NOT EXISTS saved_watch_delete AFTER DELETE ON page_watch
+    BEGIN UPDATE saved_items SET revision = revision + 1; END;
+`;
+
+const REQUESTED_WATCH_NOTICES = `
+  UPDATE outbox SET intent = 'requested', trigger_kind = 'background', admitted_day = NULL, purpose = NULL
+  WHERE event_key GLOB 'watch:*' AND intent = 'unasked';
+`;
+
+export const MIGRATIONS: readonly string[] = [
+  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES,
+];
 
 export function migrate(storage: DurableObjectStorage): void {
   const sql = storage.sql;
@@ -819,6 +855,8 @@ export function migrate(storage: DurableObjectStorage): void {
       for (const migration of CORRECTION_MIGRATIONS.slice(correctionsApplied)) sql.exec(migration);
       sql.exec(CLEAR_PRIVATE_HISTORY);
       apply(ADD_CONSENT_VERSION);
+      apply(PAGE_WATCH);
+      apply(REQUESTED_WATCH_NOTICES);
       record(MIGRATIONS.length);
     });
     return;

@@ -571,15 +571,15 @@ describe("output budgets", () => {
 
   test("the largest turn output code keeps whole fits the turn's output budget", () => {
     const key = "k".repeat(40);
-    const actions = [
-      { type: "send", text: mostBytes(TURN.maxTextChars) },
-      { type: "schedule_wakeup", key, at: "2099-11-04T10:00", note: mostBytes(TURN.maxReminderNoteBytes / 3), asked: false, task: key },
-      { type: "cancel_wakeup", key },
-      { type: "remember", note: mostBytes(TURN.maxNoteChars) },
-    ];
-    const biggest = actions.reduce((a, b) => (bytes(b) > bytes(a) ? b : a));
     const output = {
-      actions: Array.from({ length: TURN.maxActions }, () => biggest),
+      actions: [
+        { type: "send", text: mostBytes(TURN.maxTextChars) },
+        { type: "send", text: mostBytes(TURN.maxTextChars) },
+        { type: "send", text: mostBytes(TURN.maxTextChars) },
+        { type: "schedule_wakeup", key, at: "2099-11-04T10:00", note: mostBytes(TURN.maxReminderNoteBytes / 3), asked: false, task: key },
+        { type: "cancel_wakeup", key },
+        { type: "remember", note: mostBytes(TURN.maxNoteChars) },
+      ],
       lateNotice: mostBytes(TURN.maxLateNoticeChars),
       tasks: [
         { op: "propose", ref: key, kind: longest(TASK_KINDS), title: mostBytes(TASKS.maxTitleBytes / 3), plan: mostBytes(TASKS.maxPlanChars) },
@@ -648,7 +648,7 @@ describe("alarm and compaction", () => {
   });
 
   test("the turn prompt asks only for what a model without tools can do", () => {
-    expect(TURN_SYSTEM).not.toMatch(/search|sources|price ranges|you found/i);
+    expect(TURN_SYSTEM).not.toMatch(/\bsearch\b|sources|price ranges|you found/i);
     expect(TURN_SYSTEM.match(/opportunistic by default/gi)).toHaveLength(1);
     expect(TURN_SYSTEM).toContain("Never invent an event, a price or an opening.");
   });

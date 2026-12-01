@@ -6,7 +6,7 @@ export type Purpose = (typeof PURPOSES)[number];
 export type CallPurpose = Purpose | "probe";
 export type Effort = "low" | "medium" | "high";
 
-export const OUTPUT_TOKENS: Readonly<Record<CallPurpose, number>> = { turn: 18_000, compaction: 12_500, probe: 64 };
+export const OUTPUT_TOKENS: Readonly<Record<CallPurpose, number>> = { turn: 40_000, compaction: 12_500, probe: 64 };
 /** The most prompt bytes any route takes, before its card's own limits. */
 export const PROMPT_CEILING_BYTES = 80_000;
 /** Framing plus the injected schema. */

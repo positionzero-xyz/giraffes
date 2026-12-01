@@ -1,12 +1,9 @@
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { TASKS } from "../src/agent/tasks";
 import { devChannel } from "../src/channels/dev";
-import { TURN } from "../src/agent/turn";
 import { lineChannel } from "../src/channels/line";
 import { SEND_MESSAGE_MAX_CHARS as TELEGRAM_MAX_CHARS, telegramChannel } from "../src/channels/telegram";
 import { LANGUAGES, type EpochMs, type Identity, type OutboundMessage, type OutboxId } from "../src/domain";
-import { NOTICES, type FixedNotice } from "../src/notices";
 
 type Seen = { url: string; headers: Headers; body: unknown };
 
@@ -229,6 +226,17 @@ describe("LINE delivery", () => {
     expect(seen.map((s) => s.url)).toEqual(["https://api.line.me/v2/bot/message/reply"]);
     expect(seen[0].body).toEqual({ replyToken: "reply-token-1", messages: [{ type: "text", text: "Done." }, { type: "text", text: "(note)" }] });
     expect(seen[0].headers.get("authorization")).toBe("Bearer line-access-token");
+  });
+
+  test("Markdown reaches LINE as readable plain text", async () => {
+    const seen = stubFetch(() => Response.json({}));
+
+    await line().deliver(outbound({ texts: ["- **one**\n- two\nSee [the docs](https://example.com/docs)."] }), NOW);
+
+    expect(seen[0].body).toEqual({
+      to: USER,
+      messages: [{ type: "text", text: "• one\n• two\nSee the docs (https://example.com/docs)." }],
+    });
   });
 
   test("message ids LINE returns for a reply or push keep the position of the text they carried", async () => {
@@ -552,38 +560,49 @@ describe("Telegram delivery", () => {
 
     expect(delivery).toEqual({ kind: "sent", via: "push" });
     expect(accepted.map((s) => [s.url, s.body])).toEqual([["https://api.telegram.org/bot123:abc/sendMessage", {
-      chat_id: "777000111", text: "Done.\n\n(note)", link_preview_options: { is_disabled: true },
+      chat_id: "777000111", text: "Done.\n\n(note)", parse_mode: "HTML", link_preview_options: { is_disabled: true },
     }]]);
   });
 
-  test.each(LANGUAGES)("the longest row a turn can produce fits one Telegram message, in %s", (lang) => {
-    const t = NOTICES[lang];
-    const due = "2026-11-04 09:00";
-    const rejections: FixedNotice[] = [
-      "reminderLimit",
-      "reminderPast",
-      "reminderTooFar",
-      "reminderBadTime",
-      "reminderDuplicate",
-      "reminderNotSet",
-      "tooManyActions",
-      "checkinReserved",
-      "cancelNotFound",
-      "badZone",
-    ];
-    const corrections = [...rejections.map((k) => t[k]), ...Array.from({ length: TURN.maxActions }, () => t.reminderKept(due))].join("\n");
-    const requestedReminder = `${t.lateFallback(due)}\n${t.reminder("x".repeat(TURN.maxReminderNoteBytes))}`;
-    const longestSend = TURN.maxLateNoticeChars + "\n".length + TURN.maxTextChars;
-    const longestText = Math.max(longestSend, corrections.length, requestedReminder.length);
-    expect(TURN.maxSendsPerTurn * longestText + "\n\n".length * (TURN.maxSendsPerTurn - 1)).toBeLessThanOrEqual(TELEGRAM_MAX_CHARS);
-    const withPlan = (TURN.maxSendsPerTurn - 1) * longestSend + corrections.length + t.planAccepted("x".repeat(TASKS.maxTitleBytes)).length + TASKS.maxPlanChars;
-    expect(withPlan + "\n\n".length * TURN.maxSendsPerTurn).toBeLessThanOrEqual(TELEGRAM_MAX_CHARS);
+  test("a row longer than Telegram's message cap splits at a paragraph break into separate bubbles", async () => {
+    const first = "a".repeat(TELEGRAM_MAX_CHARS - 100);
+    const second = "b".repeat(300);
+    const seen = stubFetch(() => Response.json({ ok: true, result: {} }));
+
+    expect(await telegram().deliver({ ...msg, texts: [first, second] }, NOW)).toEqual({ kind: "sent", via: "push" });
+
+    expect(seen.map((s) => [s.url, s.body])).toEqual([
+      ["https://api.telegram.org/bot123:abc/sendMessage", { chat_id: "777000111", text: first, parse_mode: "HTML", link_preview_options: { is_disabled: true } }],
+      ["https://api.telegram.org/bot123:abc/sendMessage", { chat_id: "777000111", text: second, parse_mode: "HTML", link_preview_options: { is_disabled: true } }],
+    ]);
   });
 
-  test("Markdown in a reply reaches Telegram as plain text, with no literal asterisks or link syntax", async () => {
+  test("Markdown in a reply reaches Telegram as HTML", async () => {
     const seen = stubFetch(() => Response.json({ ok: true, result: {} }));
     await telegram().deliver({ ...msg, texts: ["It's **x** today.", "See [t](https://example.com) or [https://example.org](https://example.org)."] }, NOW);
-    expect(seen[0].body).toMatchObject({ text: "It's x today.\n\nSee t (https://example.com) or https://example.org." });
+    expect(seen[0].body).toMatchObject({
+      text: "It's <b>x</b> today.\n\nSee <a href=\"https://example.com\">t</a> or <a href=\"https://example.org\">https://example.org</a>.",
+      parse_mode: "HTML",
+    });
+  });
+
+  test("a Telegram entity parse error falls back to one plain send", async () => {
+    let calls = 0;
+    const seen = stubFetch(() => {
+      calls++;
+      return calls === 1
+        ? Response.json({ ok: false, error_code: 400, description: "Bad Request: can't parse entities: Unsupported start tag" }, { status: 400 })
+        : Response.json({ ok: true, result: { message_id: 44 } });
+    });
+
+    expect(await telegram().deliver({ ...msg, texts: ["It's **x** <here>"] }, NOW)).toEqual({
+      kind: "sent", via: "push", providerMessages: [{ id: "44", position: 0 }],
+    });
+
+    expect(seen).toHaveLength(2);
+    expect(seen[0].body).toMatchObject({ text: "It's <b>x</b> &lt;here&gt;", parse_mode: "HTML" });
+    expect(seen[1].body).toMatchObject({ text: "It's x <here>" });
+    expect(seen[1].body).not.toHaveProperty("parse_mode");
   });
 
   test("a button goes out as one inline button under the message", async () => {
@@ -592,6 +611,7 @@ describe("Telegram delivery", () => {
     expect(seen[0].body).toEqual({
       chat_id: "777000111",
       text: "Done.\n\n(note)",
+      parse_mode: "HTML",
       link_preview_options: { is_disabled: true },
       reply_markup: { inline_keyboard: [[{ text: "Accept plan", callback_data: "a:7.1" }]] },
     });

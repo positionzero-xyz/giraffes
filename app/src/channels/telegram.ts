@@ -1,8 +1,9 @@
 import { diagnostic } from "../diagnostics";
 import { z } from "zod";
 import { buttonData, eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type ForgetEpoch, type Identity, type Language, type OutboundMessage, type Unreadable } from "../domain";
-import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, plainText, sameSecret, type ChannelAdapter, type Delivery, type OperatorAlertDelivery, type Received } from "./channel";
+import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, sameSecret, type ChannelAdapter, type Delivery, type OperatorAlertDelivery, type Received } from "./channel";
 import { fetchFile, FILES, type FetchedFile } from "./files";
+import { formatMarkdown, splitAtParagraphs } from "./markdown";
 
 const Chat = z.object({ id: z.number().int(), type: z.string() });
 const Sender = z.object({ language_code: z.string().optional() }).optional().catch(undefined);
@@ -208,64 +209,106 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
     }
   }
 
+  type ApiResult = { readonly ok: boolean; readonly status: number; readonly json: unknown };
+  type InlineKeyboard = readonly (readonly { readonly text: string; readonly callback_data: string }[])[];
+
+  async function postJson(path: string, payload: Readonly<Record<string, unknown>>): Promise<ApiResult> {
+    const res = await fetch(`${api}/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return { ok: res.ok, status: res.status, json: await res.json().catch(() => null) };
+  }
+
+  async function postForm(path: string, form: FormData): Promise<ApiResult> {
+    const res = await fetch(`${api}/${path}`, { method: "POST", body: form, signal: AbortSignal.timeout(timeoutMs) });
+    return { ok: res.ok, status: res.status, json: await res.json().catch(() => null) };
+  }
+
+  function deliveryOf(result: ApiResult, position: number): OperatorAlertDelivery {
+    if (result.ok) {
+      const sent = Sent.safeParse(result.json).data;
+      const providerMessages = sent && [{ id: String(sent.result.message_id), position }];
+      return { kind: "sent", via: "push", ...(providerMessages && { providerMessages }) };
+    }
+    const detail = `${result.status} ${JSON.stringify(result.json)}`;
+    if (result.status === 403) return { kind: "recipient_gone" };
+    const error = SendError.safeParse(result.json).data;
+    if (result.status === 400) {
+      const migrated = error?.parameters?.migrate_to_chat_id;
+      if (migrated !== undefined) return { kind: "chat_migrated", chatId: String(migrated), detail };
+      if (error?.description === "Bad Request: chat not found" || error?.description === "Bad Request: private chat not found") {
+        return { kind: "chat_unavailable", detail };
+      }
+    }
+    if (result.status === 429) {
+      const retryAfter = error?.parameters?.retry_after;
+      return { kind: "retry", afterMs: retryAfter === undefined ? CHANNEL_RETRY_MS : retryAfter * 1000, detail };
+    }
+    if (result.status >= 500) return { kind: "retry", afterMs: CHANNEL_RETRY_MS, detail };
+    return { kind: "failed", detail };
+  }
+
+  function cantParseEntities(result: ApiResult): boolean {
+    if (result.status !== 400) return false;
+    const description = SendError.safeParse(result.json).data?.description?.toLowerCase().replace(/’/g, "'");
+    return description?.includes("can't parse entities") === true;
+  }
+
+  async function sendTextPart(part: string, keyboard: InlineKeyboard | null, position: number, chatId: string): Promise<OperatorAlertDelivery> {
+    const formatted = formatMarkdown(part);
+    const base = {
+      chat_id: chatId,
+      link_preview_options: { is_disabled: true },
+      ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+    };
+    let result = await postJson("sendMessage", { ...base, text: formatted.html, parse_mode: "HTML" });
+    if (cantParseEntities(result)) result = await postJson("sendMessage", { ...base, text: formatted.plain });
+    return deliveryOf(result, position);
+  }
+
+  async function sendDocument(msg: OutboundMessage, document: NonNullable<OutboundMessage["document"]>, text: string): Promise<OperatorAlertDelivery> {
+    const { fileName, mimeType, payload } = document;
+    const formatted = formatMarkdown(text);
+    const post = (caption: string, html: boolean) => {
+      const form = new FormData();
+      form.set("chat_id", msg.to.channelUserId);
+      form.set("caption", caption);
+      if (html) form.set("parse_mode", "HTML");
+      form.set("document", new Blob([payload], { type: mimeType }), fileName);
+      return postForm("sendDocument", form);
+    };
+    let result = await post(formatted.html, true);
+    if (cantParseEntities(result)) result = await post(formatted.plain, false);
+    return deliveryOf(result, 0);
+  }
+
   /**
    * Telegram sends have no idempotency key, so a crash after a send succeeds but before the row is
-   * marked sent re-sends it on recovery.
+   * marked sent re-sends it on recovery. Rows only split when one Telegram message cannot hold them.
    */
-  async function send(msg: OutboundMessage): Promise<OperatorAlertDelivery> {
+  async function send(msg: OutboundMessage, live: () => boolean = () => true): Promise<OperatorAlertDelivery> {
     const attachment = outboundAttachment(msg);
-    const keyboard =
+    const keyboard: InlineKeyboard | null =
       attachment?.kind === "button"
         ? [[{ text: attachment.button.label, callback_data: attachment.button.data }]]
         : attachment?.kind === "options"
           ? attachment.options.map((text, i) => [{ text, callback_data: buttonData(`opt:${i}`, msg.optionEpoch ?? (0 as ForgetEpoch)) }])
           : null;
     try {
-      const text = plainText(msg.texts.join("\n\n"));
-      const signal = AbortSignal.timeout(timeoutMs);
-      let res: Response;
-      if (msg.document) {
-        const { fileName, mimeType, payload } = msg.document;
-        const form = new FormData();
-        form.set("chat_id", msg.to.channelUserId);
-        form.set("caption", text);
-        form.set("document", new Blob([payload], { type: mimeType }), fileName);
-        res = await fetch(`${api}/sendDocument`, { method: "POST", body: form, signal });
-      } else {
-        res = await fetch(`${api}/sendMessage`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            chat_id: msg.to.channelUserId,
-            text,
-            link_preview_options: { is_disabled: true },
-            ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
-          }),
-          signal,
-        });
+      const text = msg.texts.join("\n\n");
+      if (msg.document) return await sendDocument(msg, msg.document, text);
+      const parts = splitAtParagraphs(text, SEND_MESSAGE_MAX_CHARS);
+      const providerMessages: { id: string; position: number }[] = [];
+      for (const [position, part] of parts.entries()) {
+        if (position > 0 && !live()) return { kind: "fenced" };
+        const result = await sendTextPart(part, position === parts.length - 1 ? keyboard : null, position, msg.to.channelUserId);
+        if (result.kind !== "sent") return result;
+        if (result.providerMessages) providerMessages.push(...result.providerMessages);
       }
-      if (res.ok) {
-        const sent = Sent.safeParse(await res.json().catch(() => null)).data;
-        const providerMessages = sent && [{ id: String(sent.result.message_id), position: 0 }];
-        return { kind: "sent", via: "push", ...(providerMessages && { providerMessages }) };
-      }
-      const body: unknown = await res.json().catch(() => null);
-      const detail = `${res.status} ${JSON.stringify(body)}`;
-      if (res.status === 403) return { kind: "recipient_gone" };
-      const error = SendError.safeParse(body).data;
-      if (res.status === 400) {
-        const migrated = error?.parameters?.migrate_to_chat_id;
-        if (migrated !== undefined) return { kind: "chat_migrated", chatId: String(migrated), detail };
-        if (error?.description === "Bad Request: chat not found" || error?.description === "Bad Request: private chat not found") {
-          return { kind: "chat_unavailable", detail };
-        }
-      }
-      if (res.status === 429) {
-        const retryAfter = error?.parameters?.retry_after;
-        return { kind: "retry", afterMs: retryAfter === undefined ? CHANNEL_RETRY_MS : retryAfter * 1000, detail };
-      }
-      if (res.status >= 500) return { kind: "retry", afterMs: CHANNEL_RETRY_MS, detail };
-      return { kind: "failed", detail };
+      return providerMessages.length > 0 ? { kind: "sent", via: "push", providerMessages } : { kind: "sent", via: "push" };
     } catch (err) {
       return { kind: "retry", afterMs: CHANNEL_RETRY_MS, detail: String(err) };
     }
@@ -298,13 +341,13 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
       };
     },
 
-    async deliver(msg: OutboundMessage): Promise<Delivery> {
-      const result = await send(msg);
+    async deliver(msg: OutboundMessage, _now: EpochMs, live?: () => boolean): Promise<Delivery> {
+      const result = await send(msg, live);
       if (result.kind === "chat_migrated" || result.kind === "chat_unavailable") return { kind: "failed", detail: result.detail };
       return result;
     },
 
-    deliverOperatorAlert: send,
+    deliverOperatorAlert: (msg) => send(msg),
 
     working: { everyMs: 4000, show: typing },
 

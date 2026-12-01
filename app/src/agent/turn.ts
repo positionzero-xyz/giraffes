@@ -77,7 +77,7 @@ export const TURN = {
   recentNotes: 50,
   maxBatchMessages: 10,
   maxSendsPerTurn: 3,
-  maxTextChars: 600,
+  maxTextChars: 3_500,
   maxOptionGraphemes: 60,
   /** A memory note, in characters as JavaScript counts them, so Thai gets as many as English. */
   maxNoteChars: 300,

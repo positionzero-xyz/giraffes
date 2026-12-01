@@ -4,6 +4,7 @@ import { diagnostic } from "../diagnostics";
 import { clipGraphemes, eventKey, outboundAttachment, parseButton, personAgentKey, type ChannelEvent, type EpochMs, type Identity, type InboundEnvelope, type OutboundMessage } from "../domain";
 import { CHANNEL_API_TIMEOUT_MS, CHANNEL_RETRY_MS, disabledChannel, sameSecret, type ChannelAdapter, type Delivery, type Received } from "./channel";
 import { fetchFile, FILES } from "./files";
+import { formatMarkdown, splitAtParagraphs } from "./markdown";
 
 const API = "https://api.line.me/v2/bot/message";
 const Quota = z.discriminatedUnion("type", [
@@ -245,10 +246,10 @@ export function lineChannel(
 const MAX_LABEL = 20;
 
 function toMessages(msg: OutboundMessage): object[] {
-  const texts = msg.texts.slice(0, MAX_MESSAGES);
+  const texts = msg.texts.flatMap((text) => splitAtParagraphs(formatMarkdown(text).plain, MAX_TEXT)).slice(0, MAX_MESSAGES);
   const attachment = outboundAttachment(msg);
   return texts.map((text, i) => {
-    const message = { type: "text", text: text.slice(0, MAX_TEXT) };
+    const message = { type: "text", text };
     if (!attachment || i !== texts.length - 1) return message;
     if (attachment.kind === "button") {
       const label = clipGraphemes(attachment.button.label, MAX_LABEL);

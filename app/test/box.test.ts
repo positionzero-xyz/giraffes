@@ -605,7 +605,7 @@ describe("box client", () => {
     const agentReq = { model: "claude-haiku-5-5", append: "a", session: null, turn: "t", fresh: "f", tools: [] };
     const stop = new AbortController();
     const parsing = boxClient(hang).parse("https://b", token, req, stop.signal);
-    const answering = boxClient(hang).agent("https://b", token, agentReq, stop.signal);
+    const answering = boxClient(hang).agent("https://b", token, agentReq, { stop: stop.signal });
     stop.abort();
     expect(await parsing).toEqual({ kind: "stopped" });
     expect(await answering).toEqual({ kind: "stopped" });

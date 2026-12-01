@@ -592,6 +592,48 @@ describe("stopping a turn", () => {
   const told = (c: DevChat, text: string) =>
     vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain(text), { timeout: 3000, interval: 10 });
 
+  test.each([
+    { label: "at 0 ms", delays: [0] },
+    { label: "at 1500 ms", delays: [1500] },
+    { label: "after several quick messages", delays: [500, 250, 0] },
+  ])("/stop during the quiet window $label cancels waiting messages without a model call", async ({ delays }) => {
+    const model = scripted([chat("First answer after stop.")]);
+    const c = await devChat("stop-waiting", { model, at: "2099-11-04T10:00" });
+    const start = c.clock.now();
+    const stopAt = start + Math.max(...delays);
+    for (const [i, delay] of delays.entries()) {
+      c.clock.set((stopAt - delay) as typeof start);
+      await c.post(`waiting message ${i + 1}`, { advanceClock: false });
+    }
+
+    c.clock.set(stopAt as typeof start);
+    await c.post("/stop");
+    c.clock.set((stopAt + 7_000) as typeof start);
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Stopped."]);
+    expect(model.calls).toHaveLength(0);
+    expect(c.logs("model_call")).toEqual([]);
+    expect(c.logs("turn").map((l) => l.outcome)).toEqual(["stopped", "no_model"]);
+    expect((await c.snapshot()).spendThisMonthMicro).toBe(0);
+
+    await c.say("new question");
+    expect(await c.received()).toEqual(["First answer after stop."]);
+    model.assertDone();
+  });
+
+  test("/stop after the reply is delivered says nothing is running", async () => {
+    const model = scripted([chat("Already answered.")]);
+    const c = await devChat("stop-after-reply", { model, at: "2099-11-04T10:00" });
+    await c.say("question");
+    expect(await c.received()).toEqual(["Already answered."]);
+
+    await c.say("/stop");
+
+    expect(await c.received()).toEqual(["Nothing is running."]);
+    expect(c.logs("turn").map((l) => l.outcome)).toEqual(["acted", "no_model"]);
+  });
+
   test("/stop ends a held turn on our lane at once, nothing retries it, and the next message is answered", async () => {
     const model = scripted([hold(chat("Too late.")), chat("After stop.")]);
     const c = await devChat("stopdev", { model, at: "2099-11-04T10:00" });

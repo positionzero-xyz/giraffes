@@ -824,8 +824,12 @@ const REQUESTED_WATCH_NOTICES = `
   WHERE event_key GLOB 'watch:*' AND intent = 'unasked';
 `;
 
+const CONVERSATION_RESTART = `
+  ALTER TABLE memory ADD COLUMN conversation_after_turn_seq INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const MIGRATIONS: readonly string[] = [
-  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES,
+  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES, CONVERSATION_RESTART,
 ];
 
 export function migrate(storage: DurableObjectStorage): void {
@@ -840,7 +844,9 @@ export function migrate(storage: DurableObjectStorage): void {
   const hasColumn = (table: string, column: string) =>
     sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, column).toArray().length > 0;
   const apply = (migration: string) => {
-    if (migration !== ADD_CONSENT_VERSION || !hasColumn("admission", "consent_version")) sql.exec(migration);
+    if (migration === ADD_CONSENT_VERSION && hasColumn("admission", "consent_version")) return;
+    if (migration === CONVERSATION_RESTART && hasColumn("memory", "conversation_after_turn_seq")) return;
+    sql.exec(migration);
   };
   // Earlier correction branches used main's migration numbers for different changes.
   if (version > shared && version <= MAIN_MIGRATIONS.length &&
@@ -857,6 +863,7 @@ export function migrate(storage: DurableObjectStorage): void {
       apply(ADD_CONSENT_VERSION);
       apply(PAGE_WATCH);
       apply(REQUESTED_WATCH_NOTICES);
+      apply(CONVERSATION_RESTART);
       record(MIGRATIONS.length);
     });
     return;

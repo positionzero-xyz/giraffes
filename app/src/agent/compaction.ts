@@ -63,7 +63,7 @@ const stamp = (t: TurnRow) => new Date(t.at).toISOString().slice(0, 16);
 const turnLine = (t: TurnRow, text: string = t.text) => `[${stamp(t)}Z] ${SPEAKER[t.role]}: ${text}`;
 const placeholder = (t: TurnRow) => turnLine(t, `[long message on ${stamp(t).slice(0, 10)}, ${bytesOf(t.text)} bytes, not summarized]`);
 
-export type CompactionTrigger = "due" | "history" | "memory";
+export type CompactionTrigger = "due" | "history" | "memory" | "asked";
 
 /**
  * Folds whole turns, oldest first, then whole notes, until `budgetBytes` is full, so everything the model is asked to
@@ -73,11 +73,11 @@ export type CompactionTrigger = "due" | "history" | "memory";
  * fold older notes first and keep the recent conversation for the reply.
  */
 export function planCompaction(input: CompactionInput, budgetBytes: number, trigger: CompactionTrigger = "due"): CompactionPlan | null {
-  const overTurns = trigger !== "memory" && (input.turnCount > COMPACTION.triggerTurns || (trigger === "history" && input.turnCount > 0));
+  const overTurns = trigger !== "memory" && (input.turnCount > COMPACTION.triggerTurns || ((trigger === "history" || trigger === "asked") && input.turnCount > 0));
   const keepNotes = COMPACTION.maxNotes / 2;
   const overNotes = input.noteCount > (trigger === "memory" ? keepNotes : COMPACTION.maxNotes);
   if (!overTurns && !overNotes) return null;
-  const maxTurns = Math.min(COMPACTION.foldTurns, input.turnCount - (trigger === "history" ? 0 : KEEP_TURNS));
+  const maxTurns = trigger === "asked" ? input.turnCount : Math.min(COMPACTION.foldTurns, input.turnCount - (trigger === "history" ? 0 : KEEP_TURNS));
   const maxNotes = overNotes ? Math.min(COMPACTION.foldNotes, input.noteCount - keepNotes) : 0;
 
   const turnLines: string[] = [];

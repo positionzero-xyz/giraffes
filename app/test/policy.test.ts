@@ -625,6 +625,13 @@ describe("alarm and compaction", () => {
     expect(planCompaction({ ...input, turnCount: 61 }, Infinity)?.foldThroughSeq).toBe(30);
   });
 
+  test("asked compaction offers every unfolded turn up to the budget", () => {
+    const oldestTurns = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, role: "person" as const, text: `t${i + 1}`, at: NOW, transient: false }));
+    const input = { summary: "", throughSeq: 0, oldestTurns, turnCount: 40, noteCount: 0, oldestNotes: [] };
+    expect(planCompaction(input, Infinity, "history")?.foldThroughSeq).toBe(30);
+    expect(planCompaction(input, Infinity, "asked")?.foldThroughSeq).toBe(40);
+  });
+
   test("a compaction page folds only as many whole turns as its budget holds, and a turn too big for any page as a placeholder", () => {
     const long = "ก".repeat(5_000);
     const oldestTurns = Array.from({ length: 30 }, (_, i) => ({ seq: i + 1, role: "person" as const, text: `${i + 1} ${long}`, at: NOW, transient: false }));

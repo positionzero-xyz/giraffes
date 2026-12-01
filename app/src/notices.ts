@@ -39,6 +39,10 @@ export type Notices = {
   readonly exportReady: (link: string) => string;
   readonly exportFileReady: string;
   readonly exportUnavailable: string;
+  readonly newConversation: string;
+  readonly compacted: string;
+  readonly compactEmpty: string;
+  readonly compactBusy: string;
   readonly billingBusy: string;
   readonly freeBeta: string;
   readonly onTrial: (daysLeft: number) => string;
@@ -224,6 +228,10 @@ const en: Notices = {
 ${link}`,
   exportFileReady: "Here is one file with your chat and saved data.",
   exportUnavailable: "I couldn't make your export just now. Please try /export again in a minute.",
+  newConversation: "OK, I've started a fresh conversation. Your saved notes, reminders and settings are unchanged.",
+  compacted: "OK, I've folded this conversation into memory.",
+  compactEmpty: "There's nothing to fold into memory yet.",
+  compactBusy: "I couldn't fold this conversation just now. Please try /compact again in a minute.",
   billingBusy: "I couldn't do that just now. Please try again in a minute.",
   freeBeta: "You're on the free beta, so there's nothing to pay.",
   onTrial: (n) => `You're on the free trial, with ${days(n)} left.`,
@@ -470,6 +478,10 @@ const th: Notices = {
 ${link}`,
   exportFileReady: "นี่คือไฟล์เดียวที่มีบทสนทนาและข้อมูลที่บันทึกไว้ของคุณค่ะ",
   exportUnavailable: "ตอนนี้สร้างไฟล์ข้อมูลของคุณไม่ได้ ลองพิมพ์ /export อีกครั้งในอีกสักครู่นะคะ",
+  newConversation: "เริ่มบทสนทนาใหม่แล้วค่ะ โน้ต การเตือน และการตั้งค่าที่บันทึกไว้ยังเหมือนเดิม",
+  compacted: "รวมบทสนทนานี้เข้าความจำแล้วค่ะ",
+  compactEmpty: "ยังไม่มีบทสนทนาให้รวมเข้าความจำค่ะ",
+  compactBusy: "ตอนนี้รวมบทสนทนาเข้าความจำไม่ได้ ลองพิมพ์ /compact อีกครั้งในอีกสักครู่นะคะ",
   billingBusy: "ตอนนี้ทำรายการนั้นไม่ได้ ลองใหม่อีกครั้งในอีกสักครู่นะคะ",
   freeBeta: "ตอนนี้ใช้รุ่นทดลองฟรีอยู่ ไม่ต้องจ่ายอะไรค่ะ",
   onTrial: (n) => `ตอนนี้อยู่ในช่วงทดลองใช้ฟรี เหลืออีก ${n} วันค่ะ`,

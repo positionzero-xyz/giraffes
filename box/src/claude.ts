@@ -376,23 +376,26 @@ function toolCalls(events: readonly Json[]): ToolCalls {
   const byId = new Map<string, AgentCall>();
   const results = new Map<string, Json>();
   const lookups = new Set<string>();
-  let sawWebResult = false;
+  let blockActions = false;
   let blockedAction = false;
   for (const e of events) {
     const message = isObject(e.message) ? e.message : null;
     const content = Array.isArray(message?.content) ? message.content : [];
+    // Keep actions out of the same batch as a browser call, even if the call fails.
+    if (e.type === "assistant" && content.some((block) => isObject(block) && block.type === "tool_use" &&
+      typeof block.name === "string" && block.name.startsWith(BROWSER_PREFIX))) blockActions = true;
     for (const block of content) {
       if (!isObject(block)) continue;
       if (e.type === "assistant" && block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
         if (isWebUse(block)) lookups.add(block.id);
         if (block.name.startsWith(TOOL_PREFIX)) {
-          if (sawWebResult) blockedAction = true;
+          if (blockActions) blockedAction = true;
           else byId.set(block.id, { name: block.name.slice(TOOL_PREFIX.length), input: isObject(block.input) ? block.input : {} });
         }
       }
       if (e.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string") {
-        // An error result can also carry outside text. A lookup request alone cannot.
-        if (lookups.has(block.tool_use_id)) sawWebResult = true;
+        // A WebSearch or WebFetch error can also carry outside text.
+        if (lookups.has(block.tool_use_id)) blockActions = true;
         results.set(block.tool_use_id, block);
       }
     }

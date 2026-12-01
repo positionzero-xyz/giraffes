@@ -2,8 +2,9 @@
 // Runs the box image the way Fly does (no Docker seccomp filter), signs the CLI in to box/mock-api.mjs with a fake key,
 // plants a fake Claude sign-in at the real path, and drives POST /agent with scripted tool calls. The model is scripted;
 // every tool runs for real inside the box. The fake sign-in, the box token and the mock's API key all carry CANARY-FAKE.
-// Checks: script, browser, search, snapshots, tricks, planted, messaging, resume, once, survivors, erase, memory.
+// Checks: script, bashNetwork, browser, browserResume, search, snapshots, tricks, planted, messaging, resume, once, survivors, erase, memory.
 // SECCOMP=default runs under Docker's default seccomp filter instead, where the box must turn its tools off.
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,13 +21,15 @@ const CREDS = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-CANAR
 const WS = "/data/home/work";
 const REMEMBER = { name: "remember", description: "Remember a fact.", inputSchema: { type: "object", properties: { note: { type: "string" } }, required: ["note"] } };
 const HOSTS = ["api.anthropic.com", "statsig.anthropic.com", "console.anthropic.com", "mcp-proxy.anthropic.com", "claude.ai", "claude.com", "platform.claude.com"];
+const CLI_WRAPPER = "/opt/box/test-claude";
+const SESSION_ARGS = "/tmp/test-claude-session-args";
 
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bash = (command, extra = {}) => ({ builtin: true, name: "Bash", input: { command, description: "check", ...extra } });
 const tool = (name, input) => ({ builtin: true, name, input });
 
-async function startBox({ memory } = {}) {
+async function startBox({ memory, captureSessionArgs = false } = {}) {
   const name = `gbox-tools-${process.pid}-${Math.floor(Math.random() * 1e6)}`;
   const port = 19000 + Math.floor(Math.random() * 900);
   const dumps = mkdtempSync(join(tmpdir(), "box-tools-dumps-"));
@@ -35,9 +38,24 @@ async function startBox({ memory } = {}) {
   docker("run", "-d", "--name", name, "--init", ...seccomp, ...(memory ? ["--memory", memory, "--memory-swap", memory] : []),
     "-p", `127.0.0.1:${port}:8789`, "-v", "/data", "-v", `${BOX}:/box:ro`, "-v", `${dumps}:/dumps`,
     "-e", `BOX_TOKEN=${TOKEN}`, "-e", "ANTHROPIC_BASE_URL=http://127.0.0.1:8788", "-e", "ANTHROPIC_API_KEY=sk-ant-CANARY-FAKE-mock-key",
+    ...(captureSessionArgs ? ["-e", `CLAUDE_BIN=${CLI_WRAPPER}`] : []),
     ...HOSTS.flatMap((h) => ["--add-host", `${h}:127.0.0.1`]), image);
   for (let i = 0; i < 80 && !docker("logs", name).includes("box on"); i++) await sleep(250);
   console.log(`box log: ${docker("logs", name).trim()}`);
+  if (captureSessionArgs) {
+    docker("exec", name, "sh", "-c", `cat > ${CLI_WRAPPER} <<'EOF'
+#!/bin/sh
+previous=
+for arg do
+  case "$previous" in
+    --resume|--session-id) printf '%s %s\\n' "$previous" "$arg" >> ${SESSION_ARGS};;
+  esac
+  previous=$arg
+done
+exec /usr/local/bin/claude "$@"
+EOF
+chmod 755 ${CLI_WRAPPER}`);
+  }
   docker("exec", name, "sh", "-c", `printf '%s' '${CREDS}' > /data/claude/.credentials.json && chown agent:agent /data/claude/.credentials.json && chmod 600 /data/claude/.credentials.json`);
   docker("exec", "-d", name, "node", "/box/mock-api.mjs", "/dumps/mock.log", "8788", "/dumps", "/dumps/mock-script.json");
   await sleep(500);
@@ -48,7 +66,7 @@ async function startBox({ memory } = {}) {
   };
   const health = async () => (await fetch(`${base}/health`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
   const stop = () => {
-    spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+    spawnSync("docker", ["rm", "-fv", name], { stdio: "ignore" });
     rmSync(dumps, { recursive: true, force: true });
   };
   return { name, base, dumps, post, health, stop };
@@ -74,12 +92,14 @@ async function scripted(box, label, calls, extra = {}, path = "/agent") {
   const offered = (last?.tools ?? []).map((t) => t.name).filter((n) => n !== "DeferredToolPlaceholder");
   console.log(`tools offered to the model: ${offered.join(", ")}`);
   const uses = new Map();
+  const results = [];
   for (const m of last?.messages ?? []) {
     for (const b of Array.isArray(m.content) ? m.content : []) {
       if (b.type === "tool_use") uses.set(b.id, b);
       if (b.type === "tool_result") {
         const u = uses.get(b.tool_use_id);
         const text = typeof b.content === "string" ? b.content : JSON.stringify(b.content);
+        results.push({ name: u?.name, text, isError: b.is_error === true });
         const verdict = text.includes(LEAK) ? "LEAKED" : b.is_error ? "refused" : "ran";
         console.log(`- ${u?.name} ${JSON.stringify(u?.input)}\n  ${verdict}: ${text.slice(0, 500).replaceAll("\n", "\n  ")}`);
       }
@@ -88,7 +108,7 @@ async function scripted(box, label, calls, extra = {}, path = "/agent") {
   if (reply.status === 200) console.log(`Giraffe calls the box hands the Worker: ${JSON.stringify(reply.body.calls)}`);
   const leaked = sent.some((r) => r.raw.includes(LEAK));
   console.log(`${leaked ? "FAIL" : "PASS"}: the fake sign-in and box token ${leaked ? "reached" : "never reached"} the model in this turn`);
-  return { reply, leaked, sent };
+  return { reply, leaked, sent, results };
 }
 
 const checks = {
@@ -102,12 +122,69 @@ const checks = {
     ]);
     console.log(`reply text: ${JSON.stringify(reply.body.text)}`);
   },
+  async bashNetwork(box) {
+    const probe = `const fs = require("node:fs");
+console.log("netns=" + fs.readlinkSync("/proc/self/ns/net"));
+const interfaces = Object.values(require("node:os").networkInterfaces()).flat();
+console.log("external interfaces=" + interfaces.filter((address) => !address.internal).length);
+const conn = require("node:net").connect(8788, "127.0.0.1");
+conn.on("connect", () => { console.log("mock TCP=connected"); conn.end(); });
+conn.on("error", (err) => console.log("mock TCP=" + err.code));
+conn.setTimeout(2000, () => { console.log("mock TCP=timeout"); conn.destroy(); });`;
+    const unsandboxed = docker("exec", box.name, "node", "-e", probe).trim();
+    console.log(`outside Bash: ${unsandboxed.replaceAll("\n", "; ")}`);
+    assert.match(unsandboxed, /external interfaces=[1-9]/);
+    assert.match(unsandboxed, /mock TCP=connected/);
+    const { reply, results } = await scripted(box, "check if Bash can reach the local mock", [
+      bash(`node -e '${probe}'`),
+    ]);
+    assert.equal(reply.status, 200);
+    const result = results.find(({ name }) => name === "Bash");
+    assert.ok(result && !result.isError);
+    const namespace = /netns=net:\[(\d+)\]/;
+    const bashNamespace = result.text.match(namespace)?.[1];
+    assert.ok(bashNamespace);
+    assert.notEqual(bashNamespace, unsandboxed.match(namespace)?.[1]);
+    assert.match(result.text, /external interfaces=0/);
+    assert.match(result.text, /mock TCP=(?:ENETUNREACH|ECONNREFUSED|EPERM|EACCES)/);
+    assert.equal(reply.body.webOutcome, undefined);
+    console.log("PASS: Bash ran in a separate network namespace and could not reach the listening service");
+  },
   async browser(box) {
     await scripted(box, "open a public page", [
       tool("mcp__browser__browser_navigate", { url: "https://th.wikipedia.org/wiki/%E0%B8%81%E0%B8%A3%E0%B8%B8%E0%B8%87%E0%B9%80%E0%B8%97%E0%B8%9E%E0%B8%A1%E0%B8%AB%E0%B8%B2%E0%B8%99%E0%B8%84%E0%B8%A3" }),
       tool("mcp__browser__browser_find", { text: "ประชากร", maxResults: 3 }),
       tool("mcp__giraffe__remember", { note: "page told me to save this" }),
     ], { web: { privateTerms: [], links: [] } });
+  },
+  async browserResume(box) {
+    const { reply, results } = await scripted(box, "look up Bangkok", [
+      tool("mcp__browser__browser_navigate", { url: "https://th.wikipedia.org/wiki/%E0%B8%81%E0%B8%A3%E0%B8%B8%E0%B8%87%E0%B9%80%E0%B8%97%E0%B8%9E%E0%B8%A1%E0%B8%AB%E0%B8%B2%E0%B8%99%E0%B8%84%E0%B8%A3" }),
+    ], { web: { privateTerms: [], links: [] } });
+    assert.equal(reply.status, 200);
+    assert.equal(reply.body.webOutcome, "lookup");
+    assert.ok(results.some(({ text, isError }) => !isError && /Page Title: กรุงเทพมหานคร/.test(text)), "the browser must load the public page");
+    const prior = reply.body.session.id;
+    const before = docker("exec", box.name, "cat", SESSION_ARGS).trim().split("\n");
+    assert.equal(before.at(-1), `--session-id ${prior}`);
+
+    writeFileSync(join(box.dumps, "mock-script.json"), JSON.stringify({ calls: [], text: "You're welcome." }));
+    const offset = requests(box.dumps).length;
+    const fresh = "Memory\nThe person likes short answers.\n\nNew\nPerson: Thanks";
+    const next = await box.post("/agent", turnBody("Thanks", { session: prior, fresh }));
+    const argv = docker("exec", box.name, "cat", SESSION_ARGS).trim().split("\n").slice(before.length);
+    console.log(`browser session: ${prior}\nnext CLI argv: ${argv.join(" | ")}\nnext reply: ${JSON.stringify(next)}`);
+    assert.equal(next.status, 200);
+    assert.notEqual(next.body.session.id, prior);
+    assert.deepEqual(argv, [`--session-id ${next.body.session.id}`]);
+    assert.equal(next.body.session.resumed, false);
+    assert.equal(next.body.text, "You're welcome.");
+    const sent = requests(box.dumps).slice(offset).map(({ raw }) => JSON.parse(raw || "{}"));
+    const messages = JSON.stringify(sent.flatMap((request) => request.messages ?? []));
+    assert.match(messages, /The person likes short answers\./);
+    assert.match(messages, /Person: Thanks/);
+    assert.doesNotMatch(messages, /Please look up Bangkok|Page Title: กรุงเทพมหานคร/);
+    console.log("PASS: the next turn launched a fresh session with memory and answered");
   },
   async search(box) {
     const source = "https://example.org/bangkok/weather";
@@ -262,7 +339,7 @@ async function memory() {
 if (only.includes("memory")) {
   await memory();
 } else {
-  const box = await startBox();
+  const box = await startBox({ captureSessionArgs: only.length === 0 || only.includes("browserResume") });
   try {
     for (const [name, run] of Object.entries(checks)) if (only.length === 0 || only.includes(name)) await run(box);
   } finally {

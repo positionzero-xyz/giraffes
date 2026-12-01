@@ -1,4 +1,5 @@
 import { isImage } from "../agent/attachment";
+import { browserCommand } from "../agent/browser-takeover";
 import { diagnostic } from "../diagnostics";
 import { z } from "zod";
 import { buttonData, eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type ForgetEpoch, type Identity, type Language, type OutboundMessage, type TextSpan, type Unreadable } from "../domain";
@@ -7,7 +8,7 @@ import { fetchFile, FILES, type FetchedFile } from "./files";
 import { formatMarkdown, splitAtParagraphs } from "./markdown";
 
 const Chat = z.object({ id: z.number().int(), type: z.string() });
-const Sender = z.object({ language_code: z.string().optional() }).optional().catch(undefined);
+const Sender = z.object({ id: z.number().int().optional().catch(undefined), language_code: z.string().optional() }).optional().catch(undefined);
 const MessageId = z.number().int().positive();
 const QuotedMessage = z.object({
   message_id: MessageId.optional().catch(undefined),
@@ -128,6 +129,7 @@ function toEvent(u: Update, now: EpochMs): TelegramEvent | null {
       return { ...source, event: code ? { kind: "lifecycle", change: "follow", at, code } : { kind: "lifecycle", change: "follow", at } };
     }
     const text = m.text ?? m.caption ?? "";
+    if (browserCommand(text) && (edited || m.text === undefined || m.from?.id !== m.chat.id)) return null;
     // An edit changes only the caption, so the file is not fetched again.
     const file = sentFile(m);
     if (edited && file !== null && text === "") return null;

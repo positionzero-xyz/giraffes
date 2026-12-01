@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { isRecord, TAKEOVER_MS, type TakeoverOperation } from "../../../box/src/takeover-wire.ts";
 import { z } from "zod";
 import type { TurnFile } from "../channels/files";
 import { readBridgeReply, UNREADABLE_REPLY, type JsonSchema, type WireResult } from "../model/client";
@@ -53,9 +54,16 @@ export interface BoxClient {
   health(url: string, token: BoxToken): Promise<BoxHealth>;
   parse(url: string, token: BoxToken, req: BoxRequest): Promise<BoxReply>;
   /** The reply's text is JSON containing the session's answer and its accepted and refused tool calls. */
-  agent(url: string, token: BoxToken, req: BoxAgentRequest): Promise<BoxReply>;
+  agent(url: string, token: BoxToken, req: BoxAgentRequest, takeover?: BoxBrowserObserver): Promise<BoxReply>;
+  browser?(url: string, token: BoxToken, id: string, op: TakeoverOperation): Promise<Response>;
   erase(url: string, token: BoxToken, request: number | BoxAt | AccountBoxErase): Promise<BoxErase>;
 }
+
+export type BoxBrowserObserver = {
+  readonly id: string;
+  readonly offer: () => Promise<void>;
+  readonly ended: (timedOut: boolean) => Promise<void>;
+};
 
 export const BOX_TIMEOUTS = { parseMs: 120_000, healthMs: 15_000 } as const;
 
@@ -94,6 +102,40 @@ const fileBlock = (f: TurnFile) => ({
   data: Buffer.from(f.bytes.buffer, f.bytes.byteOffset, f.bytes.byteLength).toString("base64"),
 });
 
+async function takeoverReply(res: Response, observer: BoxBrowserObserver): Promise<Response> {
+  if (!res.body) throw new Error("Missing box turn stream");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) throw new Error("Box turn ended without a result");
+      buffer += decoder.decode(part.value, { stream: true });
+      if (buffer.length > 4_000_000) throw new Error("Box turn stream exceeded its limit");
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const message = jsonOrNull(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+        if (!isRecord(message)) throw new Error("Malformed box turn stream");
+        if (message.type === "ping") continue;
+        if (message.type === "takeover" && message.event === "offer") {
+          await observer.offer();
+        } else if (message.type === "takeover" && message.event === "ended") {
+          await observer.ended(message.reason === "timed_out");
+        } else if (message.type === "result" && typeof message.status === "number") {
+          return Response.json(message.body, { status: message.status });
+        } else {
+          throw new Error("Unknown box turn event");
+        }
+      }
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; readonly healthMs: number } = BOX_TIMEOUTS): BoxClient {
   return {
     async health(url, token) {
@@ -118,14 +160,22 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
       }),
 
     // A box image without the one-off route answers it 404, so a one-off never runs in the person's session there.
-    agent: (url, token, { at, files = [], ...req }) =>
-      post(url, token, req.ephemeral === true ? "agent/once" : files.length > 0 ? "agent/files" : "agent", JSON.stringify({ ...req, ...(files.length > 0 ? { files: files.map(fileBlock) } : {}), ...atFields(at) }), (raw) => {
+    agent: (url, token, { at, files = [], ...req }, takeover) =>
+      post(url, token, req.ephemeral === true ? "agent/once" : files.length > 0 ? "agent/files" : "agent", JSON.stringify({ ...req, ...(files.length > 0 ? { files: files.map(fileBlock) } : {}), ...atFields(at), ...(takeover ? { takeoverId: takeover.id } : {}) }), (raw) => {
         const body = AgentBody.safeParse(raw);
         if (!body.success) return null;
         const { usage, stop, session, ...structured } = body.data;
         const reply = readBridgeReply({ structured, usage, stop });
         return reply && { reply, session };
-      }),
+      }, takeover),
+
+    browser: (url, token, id, op) => fetch(`${url}/takeover`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ ...op, id }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+    }),
 
     async erase(url, token, request) {
       const erase = typeof request === "number" ? { epoch: request } : request;
@@ -160,6 +210,7 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
     path: "parse" | "agent" | "agent/once" | "agent/files",
     body: string,
     read: (raw: unknown) => { readonly reply: Extract<WireResult, { kind: "reply" }>; readonly session?: SessionUsed } | null,
+    takeover?: BoxBrowserObserver,
   ): Promise<BoxReply> {
     let res: Response;
     let text: string;
@@ -168,8 +219,9 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body,
-        signal: AbortSignal.timeout(timeouts.parseMs),
+        signal: AbortSignal.timeout(timeouts.parseMs + (takeover ? TAKEOVER_MS + 10_000 : 0)),
       });
+      if (takeover && res.ok && res.headers.get("content-type") === "application/x-ndjson") res = await takeoverReply(res, takeover);
       text = await res.text();
     } catch (err) {
       return { kind: "unavailable", detail: reason(err) };

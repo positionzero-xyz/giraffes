@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Take over the browser · Giraffe</title>
+<style>
+  :root { font-family: system-ui, sans-serif; color: #1d201e; background: #f5f5ef; }
+  body { max-width: 55rem; margin: auto; padding: 1rem; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+  h1 { font-size: 1.25rem; margin: .5rem 0; }
+  p { line-height: 1.5; }
+  button, input { font: inherit; min-height: 44px; box-sizing: border-box; border: 1px solid #717971; border-radius: .5rem; background: white; color: inherit; padding: .45rem .7rem; }
+  button { cursor: pointer; }
+  #end { background: #1d3d2d; border-color: #1d3d2d; color: white; }
+  #screen { display: block; width: 100%; height: auto; touch-action: none; border: 1px solid #717971; border-radius: .4rem; }
+  #screen[hidden] { display: none; }
+  #code { user-select: all; overflow-wrap: anywhere; }
+  #text-form { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .65rem; }
+  #text-form input { flex: 1 1 12rem; width: 100%; }
+  #keys { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; }
+</style>
+</head>
+<body>
+<header><h1 id="title">Browser takeover</h1><button id="end" type="button" hidden>Hand back</button></header>
+<p id="status" role="status">Opening the link…</p>
+<div id="approval" hidden><p><code id="code"></code></p><button id="copy" type="button">Copy command</button></div>
+<img id="screen" alt="Live browser page" draggable="false" hidden>
+<div id="controls" hidden>
+  <form id="text-form"><input id="text" aria-label="Text to type on the page" autocomplete="off" maxlength="500"><button id="type" type="submit">Type text</button></form>
+  <div id="keys"><button type="button" data-key="Tab">Tab</button><button type="button" data-key="Backspace" id="backspace">Backspace</button><button type="button" data-key="Enter" id="enter">Enter</button></div>
+</div>
+<script>
+  const byId = (id) => document.getElementById(id);
+  const screen = byId("screen");
+  const status = byId("status");
+  const approval = byId("approval");
+  const controls = byId("controls");
+  const end = byId("end");
+  const code = byId("code");
+  const text = byId("text");
+  const thai = navigator.language.toLowerCase().startsWith("th");
+  const copy = thai ? {
+    opening: "กำลังเปิดลิงก์…", waiting: "ส่งคำสั่งนี้จากแชตส่วนตัวที่คุณได้รับลิงก์", ready: "แตะหรือเลื่อนบนภาพเพื่อใช้งานหน้าเว็บ",
+    closed: "ลิงก์นี้หมดอายุหรือถูกใช้แล้ว", done: "คืนการควบคุมแล้ว กลับไปที่แชตได้เลย", retry: "การเชื่อมต่อขัดข้อง กำลังลองอีกครั้ง…",
+  } : {
+    opening: "Opening the link…", waiting: "Send this command in the private chat that sent you the link.", ready: "Tap or scroll on the image to use the page.",
+    closed: "This link has expired or already been used.", done: "Control returned. You can go back to the chat.", retry: "Connection interrupted. Trying again…",
+  };
+  if (thai) {
+    document.documentElement.lang = "th";
+    document.title = "ควบคุมเบราว์เซอร์ · Giraffe";
+    byId("title").textContent = "ควบคุมเบราว์เซอร์";
+    byId("copy").textContent = "คัดลอกคำสั่ง";
+    byId("type").textContent = "พิมพ์ข้อความ";
+    end.textContent = "คืนการควบคุม";
+    screen.alt = "ภาพหน้าเว็บสด";
+    text.setAttribute("aria-label", "ข้อความที่จะพิมพ์บนหน้าเว็บ");
+  }
+  status.textContent = copy.opening;
+  let frame;
+  let finished = false;
+  let dragging;
+  let queue = Promise.resolve();
+  const run = (fn) => {
+    queue = queue.then(() => finished ? undefined : fn()).catch(() => { if (!finished) status.textContent = copy.retry; });
+    return queue;
+  };
+  const post = (body) => fetch(location.pathname, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  function clearFrame() {
+    if (frame) URL.revokeObjectURL(frame);
+    frame = undefined;
+    screen.removeAttribute("src");
+    screen.hidden = true;
+    dragging = undefined;
+  }
+  function close(note) {
+    finished = true;
+    clearFrame();
+    approval.hidden = controls.hidden = end.hidden = true;
+    status.textContent = note;
+  }
+  function waitForCode(value) {
+    code.textContent = "/browser " + value;
+    approval.hidden = false;
+    status.textContent = copy.waiting;
+  }
+  async function poll() {
+    await run(async () => {
+      const res = await post({ kind: "frame" });
+      if (res.status === 404) return close(copy.closed);
+      if (res.status === 425) return waitForCode((await res.json()).code);
+      if (!res.ok) { status.textContent = copy.retry; return; }
+      const next = URL.createObjectURL(await res.blob());
+      if (frame) URL.revokeObjectURL(frame);
+      frame = next;
+      screen.src = frame;
+      screen.hidden = controls.hidden = end.hidden = false;
+      approval.hidden = true;
+      status.textContent = copy.ready;
+    });
+    if (!finished) setTimeout(poll, 700);
+  }
+  async function open() {
+    const token = location.hash.slice(1);
+    history.replaceState(null, "", location.pathname);
+    if (token) {
+      await run(async () => {
+        const res = await post({ kind: "open", token });
+        if (!res.ok) return close(copy.closed);
+        waitForCode((await res.json()).code);
+      });
+    }
+    if (!finished) void poll();
+  }
+  byId("copy").onclick = () => navigator.clipboard?.writeText(code.textContent);
+  const send = (op) => run(async () => {
+    const res = await post(op);
+    if (res.status === 404) return close(copy.closed);
+    if (!res.ok) { status.textContent = copy.retry; return; }
+    return true;
+  });
+  end.onclick = () => run(async () => {
+    const res = await post({ kind: "end" });
+    if (res.ok || res.status === 404) close(copy.done);
+    else status.textContent = copy.retry;
+  });
+  function point(e) {
+    const bounds = screen.getBoundingClientRect();
+    const x = (e.clientX - bounds.left) / bounds.width;
+    const y = (e.clientY - bounds.top) / bounds.height;
+    return x >= 0 && x < 1 && y >= 0 && y < 1 ? { x, y } : null;
+  }
+  const delta = (n) => Math.min(1200, Math.max(-1200, n));
+  screen.onpointerdown = (e) => { dragging = point(e); };
+  screen.onpointerup = (e) => {
+    const start = dragging;
+    const at = point(e);
+    dragging = undefined;
+    if (!start || !at) return;
+    const dx = start.x - at.x;
+    const dy = start.y - at.y;
+    if (Math.hypot(dx, dy) < .025) void send({ kind: "tap", ...at });
+    else void send({ kind: "scroll", ...start, dx: delta(dx * 880), dy: delta(dy * 720) });
+  };
+  screen.onpointercancel = () => { dragging = undefined; };
+  screen.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const at = point(e);
+    if (at) void send({ kind: "scroll", ...at, dx: delta(e.deltaX), dy: delta(e.deltaY) });
+  }, { passive: false });
+  byId("text-form").onsubmit = (e) => {
+    e.preventDefault();
+    if (text.value) void send({ kind: "text", text: text.value }).then((sent) => { if (sent) text.value = ""; });
+  };
+  for (const button of document.querySelectorAll("button[data-key]")) button.onclick = () => send({ kind: "key", key: button.dataset.key });
+  window.addEventListener("pagehide", () => { clearFrame(); text.value = ""; });
+  void open();
+</script>
+</body>
+</html>

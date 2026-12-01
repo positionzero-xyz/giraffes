@@ -17,6 +17,12 @@ person's own Claude account and answers the Worker over HTTP. The contract is
   `GET /health` reports it as `tools`. Docker's default seccomp filter stops bubblewrap, so the box turns its tools off there.
   Fly Machines are expected to have no such filter (not yet checked on Fly). Run with `--security-opt seccomp=unconfined` to
   get tools locally.
+- `src/render.ts` is the `render <input.md> <output.png>` command those turns run from Bash, so a formula, chart, diagram
+  or table reaches LINE and Telegram as a picture. It draws Markdown with `$...$` and `$$...$$` math (KaTeX through VS Code's
+  markdown-it plugin), ` ```mermaid ` diagrams, ` ```chart ` blocks of Chart.js JSON and tables, 600 CSS px wide at scale 2,
+  with the same headless browser inside Bash's sandbox. The page loads only the KaTeX, Mermaid and Chart.js files in the
+  image and aborts every other request. Bad input, a picture too large for chat apps and a render past 30 s each end in a
+  plain error. The Dockerfile copies only the Mermaid and Chart.js browser bundles out of the dev dependencies.
 - `Dockerfile` builds the image from this directory: `docker build -t giraffes-box:mvp box`. `entrypoint.sh` runs
   `lockdown.sh` as root, then drops to `agent` (uid 1001) and starts the server. `lockdown.sh` creates `/data/home` (`HOME`),
   `/data/claude` (`CLAUDE_CONFIG_DIR`) and `/data/box-state` (`BOX_STATE_DIR`) on the volume and hands them to `agent`. It
@@ -32,7 +38,8 @@ person's own Claude account and answers the Worker over HTTP. The contract is
   has uncommitted changes. Log docker in to `registry.fly.io` first.
 - `node test/tools-image.mjs <image> [check...]` runs the image with tools on, plants a fake sign-in, and drives `/agent` with
   scripted tool calls: a script run, a browser page, every credential-read trick, files planted for the next turn, a session
-  message from a script, a group turn, an erase after a locked folder, and (`memory`) peak memory loading a heavy page.
+  message from a script, a group turn, an erase after a locked folder, rendered pictures sent with `send_file` (`render`, which
+  saves them to `EVIDENCE_DIR` when set), and (`memory`) peak memory loading a heavy page.
   `SECCOMP=default` keeps Docker's filter, where the box must turn its tools off.
 - `npm test` runs `test/*.test.ts` against `test/fake-claude.mjs`, and `agent.test.ts` and `erase.test.ts` against the
   pinned CLI and `mock-api.mjs` on free ports chosen per run. It needs Node 24; the CLI tests skip until `npm ci` has run here.
@@ -50,6 +57,7 @@ installs only the glibc binary.
 | Playwright MCP | 0.0.86, `sha512-4SL9OSINmik3+EObCYJIxH8BkhcqqGU6CM8XIgztW015iBVR9WR6Q0xF180Ery+xuEVyyK5r6nC2bOg3zjgCoA==` | npm `@playwright/mcp` |
 | Browser | Chrome for Testing headless shell 159.0.8154.6 (Playwright build 1255) | installed by Playwright MCP 0.0.86 |
 | Sandbox | bubblewrap 0.8.0, socat 1.7.4.4 | Debian bookworm |
+| Renderer | KaTeX 0.19.1, markdown-it 15.0.3, `@vscode/markdown-it-katex` 1.1.2, Mermaid 12.3.0 and Chart.js 4.6.1 (their minified browser bundles only) | npm, integrity in `package-lock.json` |
 
 The image is 1.73 GB on disk and 494 MB as a gzipped `docker save` (839 MB and 240 MB before the browser). The Claude Code
 binary is 314 MB of that, the headless browser 282 MB, and its system libraries and fonts most of the rest.

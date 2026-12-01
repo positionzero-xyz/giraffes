@@ -1,4 +1,9 @@
 # docker build -t giraffes-box:mvp box
+# The renderer's browser bundles come from the dev dependencies; only those files reach the image, not their packages.
+FROM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vendor
+COPY package.json package-lock.json /opt/box/
+RUN cd /opt/box && npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+
 FROM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
 
 # bubblewrap and socat run Claude Code's Bash sandbox and wall off the browser; the Thai font draws Thai text in screenshots.
@@ -21,8 +26,11 @@ RUN cd /opt/box && npm ci --omit=dev && npm cache clean --force \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
  && claude --version \
  && rm -rf /tmp/* /var/tmp/* /root/.cache
+COPY --from=vendor /opt/box/node_modules/mermaid/LICENSE /opt/box/node_modules/mermaid/dist/mermaid.min.js /opt/box/node_modules/mermaid/dist/
+COPY --from=vendor /opt/box/node_modules/chart.js/LICENSE.md /opt/box/node_modules/chart.js/dist/chart.umd.min.js /opt/box/node_modules/chart.js/dist/
 COPY entrypoint.sh lockdown.sh /opt/box/
 COPY src/ /opt/box/src/
+RUN printf '#!/bin/sh\nexec node /opt/box/src/render.ts "$@"\n' > /usr/local/bin/render && chmod 755 /usr/local/bin/render
 
 ENV HOME=/data/home \
     CLAUDE_CONFIG_DIR=/data/claude \

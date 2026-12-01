@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download your Giraffe file</title>
+<h1 id="heading">Download your file</h1>
+<div id="verify" hidden>
+  <p id="instruction">Copy this command and send it to Giraffe in the LINE chat where you got this link.</p>
+  <p><code id="command"></code> <button id="copy" type="button">Copy</button></p>
+  <p><button id="download" type="button">Download</button></p>
+</div>
+<p id="status" role="status"></p>
+<script>
+  const copy = {
+    en: {
+      invalid: "This file link is invalid or has expired.",
+      pending: "Send the command in the original LINE chat first, then try Download again. The link may also have expired.",
+      error: "The download didn’t finish. Try again.",
+    },
+    th: {
+      invalid: "ลิงก์ไฟล์นี้ไม่ถูกต้องหรือหมดอายุแล้ว",
+      pending: "ส่งคำสั่งในแชต LINE เดิมก่อน แล้วลองดาวน์โหลดอีกครั้ง ลิงก์อาจหมดอายุแล้ว",
+      error: "ดาวน์โหลดไม่สำเร็จ ลองอีกครั้ง",
+    },
+  };
+  const thai = navigator.language.toLowerCase().startsWith("th");
+  const words = thai ? copy.th : copy.en;
+  const heading = document.getElementById("heading");
+  const instruction = document.getElementById("instruction");
+  const command = document.getElementById("command");
+  const copyButton = document.getElementById("copy");
+  const button = document.getElementById("download");
+  const status = document.getElementById("status");
+  if (thai) {
+    document.documentElement.lang = "th";
+    document.title = heading.textContent = "ดาวน์โหลดไฟล์ของคุณ";
+    instruction.textContent = "คัดลอกคำสั่งนี้แล้วส่งให้ Giraffe ในแชต LINE ที่คุณได้รับลิงก์";
+    copyButton.textContent = "คัดลอก";
+    button.textContent = "ดาวน์โหลด";
+  }
+  const token = location.hash.slice(1);
+  let id;
+  try {
+    if (/^gf_[A-Za-z0-9_-]{1,300}\.[A-Za-z0-9_-]{43}$/.test(token)) {
+      id = JSON.parse(atob(token.split(".")[0].slice(3).replaceAll("-", "+").replaceAll("_", "/")))[1];
+    }
+  } catch {}
+  if (!/^[0-9a-f-]{36}$/.test(id ?? "")) {
+    status.textContent = words.invalid;
+  } else {
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    command.textContent = "/download " + id + "." + nonce;
+    document.getElementById("verify").hidden = false;
+    copyButton.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        return;
+      } catch {}
+
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(command);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    };
+    button.onclick = async () => {
+      button.disabled = true;
+      status.textContent = "";
+      try {
+        const response = await fetch("/file", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, nonce }),
+        });
+        if (!response.ok) {
+          status.textContent = words.pending;
+          return;
+        }
+        const href = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = href;
+        link.download = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "file";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+        document.getElementById("verify").hidden = true;
+      } catch {
+        status.textContent = words.error;
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
+</script>
+</html>

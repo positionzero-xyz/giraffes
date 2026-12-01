@@ -1,3 +1,4 @@
+import { isImage } from "../agent/attachment";
 import { diagnostic } from "../diagnostics";
 import { z } from "zod";
 import { buttonData, eventKey, LANGUAGES, outboundAttachment, parseButton, parseInviteCode, personAgentKey, type ChannelEvent, type EpochMs, type ForgetEpoch, type Identity, type Language, type OutboundMessage, type TextSpan, type Unreadable } from "../domain";
@@ -304,10 +305,27 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
     return deliveryOf(result, 0);
   }
 
-  /**
-   * Telegram sends have no idempotency key, so a crash after a send succeeds but before the row is
-   * marked sent re-sends it on recovery. Rows only split when one Telegram message cannot hold them.
-   */
+  async function sendFile(msg: OutboundMessage, file: Extract<NonNullable<OutboundMessage["file"]>, { kind: "upload" }>["file"],
+    live: () => boolean, progress?: DeliveryProgress): Promise<OperatorAlertDelivery> {
+    const photo = isImage(file.mimeType);
+    const form = new FormData();
+    form.set("chat_id", msg.to.channelUserId);
+    if (file.caption) form.set("caption", file.caption);
+    form.set(photo ? "photo" : "document", new Blob([file.bytes], { type: file.mimeType }), file.fileName);
+    if (!live()) return { kind: "fenced" };
+    // Telegram has no upload retry key. A crash or timeout after this write leaves an ambiguous delivery.
+    if (progress?.startFile && !await progress.startFile()) return { kind: "failed", detail: "file upload already attempted or expired" };
+    try {
+      const result = await postForm(photo ? "sendPhoto" : "sendDocument", form);
+      if (result.status === 429) progress?.retryFile?.();
+      if (result.status >= 500) return { kind: "failed", detail: "file upload outcome unknown" };
+      return deliveryOf(result, 0);
+    } catch {
+      return { kind: "failed", detail: "file upload outcome unknown" };
+    }
+  }
+
+  /** Positions checkpoint accepted text parts. File uploads have a separate durable send marker. */
   async function send(msg: OutboundMessage, live: () => boolean = () => true, progress?: DeliveryProgress): Promise<OperatorAlertDelivery> {
     const attachment = outboundAttachment(msg);
     const keyboard: InlineKeyboard | null =
@@ -339,6 +357,10 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
         if (result.kind !== "sent") return result;
         await progress?.sent(position, result.providerMessages?.[0]?.id ?? null);
         if (result.providerMessages) providerMessages.push(...result.providerMessages);
+      }
+      if (msg.file?.kind === "upload") {
+        const file = await sendFile(msg, msg.file.file, live, progress);
+        if (file.kind !== "sent") return file;
       }
       return providerMessages.length > 0 ? { kind: "sent", via: "push", providerMessages } : { kind: "sent", via: "push" };
     } catch (err) {

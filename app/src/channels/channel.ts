@@ -31,6 +31,8 @@ export type DeliveryProgress = {
   readonly startPart: number;
   /** Persist one accepted part before the next one is sent. */
   readonly sent: (position: number, providerMessageId: string | null) => void | Promise<void>;
+  readonly startFile?: () => Promise<boolean>;
+  readonly retryFile?: () => void;
 };
 
 export interface ChannelAdapter {

@@ -1,3 +1,4 @@
+import { AttachmentWire } from "./attachment";
 import { z } from "zod";
 import {
   CHECKIN_KEY,
@@ -192,6 +193,7 @@ function toolSchema(o: z.ZodObject): ObjectSchema {
 }
 
 const TASK_TOOL = "task";
+const SEND_FILE_TOOL = "send_file";
 
 /** The actions an agent session takes as tools; sending is its reply text, and quiet is an empty reply. */
 export const AGENT_TOOLS: readonly AgentTool[] = [
@@ -211,7 +213,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
 
 const AgentCall = z.object({ name: z.string(), input: z.record(z.string(), z.unknown()) });
 const RefusedCalls = z.array(AgentCall.extend({ problems: z.array(z.string()) })).optional();
-const AgentReply = z.object({ text: z.string(), calls: z.array(AgentCall), refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
+const AgentReply = z.object({ file: AttachmentWire.optional().catch(undefined), text: z.string(), calls: z.array(AgentCall), refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
 
 /** An agent session's reply as a turn output, for the same checks as any other; null when the box sent something else. */
 export function turnFromAgent(raw: unknown): unknown {
@@ -227,9 +229,10 @@ export function turnFromAgent(raw: unknown): unknown {
     else refusedCalls.push({ ...call, problems: task.error.issues.map((issue) => issue.message) });
   }
   return {
-    actions: [...reply.data.calls.filter((c) => c.name !== TASK_TOOL).map((c) => ({ ...c.input, type: c.name })), text ? { type: "send", text } : { type: "quiet" }],
+    actions: [...reply.data.calls.filter((c) => c.name !== TASK_TOOL && c.name !== SEND_FILE_TOOL).map((c) => ({ ...c.input, type: c.name })), text ? { type: "send", text } : { type: "quiet" }],
     refusedCalls,
     webOutcome: reply.data.webOutcome,
+    file: reply.data.file,
     tasks,
     about: tasks.at(-1)?.ref ?? "",
   };
@@ -255,7 +258,7 @@ export const TurnOutputSchema = z.object({
   about: z.string().describe('The ref of the open task your messages this turn are about, or "".'),
 });
 export const ConnectedTurnOutputSchema = TurnOutputSchema.extend({ actions: z.array(ActionSchema).describe(`At most ${TURN.maxActions} actions.`) });
-export const BoxTurnOutputSchema = ConnectedTurnOutputSchema.extend({ refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
+export const BoxTurnOutputSchema = ConnectedTurnOutputSchema.extend({ refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome, file: AttachmentWire.optional() });
 export type TurnOutput = z.infer<typeof BoxTurnOutputSchema>;
 
 export type InboxItem = {
@@ -530,6 +533,7 @@ export type Outbound = Asked & {
   readonly options: ReplyOptions | null;
   readonly replyOnly: boolean;
   readonly exportRequested?: true;
+  readonly file?: AttachmentWire;
 };
 
 const askedOf = (intent: Intent, purpose: UnaskedPurpose | null): Asked => (intent === "unasked" ? { intent, purpose: purpose ?? "unlinked" } : { intent });
@@ -991,7 +995,9 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   const removal = removalNotice(view, t);
   const [answer, ...rest] = texts;
   const lead = removal ? joinTracked([...(answer === undefined ? [] : [answer]), removal]) : answer;
-  const delivered = lead === undefined ? texts : [view.batch.items[0].catchUp ? joinTracked([{ text: t.catchUp }, lead]) : lead, ...rest];
+  const file = first.kind === "message" && !webActionsBlocked ? out.file : undefined;
+  const fileNotice = language === "th" ? "นี่คือไฟล์ของคุณ" : "Here’s your file.";
+  const delivered = lead === undefined ? (file ? [{ text: fileNotice }] : texts) : [view.batch.items[0].catchUp ? joinTracked([{ text: t.catchUp }, lead]) : lead, ...rest];
 
   const effects = lifecycleEffects(view);
   const ensureCheckin = checkin.kind === "set" ? checkinNext : checkinSetting === null ? null : effects.ensureCheckin;
@@ -1014,12 +1020,13 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
     delivered.length > 0 || adds.size > 0 || cancelled.size > 0 || notes.length > 0 || corrections.length > 0 ||
     effects.reachability !== null || locale !== null || checkin.kind !== "unchanged" || changedTasks;
   const link = linkOf(view, tasks, out.about);
+  const message = outbound(delivered, askedOf(intent, purposeOf(view, tasks, link)), view, { link, choice: plan === null ? null : "accept_pending", options });
   return {
     batchKeys: batchKeys(view),
     outcome: acted ? "acted" : "quiet",
     turns,
     transient,
-    outbound: outbound(delivered, askedOf(intent, purposeOf(view, tasks, link)), view, { link, choice: plan === null ? null : "accept_pending", options }),
+    outbound: message && file ? { ...message, file } : message,
     wakeupsCancel: [...cancelled.keys()],
     wakeupsAdd: [...adds.values()],
     watchesAdd,

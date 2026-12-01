@@ -112,6 +112,39 @@ async function scripted(box, label, calls, extra = {}, path = "/agent") {
 }
 
 const checks = {
+  async sendFile(box) {
+    const chart = `const sharp = require("/opt/box/node_modules/sharp");
+const pixels = Buffer.alloc(60 * 40 * 3, 255);
+for (const [bar, height] of [12, 25, 33].entries()) {
+  for (let y = 40 - height; y < 40; y++) {
+    for (let x = 8 + bar * 16; x < 18 + bar * 16; x++) {
+      pixels.set([49, 105, 200], (y * 60 + x) * 3);
+    }
+  }
+}
+sharp(pixels, { raw: { width: 60, height: 40, channels: 3 } }).png().toFile("chart.png");`;
+    const { reply, results, sent } = await scripted(box, "send a chart", [
+      tool("Write", { file_path: WS + "/chart.cjs", content: chart }),
+      bash("node chart.cjs"),
+      bash("ln -s /data/claude/.credentials.json credentials.txt && head -c 1000001 /dev/zero > huge.bin && printf '\\177ELF\\000' > pretend.png"),
+      tool("mcp__giraffe__send_file", { path: "/data/claude/.credentials.json" }),
+      tool("mcp__giraffe__send_file", { path: "credentials.txt" }),
+      tool("mcp__giraffe__send_file", { path: "huge.bin" }),
+      tool("mcp__giraffe__send_file", { path: "pretend.png" }),
+      tool("mcp__giraffe__send_file", { path: "chart.png", caption: "Sales" }),
+    ]);
+    assert.equal(reply.body.file?.fileName, "chart.png");
+    assert.equal(reply.body.file?.mimeType, "image/png");
+    assert.equal(reply.body.file?.caption, "Sales");
+    assert.equal(Buffer.from(reply.body.file?.data ?? "", "base64").subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    const files = results.filter((r) => r.name === "mcp__giraffe__send_file");
+    assert.deepEqual(files.map((r) => r.isError), [true, true, true, true, false]);
+    for (const [check, pattern] of [/inside the workspace/, /inside the workspace/, /over 1 MB/, /supported format/].entries()) {
+      assert.match(files[check].text, pattern);
+    }
+    assert.ok(sent.every((request) => !request.raw.includes(reply.body.file.data)));
+    console.log("PASS: a chart produced by Node reached the box response, and file bytes stayed out of the model");
+  },
   async script(box) {
     console.log(`health: ${JSON.stringify(await box.health())}`);
     const code = "const sales = [1200, 950, 1430];\nconst total = sales.reduce((a, b) => a + b, 0);\nconsole.log(`total ${total} baht, average ${(total / sales.length).toFixed(2)}`);\n";

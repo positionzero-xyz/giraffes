@@ -27,6 +27,7 @@ import { CONNECTED_CHECKINS } from "../connectors/connections";
 import { dueAt, type Box, type BoxState, type ReclaimReason } from "../box/machine";
 import { commandOf } from "./commands";
 import { buildExport, type ExportFile } from "./export";
+import { ATTACHMENT_LIFETIME_MS, attachmentBytes, isImage, type StoredAttachment } from "./attachment";
 import { storedWatchRule, WATCH, WATCH_COPY, watchMatched, type PageWatch, type WatchDraft, type WatchValue } from "./page-watch";
 import { REMINDER_ITEM, renderSavedPage, snapshotSavedItems, savedPageNotice, type SavedCursor, type SavedPage } from "./saved-items";
 import { FORGET_TEXT, type Backups, type Deleted, type Receipt } from "./forget-text";
@@ -154,7 +155,7 @@ export type OutboxTriggerKind = AgentEventKind | "background";
 
 type SavedReference = SavedCursor & { readonly snapshot: string | null };
 
-export type OutboxRow = Omit<OutboundMessage, "texts" | "document"> & {
+export type OutboxRow = Omit<OutboundMessage, "texts" | "document" | "file"> & {
   /** Set on the forget's own messages: its pages, notices and receipt, which may go out during its hold. */
   readonly privacy: Privacy | null;
   readonly epoch: ForgetEpoch | null;
@@ -198,6 +199,7 @@ export type Reservation = {
 };
 
 export type OutboxView = {
+  readonly attachment?: "image" | "document";
   readonly id: OutboxId;
   readonly intent: Intent;
   readonly texts: readonly string[];
@@ -1182,6 +1184,41 @@ export class AgentStore {
     return { payload, fileName: parts[0].file_name };
   }
 
+  outboxFile(id: OutboxId, now: EpochMs): StoredAttachment | null {
+    const row = this.sql.exec<{
+      filename: string; mime: StoredAttachment["mimeType"]; caption: string | null; bytes: ArrayBuffer; expires_at: EpochMs;
+    }>("SELECT filename, mime, caption, bytes, expires_at FROM outbox_file WHERE outbox_id = ? AND expires_at > ?", id, now).toArray()[0];
+    return row ? { fileName: row.filename, mimeType: row.mime, bytes: row.bytes, expiresAt: row.expires_at, ...(row.caption === null ? {} : { caption: row.caption }) } : null;
+  }
+
+  startFileUpload(id: OutboxId, now: EpochMs): boolean {
+    return this.sql.exec(
+      `UPDATE outbox_file SET upload_started = 1 WHERE outbox_id = ? AND expires_at > ? AND upload_started = 0
+       AND EXISTS (SELECT 1 FROM outbox WHERE id = ? AND status = 'sending')`, id, now, id,
+    ).rowsWritten === 1;
+  }
+
+  retryFileUpload(id: OutboxId): void {
+    this.sql.exec("UPDATE outbox_file SET upload_started = 0 WHERE outbox_id = ?", id);
+  }
+
+  approveFileDownload(id: OutboxId, nonce: string, now: EpochMs): void {
+    this.sql.exec(`UPDATE outbox_file SET approved_nonce = ? WHERE outbox_id = ? AND expires_at > ?
+      AND mime NOT IN ('image/png', 'image/jpeg')`, nonce, id, now);
+  }
+
+  takeFileDownload(id: OutboxId, nonce: string, now: EpochMs): StoredAttachment | null {
+    return this.tx(() => {
+      const file = this.outboxFile(id, now);
+      if (!file || isImage(file.mimeType)) return null;
+      return this.sql.exec("DELETE FROM outbox_file WHERE outbox_id = ? AND approved_nonce = ?", id, nonce).rowsWritten === 1 ? file : null;
+    });
+  }
+
+  fileExpiresAt(): EpochMs | null {
+    return this.sql.exec<{ at: EpochMs | null }>("SELECT MIN(expires_at) AS at FROM outbox_file").one().at;
+  }
+
   exportExpiresAt(): EpochMs | null {
     return this.sql.exec<{ at: EpochMs | null }>("SELECT MIN(expires_at) AS at FROM export_link").one().at;
   }
@@ -1516,6 +1553,8 @@ export class AgentStore {
       );
     }
     this.sql.exec("UPDATE forget SET quote_rewrites_before = MAX(COALESCE(quote_rewrites_before, 0), ?)", now);
+    // An image or archive can hold the person's old words in a form correction cannot rewrite.
+    this.sql.exec("DELETE FROM outbox_file");
     for (const { token_hash } of this.sql.exec<{ token_hash: string }>("SELECT DISTINCT token_hash FROM export_link WHERE expires_at > ?", now)) {
       const file = this.readExportLink(token_hash, now);
       if (file && jsonStrings(file.payload).some((text) => correctText(text, c) !== text)) {
@@ -1676,7 +1715,7 @@ export class AgentStore {
   private insertOutbox(
     id: OutboxId,
     key: EventKey,
-    out: Asked & Pick<Outbound, "texts" | "reply" | "replyOnly" | "options" | "exportRequested"> & Partial<Pick<Outbound, "spans">> &
+    out: Asked & Pick<Outbound, "texts" | "reply" | "replyOnly" | "options" | "exportRequested"> & Partial<Pick<Outbound, "file" | "spans">> &
       { readonly triggerKind: OutboxTriggerKind; readonly taskId: TaskId | null; readonly choice: string | null },
     now: EpochMs,
     { readyAt = now, transient = false }: { readonly readyAt?: EpochMs; readonly transient?: boolean } = {},
@@ -1702,6 +1741,10 @@ export class AgentStore {
       transient ? 1 : 0,
     );
     if (out.exportRequested) this.sql.exec("INSERT INTO export_request (outbox_id) VALUES (?)", id);
+    if (out.file) {
+      this.sql.exec("INSERT INTO outbox_file (outbox_id, filename, mime, caption, bytes, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+        id, out.file.fileName, out.file.mimeType, out.file.caption ?? null, attachmentBytes(out.file), now + ATTACHMENT_LIFETIME_MS);
+    }
   }
 
   box(): Box | null {
@@ -2299,6 +2342,7 @@ export class AgentStore {
     logs: readonly LogRow[],
     next: SavedCursor | null = null,
     providerMessages: readonly ProviderMessageReference[] = [],
+    keepFile = false,
   ): void {
     this.tx(() => {
       if (next !== null) {
@@ -2321,6 +2365,7 @@ export class AgentStore {
       const marked = this.sql.exec<{ transient: number; created_at: number }>(
         "UPDATE outbox SET status = 'sent', via = ?, closed_at = ? WHERE id = ? AND status = 'sending' RETURNING transient, created_at", via, now, id,
       ).toArray()[0];
+      if (marked && !keepFile) this.sql.exec("DELETE FROM outbox_file WHERE outbox_id = ?", id);
       if (marked?.transient === 1) {
         this.blockQuoteWindow(marked.created_at, Math.max(marked.created_at, now), providerMessages.map((m) => m.id));
         this.sql.exec(DROP_PRIVATE_INBOX_QUOTES);
@@ -2368,6 +2413,7 @@ export class AgentStore {
     this.tx(() => {
       const dropped = this.sql.exec("UPDATE outbox SET status = 'dropped', drop_reason = ?, closed_at = ? WHERE id = ? AND status = ?", reason, now, id, expect).rowsWritten;
       if (dropped === 0) return;
+      this.sql.exec("DELETE FROM outbox_file WHERE outbox_id = ?", id);
       this.sql.exec(`${CLEAR_PRIVATE_OUTBOX} AND id = ?`, id);
       this.sql.exec("UPDATE outbox SET reply_token = NULL, reply_expires = NULL WHERE id = ? AND saved_item IS NOT NULL", id);
       this.insertLogs(logs, now);
@@ -2377,6 +2423,7 @@ export class AgentStore {
   recipientGone(id: OutboxId, now: EpochMs, logs: readonly LogRow[]): void {
     this.tx(() => {
       if (this.sql.exec("UPDATE outbox SET status = 'dropped', drop_reason = 'gone', closed_at = ? WHERE id = ? AND status = 'sending'", now, id).rowsWritten === 0) return;
+      this.sql.exec("DELETE FROM outbox_file WHERE outbox_id = ?", id);
       this.sql.exec(`${CLEAR_PRIVATE_OUTBOX} AND id = ?`, id);
       this.sql.exec("UPDATE outbox SET reply_token = NULL, reply_expires = NULL WHERE id = ? AND saved_item IS NOT NULL", id);
       this.sql.exec("UPDATE agent SET status = 'blocked'");
@@ -3072,6 +3119,7 @@ export class AgentStore {
     const cutoff = laterCutoff(f.cutoff, trigger);
     this.sql.exec("UPDATE forget SET epoch = ?, op = ?, opened_at = ?, cutoff_at = ?, cutoff_seq = ?", epoch, op, now, cutoff.at, cutoff.seq);
     this.sql.exec("DELETE FROM export_link");
+    this.sql.exec("DELETE FROM outbox_file");
     this.sql.exec("DELETE FROM export_request");
     const agent = this.agent();
     const next: ForgetState = { ...f, epoch, op, cutoff };
@@ -3377,6 +3425,7 @@ export class AgentStore {
       }
     });
     this.sql.exec("DELETE FROM export_link WHERE expires_at <= ?", now);
+    this.sql.exec("DELETE FROM outbox_file WHERE expires_at <= ?", now);
     this.sql.exec("DELETE FROM inbox WHERE status IN ('done', 'failed') AND finished_at < ?", now - DEDUPE_WINDOW_MS);
     this.sql.exec("DELETE FROM outbox WHERE status IN ('sent', 'dropped') AND closed_at < ?", now - OUTBOX_KEEP_MS);
     this.sql.exec("DELETE FROM page_watch WHERE closed_at < ?", now - OUTBOX_KEEP_MS);

@@ -18,7 +18,9 @@ import { NO_STANDING, planAllowsBox, planOf, trialEnd, type PaidPlan, type Plan,
 import { INVITE_FOR_MS, MANAGE_NOTE, planChanged, planChoices, planStatus, type Links } from "../billing/say";
 import { d1Billing, type BillingStore } from "../billing/store";
 import { offeredPlans, parseSubscription, stripeApi, type BillingEvent, type StripeApi, type StripeErasure } from "../billing/stripe";
-import { boxClient, type BoxAt, type BoxClient, type BoxReply } from "../box/client";
+import { boxClient, type BoxAgentRequest, type BoxAt, type BoxClient, type BoxReply } from "../box/client";
+import { isRecord, TAKEOVER_JPEG_MAX, takeoverOperation, type TakeoverOperation } from "../../../box/src/takeover-wire.ts";
+import { readBody } from "../body";
 import { flyHost } from "../box/fly";
 import { staticHost, type BoxHost, type BoxHostKind, type Fetch, type FlyBoxRetirement } from "../box/host";
 import {
@@ -103,6 +105,7 @@ import { CorrectionOverflow } from "./correct";
 import { attachmentToken, isImage, type StoredAttachment } from "./attachment";
 import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, type ExportFile } from "./export";
 import { withoutSecrets } from "./inbound";
+import { BROWSER_COOKIE, BROWSER_HEADERS, BrowserTakeover, browserOrigin, browserSecret, type BrowserCommand } from "./browser-takeover";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
 import { productFacts } from "./product-facts";
 import {
@@ -238,6 +241,12 @@ export type AccessView = {
   readonly spentMicro: { readonly byok: MicroUsd; readonly included: MicroUsd };
 };
 
+type ActiveBrowser = {
+  readonly session: BrowserTakeover;
+  readonly live: () => boolean;
+  readonly send: (op: TakeoverOperation) => Promise<Response>;
+};
+
 export type AgentSnapshot = {
   readonly agent: { readonly key: AgentKey; readonly status: PersonStatus; readonly tz: TimeZone; readonly language: Language } | null;
   readonly turns: readonly TurnRow[];
@@ -254,6 +263,7 @@ export type AgentSnapshot = {
   readonly admission: Admission;
   readonly access: AccessView;
   readonly accountNotice?: { readonly texts: readonly string[]; readonly button?: OutboundMessage["button"] };
+  readonly browserNotice?: { readonly text: string; readonly url?: string };
 };
 
 export class Agent extends DurableObject<Env> {
@@ -276,6 +286,8 @@ export class Agent extends DurableObject<Env> {
   readonly #instance = crypto.randomUUID();
   readonly #devDeliveryTexts = new Map<OutboxId, { readonly text?: string; readonly attachment?: "image" | "document"; readonly expiresAt: EpochMs | null }>();
   #devModel: ScriptedModel | null = null;
+  #browser: ActiveBrowser | null = null;
+  #devBrowserNotice: AgentSnapshot["browserNotice"];
   #devAccountNotice: Pick<OutboundMessage, "texts" | "button"> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -1062,6 +1074,7 @@ export class Agent extends DurableObject<Env> {
     const spent = { byok: this.#store.spend("byok", month).spent, included: this.#store.spend("included", month).spent };
     return {
       ...(this.#devAccountNotice ? { accountNotice: this.#devAccountNotice } : {}),
+      ...(this.#devBrowserNotice ? { browserNotice: this.#devBrowserNotice } : {}),
       agent: a ? { key: a.key, status: a.status, tz: a.tz, language: a.language } : null,
       turns: this.#store.recentTurns(50),
       outbox: this.#store.recentOutbox(50).map((row) => {
@@ -1879,8 +1892,134 @@ export class Agent extends DurableObject<Env> {
       },
       parse: (req, claim) =>
         this.#onBox(req.purpose, claim, (client, url, token, at) => client.parse(url, token, { model: req.model, system: req.system, user: req.user, jsonSchema: req.jsonSchema, at }), noticeTrigger),
-      agent: (req, claim) => this.#onBox("turn", claim, (client, url, token, at, sessionOwner) => client.agent(url, token, { ...req, sessionOwner, at }), noticeTrigger),
+      agent: (req, claim) => this.#onBox("turn", claim, (client, url, token, at, sessionOwner) =>
+        this.#callBoxAgent(client, url, token, { ...req, sessionOwner, at }, claim, noticeTrigger), noticeTrigger),
     };
+  }
+
+  #activeBrowser(): ActiveBrowser | null {
+    const current = this.#browser;
+    if (current?.live() && current.session.live(this.#deps.clock.now())) return current;
+    current?.session.close();
+    return null;
+  }
+
+  async browserCommand(owner: AgentKey, command: BrowserCommand): Promise<void> {
+    const current = this.#activeBrowser();
+    if (!current || this.#store.agent()?.key !== owner) return;
+    if (command.kind === "approve") {
+      current.session.approve(owner, command.code, this.#deps.clock.now());
+    } else {
+      await this.#endBrowser(current);
+    }
+  }
+
+  async browserView(body: unknown, viewer: string | null, path: string, secure: boolean): Promise<Response> {
+    const missing = () => new Response(null, { status: 404, headers: BROWSER_HEADERS });
+    const current = this.#activeBrowser();
+    if (!current || !isRecord(body)) return missing();
+    const now = this.#deps.clock.now();
+    if (body.kind === "open") {
+      const opened = current.session.open(body.token, now);
+      if (!opened) return missing();
+      return Response.json({ code: opened.code }, {
+        headers: {
+          ...BROWSER_HEADERS,
+          "set-cookie": `${BROWSER_COOKIE}=${opened.viewer}; Path=${path}; Max-Age=${opened.seconds}; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`,
+        },
+      });
+    }
+    const permission = current.session.viewer(viewer, now);
+    if (permission.kind === "missing") return missing();
+    if (permission.kind === "waiting") return Response.json({ code: permission.code }, { status: 425, headers: BROWSER_HEADERS });
+    const op = takeoverOperation(body);
+    if (!op) return new Response(null, { status: 400, headers: BROWSER_HEADERS });
+    if (op.kind === "end") {
+      await this.#endBrowser(current);
+      return new Response(null, { status: 204, headers: BROWSER_HEADERS });
+    }
+    const response = await current.send(op).catch(() => null);
+    if (this.#activeBrowser() !== current) {
+      void response?.body?.cancel().catch(() => {});
+      return missing();
+    }
+    if (op.kind === "frame" && response?.ok && response.headers.get("content-type") === "image/jpeg") {
+      const jpeg = await readBody(response.body, TAKEOVER_JPEG_MAX);
+      if (jpeg && this.#activeBrowser() === current) return new Response(jpeg, { headers: { ...BROWSER_HEADERS, "content-type": "image/jpeg" } });
+    } else {
+      void response?.body?.cancel().catch(() => {});
+      if (op.kind !== "frame" && response?.status === 204) return new Response(null, { status: 204, headers: BROWSER_HEADERS });
+    }
+    return new Response(null, { status: 409, headers: BROWSER_HEADERS });
+  }
+
+  async #endBrowser(current: ActiveBrowser): Promise<void> {
+    current.session.close();
+    this.#clearDevBrowserLink();
+    const res = await current.send({ kind: "end" }).catch(() => null);
+    void res?.body?.cancel().catch(() => {});
+  }
+
+  async #callBoxAgent(client: BoxClient, url: string, token: BoxToken, req: BoxAgentRequest, claim: Claim, trigger: NoticeTrigger): Promise<BoxReply> {
+    const browser = client.browser;
+    const origin = browserOrigin(this.#deps.publicUrl, this.env.DEV_MODE === "1");
+    if (!browser || !origin || trigger !== "answer" || req.ephemeral || !req.web) return client.agent(url, token, req);
+
+    const person = this.#agent();
+    const id = browserSecret();
+    const live = () => claim.live() && !this.#erasure() && this.#store.agent()?.status === "active";
+    const held: { current: ActiveBrowser | null } = { current: null };
+    const deliver = async (text: string, link?: string): Promise<boolean> => {
+      if (!live()) return false;
+      const delivery = await this.#deps.channels[person.identity.channel].deliver({
+        id: crypto.randomUUID() as OutboxId, to: person.identity, texts: [link ? text + "\n" + link : text], intent: "requested",
+      }, this.#deps.clock.now(), live).catch(() => null);
+      if (delivery?.kind !== "sent") return false;
+      if (person.identity.channel === "dev" && this.env.DEV_MODE === "1") this.#devBrowserNotice = { text, ...(link ? { url: link } : {}) };
+      return true;
+    };
+    const english = person.language !== "th";
+    this.#devBrowserNotice = undefined;
+    try {
+      return await client.agent(url, token, req, {
+        id,
+        offer: async () => {
+          if (held.current) return;
+          const invitation = browserSecret();
+          const current: ActiveBrowser = {
+            session: new BrowserTakeover(person.key, invitation, this.#deps.clock.now()),
+            live,
+            send: (op) => browser(url, token, id, op),
+          };
+          this.#browser = held.current = current;
+          if (!await deliver(
+            english ? "I’m waiting for you to take over the browser. Open this link within 10 minutes. Send /browser stop here to end it." : "ฉันรอให้คุณช่วยใช้งานเบราว์เซอร์ เปิดลิงก์นี้ภายใน 10 นาที หากต้องการหยุด ให้ส่ง /browser stop ในแชตนี้",
+            `${origin}/browser/${this.ctx.id}#${invitation}`,
+          )) await this.#endBrowser(current);
+        },
+        ended: async (timedOut) => {
+          const current = held.current;
+          if (current) {
+            current.session.close();
+            this.#clearDevBrowserLink();
+            if (timedOut && !current.session.opened) await deliver(
+              english ? "The browser link expired before it was opened." : "ลิงก์เข้าเบราว์เซอร์หมดอายุก่อนถูกเปิด",
+            );
+          }
+        },
+      });
+    } finally {
+      const current = held.current;
+      if (current !== null && this.#browser === current) {
+        current.session.close();
+        this.#browser = null;
+        this.#clearDevBrowserLink();
+      }
+    }
+  }
+
+  #clearDevBrowserLink(): void {
+    if (this.#devBrowserNotice?.url) this.#devBrowserNotice = undefined;
   }
 
   #commit(

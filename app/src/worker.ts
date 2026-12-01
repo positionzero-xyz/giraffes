@@ -10,6 +10,8 @@ import type { KeysConfig } from "./access/access";
 import { EXPORT_PATH } from "./agent/export";
 import { attachmentResponse, downloadApproval, DownloadInput, FILE_HEADERS, readAttachmentToken } from "./agent/attachment";
 import downloadPage from "./agent/download.html";
+import browserPage from "./agent/browser.html";
+import { BROWSER_HEADERS, BROWSER_PATH, browserCommand, browserOrigin, browserViewer } from "./agent/browser-takeover";
 import { withoutSecrets } from "./agent/inbound";
 import { boundedRequestBody } from "./body";
 import { PROVIDER_IDS, PROVIDERS } from "./model/providers";
@@ -72,11 +74,16 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
     if (received.kind === "rejected") return new Response(null, { status: received.status });
     const queued = await Promise.all(received.envelopes.map((e) => {
       const agent = agentStub(env, e.agent);
+      const browser = e.event.kind === "message" ? browserCommand(e.event.text) : null;
+      if (browser && e.event.kind === "message") return e.event.edited ? "stale" : agent.browserCommand(e.agent, browser);
       const approval = channel === "line" && e.event.kind === "message" ? downloadApproval(e.event.text) : null;
       return approval ? agent.approveAttachment(approval.id, approval.nonce) : agent.enqueue(withoutSecrets(e));
     }));
     return queued.includes("unavailable") ? new Response(null, { status: 503 }) : new Response("ok");
   }
+
+  const browser = BROWSER_PATH.exec(url.pathname);
+  if (browser) return browserRequest(req, url, env, config, browser[1]);
 
   if (url.pathname === "/file" || url.pathname.startsWith("/file/image/")) {
     return fileRequest(req, url, env, config.removalSecret);
@@ -130,6 +137,33 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
   if (config.devMode && req.method === "POST" && url.pathname === "/dev/readmit") return readmit(req, env);
   if (config.devMode && req.method === "POST" && url.pathname === "/dev/fire") return fire(req, env);
   return new Response("not found", { status: 404 });
+}
+
+async function browserRequest(req: Request, url: URL, env: Env, config: Config, owner: string): Promise<Response> {
+  const origin = browserOrigin(config.publicUrl, config.devMode);
+  const missing = () => new Response(null, { status: 404, headers: BROWSER_HEADERS });
+  if (origin !== url.origin) return missing();
+  if (req.method === "GET") {
+    return new Response(browserPage, {
+      headers: {
+        ...BROWSER_HEADERS,
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+      },
+    });
+  }
+  if (req.method !== "POST" || req.headers.get("origin") !== origin || req.headers.get("content-type") !== "application/json") return missing();
+  const bytes = await boundedRequestBody(req, 4096);
+  if (!bytes) return new Response(null, { status: 413, headers: BROWSER_HEADERS });
+  let body: unknown;
+  let id: DurableObjectId;
+  try {
+    body = JSON.parse(new TextDecoder().decode(bytes));
+    id = env.AGENT.idFromString(owner);
+  } catch {
+    return missing();
+  }
+  return env.AGENT.get(id).browserView(body, browserViewer(req.headers.get("cookie") ?? ""), url.pathname, url.protocol === "https:");
 }
 
 async function fileRequest(req: Request, url: URL, env: Env, secret: string | null): Promise<Response> {

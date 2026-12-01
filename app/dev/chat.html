@@ -37,7 +37,7 @@
   <aside>
     <h2>Pending wake-ups</h2><div id="wakeups"></div>
     <h2>Memory notes</h2><div id="notes"></div>
-    <h2>Deliveries</h2><div id="outbox"></div>
+    <h2>Deliveries</h2><div id="browser-notice"></div><div id="outbox"></div>
   </aside>
 </main>
 <form id="send">
@@ -65,6 +65,18 @@
       row.append(t.text, el("time", "", time(t.at)));
       return row;
     }));
+    const browser = $("browser-notice");
+    browser.replaceChildren();
+    if (s.browserNotice) {
+      browser.textContent = s.browserNotice.text;
+      if (s.browserNotice.url) {
+        const link = el("a", "row", "Open browser");
+        link.href = s.browserNotice.url;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        browser.append(link);
+      }
+    }
     $("outbox").replaceChildren(...s.outbox.slice().reverse().map((o) => {
       const row = el("div", "row", o.texts.join("\n"));
       row.append(el("div", "tag", [o.intent, o.status, o.via].filter(Boolean).join(" · ")));

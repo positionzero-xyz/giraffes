@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { readSendFile, type SendFile } from "./send-file.ts";
 import { diagnostic } from "./diagnostics.ts";
 import { publicUrl, type WebPolicy } from "./web.ts";
+import type { BoxTakeover } from "./takeover.ts";
+import { TAKEOVER_ID, TAKEOVER_MS } from "./takeover-wire.ts";
 
 export type Cli = readonly [string, ...string[]];
 
@@ -76,12 +78,23 @@ function runClaude(
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv,
   cwd?: string,
+  takeover?: BoxTakeover,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve({ code: null, stdout: "", stderr: "abandoned" });
     const proc = spawnClaude(cli, args, env, cwd);
     const kill = () => stopClaude(proc);
-    const timer = setTimeout(kill, timeoutMs);
+    let remaining = timeoutMs;
+    let started = Date.now();
+    let timer = setTimeout(kill, remaining);
+    if (takeover) takeover.setWaiting = (waiting) => {
+      clearTimeout(timer);
+      if (waiting) remaining -= Date.now() - started;
+      else {
+        started = Date.now();
+        timer = setTimeout(kill, remaining);
+      }
+    };
     signal?.addEventListener("abort", kill, { once: true });
     let stdout = "";
     let stderr = "";
@@ -89,6 +102,7 @@ function runClaude(
     proc.stderr.setEncoding("utf8").on("data", (c: string) => (stderr += c));
     proc.on("error", (err) => (stderr += String(err)));
     proc.on("close", (code) => {
+      if (takeover) takeover.setWaiting = () => {};
       clearTimeout(timer);
       signal?.removeEventListener("abort", kill);
       resolve({ code, stdout, stderr });
@@ -198,6 +212,7 @@ export type AgentRequest = {
   readonly tools: readonly AgentTool[];
   readonly at: At;
   readonly web?: WebPolicy;
+  readonly takeoverId?: string;
   /** True for a one-off turn whose session nothing may resume. */
   readonly ephemeral?: boolean;
   /** Photos and PDFs for this turn. They go to the CLI on stdin only, and so live on only in the session transcript. */
@@ -286,6 +301,9 @@ const DEEP_PROMPT = [
 ].join("\n");
 const BROWSER_PREFIX = "mcp__browser__";
 const BROWSER_MCP = fileURLToPath(new URL("../node_modules/@playwright/mcp/cli.js", import.meta.url).href);
+const TAKEOVER_MCP = fileURLToPath(new URL("./browser-mcp.mjs", import.meta.url).href);
+const TAKEOVER_TOOL = `${BROWSER_PREFIX}browser_takeover`;
+const TAKEOVER_SOCKET = "/tmp/giraffe-takeover/browser.sock";
 const BROWSER_BIN = "/usr/local/bin/chrome-headless-shell";
 const BROWSER_NAVIGATE = `${BROWSER_PREFIX}browser_navigate`;
 // Reading and clicking only. Navigation goes through the web hook; tools that run code, read local files or open tabs are left out.
@@ -383,7 +401,9 @@ export function readAgentRequest(body: unknown, once = false, withFiles = false)
     if (!isObject(t) || typeof t.name !== "string" || !/^[a-z_]{1,40}$/.test(t.name) || typeof t.description !== "string" || !isObject(t.inputSchema)) return null;
     tools.push({ name: t.name, description: t.description, inputSchema: t.inputSchema });
   }
-  return { model, append, session, sessionOwner, turn, fresh, tools, at, ...(ephemeral ? { ephemeral: true } : {}), ...(files ? { files } : {}), ...(web && !ephemeral ? { web } : {}) };
+  const takeoverId = body.takeoverId;
+  if (takeoverId !== undefined && (ephemeral || !web || typeof takeoverId !== "string" || !TAKEOVER_ID.test(takeoverId))) return null;
+  return { model, append, session, sessionOwner, turn, fresh, tools, at, ...(ephemeral ? { ephemeral: true } : {}), ...(files ? { files } : {}), ...(web && !ephemeral ? { web } : {}), ...(takeoverId ? { takeoverId } : {}) };
 }
 
 function toolProblems(content: unknown): string[] {
@@ -510,12 +530,13 @@ const deepAgents = (tools: readonly string[]) => JSON.stringify({
   },
 });
 
-export function agentArgs(req: AgentRequest, toolsFile: string, session: { readonly id: string; readonly resume: boolean }, boxTools?: BoxTools): string[] {
+export function agentArgs(req: AgentRequest, toolsFile: string, session: { readonly id: string; readonly resume: boolean }, boxTools?: BoxTools, takeover?: BoxTakeover): string[] {
   const tools = toolsFor(req, boxTools);
   const webTools = req.web && !req.ephemeral ? WEB_TOOLS : [];
   const browser = tools && webTools.length > 0 ? tools : undefined;
   const builtinTools = [...(tools ? WORK_TOOLS : []), ...webTools];
-  const deepTools = [...builtinTools, ...(browser ? [BROWSER_NAVIGATE, ...BROWSER_TOOLS] : [])];
+  const browserTools = [...BROWSER_TOOLS, ...(takeover ? [TAKEOVER_TOOL] : [])];
+  const deepTools = [...builtinTools, ...(browser ? [BROWSER_NAVIGATE, ...browserTools] : [])];
   const mainTools = [...builtinTools, ...(tools ? [SUBAGENT_TOOL] : [])];
   const mcp = {
     mcpServers: {
@@ -525,7 +546,14 @@ export function agentArgs(req: AgentRequest, toolsFile: string, session: { reado
           type: "stdio",
           command: "bwrap",
           // Page snapshots saved to the workspace would let a later turn read page text without a browser call.
-          args: [...browserWall(browser), "--", process.execPath, BROWSER_MCP, "--headless", "--isolated", "--browser", "chromium", "--executable-path", BROWSER_BIN, "--output-dir", "/tmp"],
+          args: [
+            ...browserWall(browser),
+            ...(takeover ? ["--ro-bind", dirname(takeover.socket), dirname(TAKEOVER_SOCKET)] : []),
+            "--", process.execPath,
+            ...(takeover
+              ? [TAKEOVER_MCP, TAKEOVER_SOCKET, BROWSER_BIN]
+              : [BROWSER_MCP, "--headless", "--isolated", "--browser", "chromium", "--executable-path", BROWSER_BIN, "--output-dir", "/tmp"]),
+          ],
         },
       } : {}),
     },
@@ -550,7 +578,7 @@ export function agentArgs(req: AgentRequest, toolsFile: string, session: { reado
     "--settings", JSON.stringify({ includeGitInstructions: false, hooks, ...(tools ? toolSettings(tools) : {}) }),
     "--mcp-config", JSON.stringify(mcp),
     // Web tools and browser navigation need an explicit allow decision from PreToolUse.
-    "--allowedTools", [...agentTools(req, tools).map((t) => `${TOOL_PREFIX}${t.name}`), ...(browser ? BROWSER_TOOLS : []), ...(tools ? [SUBAGENT_TOOL] : [])].join(","),
+    "--allowedTools", [...agentTools(req, tools).map((t) => `${TOOL_PREFIX}${t.name}`), ...(browser ? browserTools : []), ...(tools ? [SUBAGENT_TOOL] : [])].join(","),
     ...(browser ? ["--disallowedTools", BROWSER_HIDDEN.join(",")] : []),
     ...(hooked.length > 0 || tools ? ["--permission-mode", "dontAsk"] : []),
     // Claude Code's own hardening: file tools stay in the working folder, bypassPermissions is refused, no session inbox.
@@ -568,7 +596,7 @@ const agentEnv = (web: WebPolicy | undefined): NodeJS.ProcessEnv => ({ ...proces
  * One turn of the person's own Claude Code session. The box can look things up on the web.
  * Giraffe's tools answer "noted" and the Worker applies their calls.
  */
-export async function agentTurn(cli: Cli, req: AgentRequest, signal: AbortSignal | undefined, configDir: string, boxTools?: BoxTools): Promise<AgentReply> {
+export async function agentTurn(cli: Cli, req: AgentRequest, signal: AbortSignal | undefined, configDir: string, boxTools?: BoxTools, takeover?: BoxTakeover): Promise<AgentReply> {
   const toolsFile = join(mkdtempSync(join(tmpdir(), "giraffe-tools-")), "tools.json");
   const tools = toolsFor(req, boxTools);
   writeFileSync(toolsFile, JSON.stringify(agentTools(req, tools)));
@@ -583,19 +611,21 @@ export async function agentTurn(cli: Cli, req: AgentRequest, signal: AbortSignal
     const sections = [
       ...(req.web ? [`## Web lookup\n${WEB_INSTRUCTIONS}`] : []),
       ...(tools ? [`## Workspace\n${TOOLS_INSTRUCTIONS(tools.workspace, req.web !== undefined)}`] : []),
+      ...(takeover ? ["If a public page needs the person to interact, have deep call browser_takeover on the open page and wait for control to return."] : []),
     ];
     const text = [...sections, turn].join("\n\n");
     return req.files ? [...req.files.map((f) => ({ type: f.type, source: { type: "base64", media_type: f.media_type, data: f.data } })), { type: "text", text }] : text;
   };
   const input = () => `${JSON.stringify({ type: "user", message: { role: "user", content: content(session.resume ? req.turn : (req.fresh ?? req.turn)) } })}\n`;
   const env = agentEnv(req.web);
+  if (takeover) env.MCP_TOOL_TIMEOUT = String(TAKEOVER_MS + 10_000);
   const cwd = tools?.workspace;
-  let run = await runClaude(cli, agentArgs(req, toolsFile, session, tools), input(), TURN_TIMEOUT_MS, signal, env, cwd);
+  let run = await runClaude(cli, agentArgs(req, toolsFile, session, tools, takeover), input(), TURN_TIMEOUT_MS, signal, env, cwd, takeover);
   if (session.resume && /No conversation found with session ID/.test(run.stdout + run.stderr)) {
     diagnostic({ code: "session_missing" });
     replaced = session.id;
     session = startNew();
-    run = await runClaude(cli, agentArgs(req, toolsFile, session, tools), input(), TURN_TIMEOUT_MS, signal, env, cwd);
+    run = await runClaude(cli, agentArgs(req, toolsFile, session, tools, takeover), input(), TURN_TIMEOUT_MS, signal, env, cwd, takeover);
   }
   rmSync(dirname(toolsFile), { recursive: true, force: true });
   const events = run.stdout.split("\n").map(parseJson).filter(isObject);

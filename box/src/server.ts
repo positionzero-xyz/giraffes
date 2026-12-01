@@ -7,6 +7,8 @@ import { agentTurn, authStatus, cliVersion, deleteSessionTranscripts, parseTurn,
 import { diagnostic, errorCode } from "./diagnostics.ts";
 import { leftovers, loadOrCreateState, saveState, sessionFileFor, sweep, writeDurably, type PersonFiles } from "./erase.ts";
 import { readJson, readSigninJson, sendJson } from "./http.ts";
+import { BoxTakeover } from "./takeover.ts";
+import { isRecord, takeoverOperation } from "./takeover-wire.ts";
 
 export type BoxOptions = {
   readonly token: string;
@@ -60,6 +62,7 @@ function signinUrl(output: string): string | undefined {
 
 export function createBox({ token, cli, sessionFile, home, configDir, scratchDirs, stateFile, requireEpoch = false, tools = false, now = Date.now }: BoxOptions): Server {
   let login: Login | null = null;
+  let takeover: { readonly id: string; readonly room: BoxTakeover } | null = null;
   const usedTickets = new Map<string, number>();
   let turns: Promise<unknown> = Promise.resolve();
   const unrecordedSessions = new Map<string, string>();
@@ -220,6 +223,11 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
     res.on("close", () => {
       if (!res.writableFinished) abandoned.abort();
     });
+    const stream = (event: unknown) => {
+      if (res.destroyed) return;
+      if (!res.headersSent) res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+      res.write(JSON.stringify(event) + "\n");
+    };
     const reply = await turnAt(parsed.at, arrivedAfter, abandoned, async () => {
       const owner = parsed.sessionOwner;
       const ownerKey = owner ?? "";
@@ -229,7 +237,26 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
       // cannot make an old transcript eligible, even if the CLI left it on disk.
       const eligible = resumableSessions.get(ownerKey);
       resumableSessions.delete(ownerKey);
-      const result = await agentTurn(cli, { ...parsed, session: eligible === parsed.session ? eligible : null }, abandoned.signal, configDir, boxTools);
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
+      const room = boxTools && parsed.takeoverId ? new BoxTakeover(
+        () => {
+          stream({ type: "takeover", event: "offer" });
+          heartbeat = setInterval(() => stream({ type: "ping" }), 15_000);
+        },
+        (reason) => stream({ type: "takeover", event: "ended", reason }),
+      ) : undefined;
+      const run = (control?: BoxTakeover) =>
+        agentTurn(cli, { ...parsed, session: eligible === parsed.session ? eligible : null }, abandoned.signal, configDir, boxTools, control);
+      let result;
+      try {
+        const ready = room && await room.listen().then(() => room, () => undefined);
+        if (ready && parsed.takeoverId) takeover = { id: parsed.takeoverId, room: ready };
+        result = await run(ready);
+      } finally {
+        if (heartbeat) clearInterval(heartbeat);
+        takeover = null;
+        room?.close();
+      }
       if (result.status === 200 && result.body.webOutcome === undefined) {
         const { id } = result.body.session;
         const written = writeLegacySession(owner, id);
@@ -242,7 +269,30 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
       }
       return result;
     });
-    sendJson(res, reply.status, reply.body);
+    if (res.headersSent) {
+      stream({ type: "result", status: reply.status, body: reply.body });
+      res.end();
+    } else if (!res.destroyed) {
+      sendJson(res, reply.status, reply.body);
+    }
+  }
+
+  async function controlBrowser(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await readSigninJson(req);
+    if (body.kind !== "json" || !isRecord(body.body)) return sendJson(res, 400, { error: "bad_request" });
+    const op = takeoverOperation(body.body);
+    if (!op) return sendJson(res, 400, { error: "bad_request" });
+    const current = takeover;
+    if (!current || current.id !== body.body.id || state.erasing || state.retired) return sendJson(res, 404, { error: "not_found" });
+    const result = await current.room.operate(op);
+    if (takeover !== current && op.kind !== "end") return sendJson(res, 404, { error: "not_found" });
+    if (Buffer.isBuffer(result) && op.kind === "frame") {
+      res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" }).end(result);
+    } else if (result === true && op.kind !== "frame") {
+      res.writeHead(204).end();
+    } else {
+      sendJson(res, 409, { error: "unavailable" });
+    }
   }
 
   async function erase(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -341,6 +391,7 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
     ["POST /agent/once", withBearer((req, res) => agent(req, res, true))],
     ["POST /agent/files", withBearer((req, res) => agent(req, res, false, true))],
     ["POST /erase", withBearer(erase)],
+    ["POST /takeover", withBearer(controlBrowser)],
     ["GET /signin", (_, res) => void res.writeHead(200, PAGE_HEADERS).end(PAGE)],
     ["POST /signin/start", withTicket((ticket, _, res) => signinStart(ticket, res))],
     ["POST /signin/code", withTicket((ticket, fields, res) => signinCode(ticket, fields.code, res))],

@@ -60,6 +60,7 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
   const usedTickets = new Map<string, number>();
   let turns: Promise<unknown> = Promise.resolve();
   const unrecordedSessions = new Map<string, string>();
+  const resumableSessions = new Map<string, string>();
   let version: string | null = null;
   const files: PersonFiles = { home, configDir, scratchDirs, sessionFile, stateFile };
   let state = loadOrCreateState(stateFile);
@@ -120,6 +121,7 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
         saveState(stateFile, done);
         state = done;
         unrecordedSessions.clear();
+        resumableSessions.clear();
         return true;
       } catch (err) {
         console.error(`erase failed: ${errorCode(err)}`);
@@ -217,9 +219,14 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
     const reply = await turnAt(parsed.at, arrivedAfter, abandoned, async () => {
       const owner = parsed.sessionOwner;
       const ownerKey = owner ?? "";
-      const before = parsed.ephemeral === true ? null : legacySession(owner);
-      const result = await agentTurn(cli, parsed, abandoned.signal, configDir);
-      if (result.status === 200 && parsed.ephemeral !== true) {
+      if (parsed.ephemeral === true) return agentTurn(cli, parsed, abandoned.signal, configDir);
+      const before = legacySession(owner);
+      // Only a completed clean turn in this process can authorize a resume. A failed run or a restart
+      // cannot make an old transcript eligible, even if the CLI left it on disk.
+      const eligible = resumableSessions.get(ownerKey);
+      resumableSessions.delete(ownerKey);
+      const result = await agentTurn(cli, { ...parsed, session: eligible === parsed.session ? eligible : null }, abandoned.signal, configDir);
+      if (result.status === 200 && result.body.webOutcome === undefined) {
         const { id } = result.body.session;
         const written = writeLegacySession(owner, id);
         const replaced = [before, unrecordedSessions.get(ownerKey) ?? null].filter((prior): prior is string => prior !== null && prior !== id);
@@ -227,6 +234,7 @@ export function createBox({ token, cli, sessionFile, home, configDir, scratchDir
         if (!written && !deleted) return { status: 502, body: { error: "claude_failed" } };
         if (written) unrecordedSessions.delete(ownerKey);
         else unrecordedSessions.set(ownerKey, id);
+        resumableSessions.set(ownerKey, id);
       }
       return result;
     });

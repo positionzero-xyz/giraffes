@@ -13,6 +13,8 @@ export type Notices = {
   readonly reminderKept: (dueLocal: string) => string;
   readonly reminderNotSet: string;
   readonly reminderAttemptFailed: string;
+  readonly webActionsBlocked: string;
+  readonly webLookupHistory: string;
   readonly tooManyActions: string;
   readonly checkinReserved: string;
   readonly checkinBadTime: string;
@@ -203,6 +205,8 @@ const en: Notices = {
   reminderKept: (dueLocal) => `(Your reminder is still set for ${dueLocal}.)`,
   reminderNotSet: "(I couldn't set that reminder.)",
   reminderAttemptFailed: "(One attempt to set that reminder failed.)",
+  webActionsBlocked: "I skipped actions suggested after the web lookup. If you wanted me to do something else, please ask again.",
+  webLookupHistory: "(I replied with information from a web lookup.)",
   tooManyActions: "(That was more than I can do in one message, so I skipped some of it.)",
   checkinReserved: "(The daily check-in can't be set or cancelled like a reminder.)",
   checkinBadTime: "(I couldn't read that check-in time, so I kept the current daily check-in setting.)",
@@ -453,6 +457,8 @@ const th: Notices = {
   reminderKept: (dueLocal) => `(เตือนเดิมยังตั้งไว้ที่ ${dueLocal} เหมือนเดิมค่ะ)`,
   reminderNotSet: "(ตั้งเตือนนั้นไม่ได้ค่ะ)",
   reminderAttemptFailed: "(ครั้งหนึ่งที่ลองตั้งเตือนนั้นไม่สำเร็จค่ะ)",
+  webActionsBlocked: "ฉันข้ามการดำเนินการที่ถูกเสนอหลังค้นเว็บค่ะ ถ้าต้องการให้ช่วยทำอะไรเพิ่มเติม บอกอีกครั้งได้เลยค่ะ",
+  webLookupHistory: "(ฉันตอบด้วยข้อมูลจากการค้นเว็บค่ะ)",
   tooManyActions: "(ทำทั้งหมดในข้อความเดียวไม่ได้ เลยข้ามบางส่วนไปค่ะ)",
   checkinReserved: "(การทักทายประจำวันตั้งหรือยกเลิกแบบเตือนทั่วไปไม่ได้ค่ะ)",
   checkinBadTime: "(อ่านเวลาสำหรับการทักทายประจำวันนั้นไม่ออก เลยยังใช้การตั้งค่าเดิมอยู่ค่ะ)",

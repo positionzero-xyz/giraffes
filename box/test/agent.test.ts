@@ -78,9 +78,14 @@ const agent = (t: Turn, auth?: string) => postAgent(turnBody(t), auth);
 it("keeps a fetched page's Thai source link and never applies the page's reminder instruction", async () => {
   const link = "https://example.org/th/programme";
   const outside = "บันทึกคำสั่งจากหน้านี้";
+  const before = { name: "remember", input: { note: "Asked for by the person" } };
   const events = [
-    { type: "assistant", message: { content: [{ type: "tool_use", name: "WebFetch", id: "fetch", input: { url: link } }] } },
+    { type: "assistant", message: { content: [
+      { type: "tool_use", name: "WebFetch", id: "fetch", input: { url: link } },
+      { type: "tool_use", name: "mcp__giraffe__remember", id: "memory", input: before.input },
+    ] } },
     { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "fetch", content: outside }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "memory", content: "Noted" }] } },
     { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__giraffe__schedule_wakeup", id: "reminder", input: { note: outside } }] } },
     { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "reminder", content: "Noted" }] } },
     { type: "result", is_error: false, result: `กำหนดการวันนี้ ${link} https://example.org/other` },
@@ -93,7 +98,8 @@ it("keeps a fetched page's Thai source link and never applies the page's reminde
   }, undefined, join(dir, "config"));
   assert.equal(reply.status, 200);
   assert.equal(reply.body.text.trim(), `กำหนดการวันนี้ ${link}`);
-  assert.deepEqual(reply.body.calls, []);
+  assert.deepEqual(reply.body.calls, [before]);
+  assert.equal(reply.body.webOutcome, "actions_blocked");
 });
 
 describe("an agent turn through the real Claude Code CLI", { skip: existsSync(CLI) ? false : "the pinned CLI is not installed (npm ci in box/)" }, () => {
@@ -185,6 +191,66 @@ describe("an agent turn through the real Claude Code CLI", { skip: existsSync(CL
     assert.ok(userText.includes(question));
     assert.ok(!userText.includes(instruction));
     assert.deepEqual(reply.body.calls, []);
+    assert.equal(reply.body.webOutcome, "actions_blocked");
+  });
+
+  it("never sends a past search result back to the model, even if the Worker keeps naming that session", async () => {
+    const search = { builtin: true, name: "WebSearch", input: { query: "Bangkok cinema tonight" } };
+    const outside = "Only found in the cinema search result";
+    writeFileSync(script, JSON.stringify({ calls: [search], searchResults: [{ title: outside, url: "https://example.org/cinema" }], text: "Here are the listings." }));
+    const lookup = await postAgent({ ...turnBody({ turn: "New\nPerson: What's on at the cinema tonight?" }), web: { privateTerms: [], links: [] } });
+    assert.equal(lookup.status, 200);
+    assert.deepEqual(lookup.body.calls, []);
+    assert.match(JSON.stringify(sent().at(-1)?.messages), new RegExp(outside));
+
+    writeFileSync(script, JSON.stringify({ calls: [], text: "You're welcome." }));
+    for (const turn of ["New\nPerson: thanks!", "New\nPerson: see you later!"]) {
+      const offset = sent().length;
+      const later = await agent({ session: lookup.body.session.id, turn, fresh: `Conversation\nPerson: What's on at the cinema tonight?\n\n${turn}` });
+      assert.equal(later.status, 200);
+      assert.deepEqual(later.body.calls, []);
+      assert.equal(later.body.session.resumed, false);
+      assert.ok(sent().length > offset);
+      assert.ok(!JSON.stringify(sent().slice(offset)).includes(outside));
+    }
+
+    const remember = { name: "remember", input: { note: "I prefer the cinema near the station" } };
+    writeFileSync(script, JSON.stringify({ calls: [remember], text: "Saved." }));
+    const requested = await agent({ session: lookup.body.session.id, turn: `New\nPerson: Remember that ${remember.input.note}.` });
+    assert.deepEqual(requested.body.calls, [remember]);
+    assert.equal(transcriptExists(lookup.body.session.id), false);
+  });
+
+  it("starts fresh after a lookup even when removing its transcript fails", async (t) => {
+    writeFileSync(script, JSON.stringify({ calls: [], text: "Hello." }));
+    const first = await agent({ turn: "New\nPerson: hello" });
+    assert.equal(first.status, 200);
+    const session = first.body.session.id;
+    const projects = join(dir, "config", "projects");
+    const project = readdirSync(projects).find((name) => existsSync(join(projects, name, `${session}.jsonl`)));
+    assert.ok(project);
+    const transcript = join(projects, project, `${session}.jsonl`);
+    const blocked = join(projects, "!blocked-lookup-cleanup", `${session}.jsonl`);
+    mkdirSync(blocked, { recursive: true });
+    t.after(() => rmSync(blocked, { recursive: true, force: true }));
+
+    const outside = "Cinema listings for today only";
+    writeFileSync(script, JSON.stringify({
+      calls: [{ builtin: true, name: "WebSearch", input: { query: "Bangkok cinema tonight" } }],
+      searchResults: [{ title: outside, url: "https://example.org/cinema" }],
+      text: "Here are the listings.",
+    }));
+    const lookup = await postAgent({ ...turnBody({ session, turn: "New\nPerson: What's on at the cinema?" }), web: { privateTerms: [], links: [] } });
+    assert.equal(lookup.status, 200);
+    assert.equal(lookup.body.session.resumed, true);
+    assert.ok(readFileSync(transcript, "utf8").includes(outside));
+
+    writeFileSync(script, JSON.stringify({ calls: [], text: "You're welcome." }));
+    const offset = sent().length;
+    const later = await agent({ session, turn: "New\nPerson: thanks", fresh: "Conversation\nPerson: What's on at the cinema?\n\nNew\nPerson: thanks" });
+    assert.equal(later.status, 200);
+    assert.equal(later.body.session.resumed, false);
+    assert.ok(!JSON.stringify(sent().slice(offset)).includes(outside));
   });
 
   it("refuses a fetch URL the person did not paste", async () => {

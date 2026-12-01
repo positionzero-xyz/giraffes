@@ -334,6 +334,18 @@ describe("an agent turn through the real Claude Code CLI", { skip: existsSync(CL
     assert.deepEqual(r.body.calls, [{ name: "remember", input: { note: "Prefers morning reminders." } }]);
   });
 
+  it("refuses a repeat written as words when the schema nests a word-or-number choice inside an optional field", async () => {
+    const nested = { ...SCHEDULE, inputSchema: { ...SCHEDULE.inputSchema, properties: { ...SCHEDULE.inputSchema.properties, repeat: { anyOf: [{ anyOf: [{ type: "string", enum: ["daily", "weekdays", "weekly", "monthly"] }, { type: "integer" }] }, { type: "null" }] } } } };
+    const base = { key: "plants", at: "2026-11-20T09:00", note: "Water the plants", asked: true, task: "" };
+    const bad = { ...base, repeat: "every 3 days" };
+    const good = { ...base, repeat: 3 };
+    writeFileSync(script, JSON.stringify({ calls: [{ name: "schedule_wakeup", input: bad }, { name: "schedule_wakeup", input: good }], text: "Every 3 days." }));
+    const r = await postAgent({ ...turnBody({ turn: "New\nPerson: remind me to water the plants every 3 days" }), tools: [nested] });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.refusedCalls, [{ name: "schedule_wakeup", input: bad, problems: ["repeat has the wrong type or value"] }]);
+    assert.deepEqual(r.body.calls, [{ name: "schedule_wakeup", input: good }]);
+  });
+
   it("refuses a bad task ref so the model can fix it in the same turn", async () => {
     const input = { op: "open", ref: "Bad ref", kind: "other", title: "Book a train", plan: "" };
     const corrected = { ...input, ref: "book-train" };

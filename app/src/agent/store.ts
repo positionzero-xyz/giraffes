@@ -262,6 +262,11 @@ export const MESSAGE_WAIT_CEILING_MS = 6_000;
 type WaitingPlainMessage = { readonly receivedAt: EpochMs; readonly readyAt: EpochMs };
 export type PlainMessageStart = { readonly kind: "start" } | { readonly kind: "wait"; readonly at: EpochMs };
 
+function plainMessageEvent(event: AgentEvent): boolean {
+  return event.kind === "message" && (event.text !== "" || event.media !== undefined) && event.unreadable === undefined &&
+    commandOf(event) === null && !event.text.trimStart().startsWith("/");
+}
+
 export type UndoResult =
   | { readonly kind: "none" }
   | { readonly kind: "done"; readonly cancelled: number; readonly restored: number; readonly notes: number };
@@ -845,6 +850,20 @@ export class AgentStore {
     });
   }
 
+  claimUnstartedPlainMessages(): Batch | null {
+    return this.tx(() => {
+      const rows = this.sql
+        .exec<QueuedInboxCols>(
+          `SELECT seq, event_key, kind, payload, attempts, received_at, ready_at, catch_up FROM inbox
+           WHERE status = 'pending' AND kind = 'message' AND attempts = 0 ORDER BY seq`,
+        )
+        .toArray()
+        .filter((r) => plainMessageEvent(fromJson<AgentEvent>(r.payload)));
+      if (rows.length === 0) return null;
+      return this.claimRows(rows, false);
+    });
+  }
+
   private nextBatch(now: EpochMs, catchUpBudget: string | null): Batch | null {
     this.expireCatchUp("pending", now);
     const plan = this.planBatchRows(now, catchUpBudget);
@@ -881,8 +900,7 @@ export class AgentStore {
       const event = fromJson<AgentEvent>(r.payload);
       if (event.kind === "reaction") return true;
       // Something no lane reads is answered alone, by code.
-      return event.kind === "message" && (event.text !== "" || event.media !== undefined) && event.unreadable === undefined &&
-        commandOf(event) === null && !event.text.trimStart().startsWith("/");
+      return plainMessageEvent(event);
     };
     if (head.ready_at > now) return { kind: "wait", at: head.ready_at };
     if (!joins(head)) return { kind: "claim", rows: [head], catchUp: false };

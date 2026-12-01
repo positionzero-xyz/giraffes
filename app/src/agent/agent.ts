@@ -410,7 +410,7 @@ export class Agent extends DurableObject<Env> {
   async #stopCommand(key: EventKey): Promise<void> {
     const item = this.#store.claimEvent(key);
     if (!item) return;
-    const stopped = this.#stopRunningTurn();
+    const stopped = this.#stopRunningTurn() || (this.#runningTurn === null && this.#stopUnstartedPlainMessages());
     const a = this.#agent();
     const batch: Batch = { items: [item] };
     const view = this.#view(batch, a);
@@ -428,6 +428,15 @@ export class Agent extends DurableObject<Env> {
     const view = running.view ?? this.#view(running.batch, a);
     this.#commit(planWithoutModel(view, { kind: "stopped" }), view, a.key, { kind: "none" });
     running.abort.abort();
+    return true;
+  }
+
+  #stopUnstartedPlainMessages(): boolean {
+    const batch = this.#store.claimUnstartedPlainMessages();
+    if (!batch) return false;
+    const a = this.#agent();
+    const view = this.#view(batch, a);
+    this.#commit(planWithoutModel(view, { kind: "stopped" }), view, a.key, { kind: "none" });
     return true;
   }
 

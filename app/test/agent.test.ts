@@ -591,6 +591,46 @@ describe("reminders", () => {
 describe("stopping a turn", () => {
   const told = (c: DevChat, text: string) =>
     vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain(text), { timeout: 3000, interval: 10 });
+  const inboxRows = (c: DevChat) =>
+    runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_agent, state) =>
+      state.storage.sql.exec<{ event_key: string; status: string; outcome: string | null }>("SELECT event_key, status, outcome FROM inbox ORDER BY seq").toArray());
+
+  test("/stop inside the quiet window stops a waiting plain message before it starts", async () => {
+    const model = scripted([chat("Too late.")]);
+    const c = await devChat("stopquiet", { model, at: "2099-11-04T10:00" });
+    const start = c.clock.now();
+
+    await c.post("do not answer this", { id: "quiet-stop", advanceClock: false });
+    await c.settle();
+    expect(model.calls).toHaveLength(0);
+    c.clock.set(plusMs(start, 500));
+    await c.post("/stop", { id: "quiet-stop-command" });
+    await told(c, "Stopped.");
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Stopped."]);
+    expect(model.calls).toHaveLength(0);
+    expect(await inboxRows(c)).toEqual([
+      { event_key: "dev:quiet-stop", status: "done", outcome: "stopped" },
+      { event_key: "dev:quiet-stop-command", status: "done", outcome: "no_model" },
+    ]);
+  });
+
+  test("a message sent after /stop in the quiet window is still answered", async () => {
+    const model = scripted([chat("After stop.")]);
+    const c = await devChat("stopnext", { model, at: "2099-11-04T10:00" });
+
+    await c.post("do not answer this", { id: "quiet-stop-next", advanceClock: false });
+    await c.post("/stop", { id: "quiet-stop-next-command" });
+    await told(c, "Stopped.");
+    await c.settle();
+    await c.say("what did I ask next?", { id: "after-quiet-stop" });
+
+    expect(await c.received()).toEqual(["Stopped.", "After stop."]);
+    expect(model.calls).toHaveLength(1);
+    expect(model.calls[0].user).toContain("Person: what did I ask next?");
+    model.assertDone();
+  });
 
   test.each([
     { label: "at 0 ms", delays: [0] },

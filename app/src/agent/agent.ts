@@ -165,6 +165,15 @@ const BILLING_ALERT_REFUSED_MS = 300_000;
 const BILLING_ALERT_MAX_BACKOFF_MS = 3_600_000;
 const BILLING_ALERT_UNAVAILABLE_MS = 86_400_000;
 
+function withBoxFile(commit: TurnCommit, out: Pick<TurnOutput, "file" | "fileProblem" | "webOutcome">, language: Language): TurnCommit {
+  if (!commit.outbound || out.webOutcome === "actions_blocked") return commit;
+  if (out.file) return { ...commit, outbound: { ...commit.outbound, file: out.file } };
+  if (out.fileProblem === "too_large") {
+    return { ...commit, outbound: { ...commit.outbound, texts: [...commit.outbound.texts, NOTICES[language].fileTooLarge], spans: [...commit.outbound.spans, []] } };
+  }
+  return commit;
+}
+
 export type Clock = { now(): EpochMs };
 
 export type BoxDeps = {
@@ -1554,7 +1563,7 @@ export class Agent extends DurableObject<Env> {
         if (read) {
           const question = shown.batch.items.flatMap(({ event }) => event.kind === "message" && !event.edited ? [event.text] : []).join("\n");
           const mixed = served.value.tasks.length > 0 || served.value.actions.some((action) => !["read_connection", "send", "quiet", "dont_remember"].includes(action.type));
-          const result = await this.#readConnection({ reader, read, question, mixed, access, plan, claim, source: served.call, agent: a, view: shown });
+          const result = await this.#readConnection({ reader, read, question, mixed, access, plan, claim, source: served.call, agent: a, view: shown, file: (served.value as TurnOutput).file, fileProblem: (served.value as TurnOutput).fileProblem });
           return result === null ? { kind: "fenced" as const } : { kind: "connected" as const, ...result, trimmed: served.trimmed };
         }
       }
@@ -1609,12 +1618,13 @@ export class Agent extends DurableObject<Env> {
             const oldTime = old ? `\n${shown.language === "th" ? "เวลาเดิม" : "Original time"} ${old.join(" → ")}` : "";
             const text = shown.language === "th" ? `${preview}${oldTime}\n\nแตะยืนยันเพื่อดำเนินการ` : `${preview}${oldTime}\n\nTap Approve to go ahead.`;
             const commit = planWithoutModel(shown, { kind: "command", text, note: shown.language === "th" ? "ส่งรายการให้ตรวจสอบแล้วค่ะ" : "Asked for approval on an account action." });
-            return this.#commit(commit, shown, a.key, turnCall, null, [], null, { write: draft.write, approval: draft.approval });
+            return this.#commit(withBoxFile(commit, served.value as TurnOutput, shown.language), shown, a.key, turnCall, null, [], null, { write: draft.write, approval: draft.approval });
           }
-          return this.#commit(planWithoutModel(shown, {
+          const commit = planWithoutModel(shown, {
             kind: "command", text: shown.language === "th" ? "ตอนนี้ยังทำรายการนี้ไม่ได้ค่ะ" : "I couldn't prepare that action.",
             note: shown.language === "th" ? "ไม่ได้ทำรายการค่ะ" : "No account action was prepared.",
-          }), shown, a.key, turnCall);
+          });
+          return this.#commit(withBoxFile(commit, served.value as TurnOutput, shown.language), shown, a.key, turnCall);
         }
         const overflowingCorrections = new Set<number>();
         for (;;) {
@@ -1751,7 +1761,7 @@ export class Agent extends DurableObject<Env> {
 
   async #readConnection(input: {
     reader: ConnectionReader | undefined; read: ConnectionRead; question: string; mixed: boolean; background?: true; access: ModelAccess; plan: Plan;
-    claim: Claim; source: CallRecord; agent: AgentRow; view: TurnView;
+    claim: Claim; source: CallRecord; agent: AgentRow; view: TurnView; file?: TurnOutput["file"]; fileProblem?: TurnOutput["fileProblem"];
   }): Promise<{ commit: TurnCommit; withheld: TurnCommit; costMicro: MicroUsd; current: () => boolean } | null> {
     const { reader, read, question, access, plan, claim, source, agent, view } = input;
     if (!claim.live()) return null;
@@ -1772,11 +1782,15 @@ export class Agent extends DurableObject<Env> {
       }
     }
     if (!claim.live()) return null;
+    const attachment = {
+      ...(input.file ? { file: input.file } : {}),
+      ...(input.fileProblem ? { fileProblem: input.fileProblem } : {}),
+    };
     const actions: TurnOutput["actions"] = [text ? { type: "send", text } : { type: "quiet" }, { type: "dont_remember" }];
     if (input.mixed) actions.push({ type: "send", text: view.language === "th" ? "ถ้าต้องการให้ทำอย่างอื่นด้วย พิมพ์ขอแยกอีกข้อความนะคะ" : "Please ask separately for the other action." });
-    const commit = planTurn({ actions, tasks: [], about: "" }, view);
+    const commit = planTurn({ actions, tasks: [], about: "", ...attachment }, view);
     const fallback: TurnOutput["actions"] = [input.background ? { type: "quiet" } : { type: "send", text: unavailable }, { type: "dont_remember" }];
-    return { commit, withheld: planTurn({ actions: fallback, tasks: [], about: "" }, view), costMicro, current };
+    return { commit, withheld: planTurn({ actions: fallback, tasks: [], about: "", ...attachment }, view), costMicro, current };
   }
 
   /**
@@ -2911,11 +2925,11 @@ export class Agent extends DurableObject<Env> {
           return delivery.kind === "in_doubt" ? this.#store.rescheduleInDoubt(row.id, at) : this.#store.reschedule(row.id, at, "sending");
         }
         diagnostic("delivery_exhausted");
-        return this.#store.drop(row.id, "failed", after, unaskedLog("failed", day), "sending");
+        return this.#store.drop(row.id, "failed", after, unaskedLog("failed", day), "sending", delivery.file === true ? NOTICES[a.language].fileNotDelivered : undefined);
       }
       case "failed":
         diagnostic("delivery_failed");
-        return this.#store.drop(row.id, "failed", after, unaskedLog("failed", day), "sending");
+        return this.#store.drop(row.id, "failed", after, unaskedLog("failed", day), "sending", delivery.file === true ? NOTICES[a.language].fileNotDelivered : undefined);
       case "recipient_gone":
         return this.#store.recipientGone(row.id, after, [
           ...unaskedLog("dropped_blocked", day),

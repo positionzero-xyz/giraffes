@@ -2413,13 +2413,14 @@ export class AgentStore {
     this.sql.exec("UPDATE outbox SET status = 'pending', ready_at = ?, in_doubt = 1 WHERE id = ? AND status = 'sending'", readyAt, id);
   }
 
-  drop(id: OutboxId, reason: "budget" | "blocked" | "quota" | "failed" | "removed", now: EpochMs, logs: readonly LogRow[], expect: "pending" | "sending"): void {
+  drop(id: OutboxId, reason: "budget" | "blocked" | "quota" | "failed" | "removed", now: EpochMs, logs: readonly LogRow[], expect: "pending" | "sending", fileNotice?: string): void {
     this.tx(() => {
       const dropped = this.sql.exec("UPDATE outbox SET status = 'dropped', drop_reason = ?, closed_at = ? WHERE id = ? AND status = ?", reason, now, id, expect).rowsWritten;
       if (dropped === 0) return;
       this.sql.exec("DELETE FROM outbox_file WHERE outbox_id = ?", id);
       this.sql.exec(`${CLEAR_PRIVATE_OUTBOX} AND id = ?`, id);
       this.sql.exec("UPDATE outbox SET reply_token = NULL, reply_expires = NULL WHERE id = ? AND saved_item IS NOT NULL", id);
+      if (fileNotice !== undefined) this.insertMessage(eventKey.file(id), { texts: [fileNotice], note: fileNotice }, now, "answer");
       this.insertLogs(logs, now);
     });
   }

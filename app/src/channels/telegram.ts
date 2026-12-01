@@ -316,14 +316,15 @@ export function telegramChannel(secrets: { botToken: string; webhookSecret: stri
     form.set(photo ? "photo" : "document", new Blob([file.bytes], { type: file.mimeType }), file.fileName);
     if (!live()) return { kind: "fenced" };
     // Telegram has no upload retry key. A crash or timeout after this write leaves an ambiguous delivery.
-    if (progress?.startFile && !await progress.startFile()) return { kind: "failed", detail: "file upload already attempted or expired" };
+    if (progress?.startFile && !await progress.startFile()) return { kind: "failed", detail: "file upload already attempted or expired", file: true };
     try {
       const result = await postForm(photo ? "sendPhoto" : "sendDocument", form);
       if (result.status === 429) progress?.retryFile?.();
-      if (result.status >= 500) return { kind: "failed", detail: "file upload outcome unknown" };
-      return deliveryOf(result, 0);
+      if (result.status >= 500) return { kind: "failed", detail: "file upload outcome unknown", file: true };
+      const delivery = deliveryOf(result, 0);
+      return delivery.kind === "retry" || delivery.kind === "in_doubt" || delivery.kind === "failed" ? { ...delivery, file: true } : delivery;
     } catch {
-      return { kind: "failed", detail: "file upload outcome unknown" };
+      return { kind: "failed", detail: "file upload outcome unknown", file: true };
     }
   }
 

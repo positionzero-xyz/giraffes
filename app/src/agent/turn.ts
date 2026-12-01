@@ -1,4 +1,5 @@
-import { AttachmentWire } from "./attachment";
+import { Buffer } from "node:buffer";
+import { ATTACHMENT_BYTES, AttachmentWire } from "./attachment";
 import { z } from "zod";
 import {
   CHECKIN_KEY,
@@ -215,7 +216,13 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
 
 const AgentCall = z.object({ name: z.string(), input: z.record(z.string(), z.unknown()) });
 const RefusedCalls = z.array(AgentCall.extend({ problems: z.array(z.string()) })).optional();
-const AgentReply = z.object({ file: AttachmentWire.optional().catch(undefined), text: z.string(), calls: z.array(AgentCall), refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
+const AgentReply = z.object({ file: z.unknown().optional(), text: z.string(), calls: z.array(AgentCall), refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome });
+
+function oversizeAttachment(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null || !("data" in raw)) return false;
+  const data = raw.data;
+  return typeof data === "string" && data.length >= 4 && Buffer.byteLength(data, "base64") > ATTACHMENT_BYTES;
+}
 
 /** An agent session's reply as a turn output, for the same checks as any other; null when the box sent something else. */
 export function turnFromAgent(raw: unknown): unknown {
@@ -230,11 +237,13 @@ export function turnFromAgent(raw: unknown): unknown {
     if (task.success) tasks.push(task.data);
     else refusedCalls.push({ ...call, problems: task.error.issues.map((issue) => issue.message) });
   }
+  const file = AttachmentWire.safeParse(reply.data.file);
   return {
     actions: [...reply.data.calls.filter((c) => c.name !== TASK_TOOL && c.name !== SEND_FILE_TOOL).map((c) => ({ ...c.input, type: c.name })), text ? { type: "send", text } : { type: "quiet" }],
     refusedCalls,
     webOutcome: reply.data.webOutcome,
-    file: reply.data.file,
+    ...(file.success ? { file: file.data } : {}),
+    ...(!file.success && oversizeAttachment(reply.data.file) ? { fileProblem: "too_large" as const } : {}),
     tasks,
     about: tasks.at(-1)?.ref ?? "",
   };
@@ -260,7 +269,7 @@ export const TurnOutputSchema = z.object({
   about: z.string().describe('The ref of the open task your messages this turn are about, or "".'),
 });
 export const ConnectedTurnOutputSchema = TurnOutputSchema.extend({ actions: z.array(ActionSchema).describe(`At most ${TURN.maxActions} actions.`) });
-export const BoxTurnOutputSchema = ConnectedTurnOutputSchema.extend({ refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome, file: AttachmentWire.optional() });
+export const BoxTurnOutputSchema = ConnectedTurnOutputSchema.extend({ refusedCalls: RefusedCalls, webOutcome: BoxWebOutcome, file: AttachmentWire.optional(), fileProblem: z.literal("too_large").optional() });
 export type TurnOutput = z.infer<typeof BoxTurnOutputSchema>;
 
 export type InboxItem = {
@@ -774,6 +783,7 @@ export function planTurn(out: TurnOutput, given: TurnView, overflowingCorrection
   const notices = new Map<string, TrackedText>();
   const addNotice = (text: string) => notices.set(text, { text });
   if (webActionsBlocked) addNotice(t.webActionsBlocked);
+  if (out.fileProblem === "too_large") addNotice(t.fileTooLarge);
   const reject = (action: string, reason: ActionRejection, tellPerson: boolean) => {
     rejected.push({ action, reason });
     const notice = REJECTION_NOTICE[reason];

@@ -5,7 +5,7 @@ import { lineChannel } from "../src/channels/line";
 import { telegramChannel } from "../src/channels/telegram";
 import type { EpochMs, OutboxId } from "../src/domain";
 import worker from "../src/worker";
-import { chat, devChat, fakeBox } from "./testkit";
+import { chat, devChat, fakeBox, turn } from "./testkit";
 
 const AT = "2099-11-04T10:00";
 const LINE_OWNER = "U" + "a".repeat(32);
@@ -41,6 +41,78 @@ test("the box's chart appears after its text in the dev delivery record and the 
   await runInDurableObject(stub, (_agent, state) => {
     expect(state.storage.sql.exec("SELECT count(*) AS n FROM outbox_file").one().n).toBe(0);
   });
+});
+
+test("Telegram says when an upload fails for good and never sends the file twice", async () => {
+  const { c, file } = await account("telegram", "7001236");
+  const calls: { path: string; text?: string }[] = [];
+  let uploads = 0;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    const path = request.url.split("/").at(-1) ?? "";
+    if (path === "sendChatAction") return Response.json({});
+    if (path === "sendMessage") {
+      const body = await request.json() as { text?: string };
+      calls.push({ path, text: body.text });
+      return Response.json({ ok: true, result: { message_id: calls.length } });
+    }
+    if (path === "sendDocument") {
+      calls.push({ path });
+      uploads++;
+      if (uploads === 1) return Response.json({ parameters: { retry_after: 0 } }, { status: 429 });
+      return Response.json({ description: "Bad Request: file rejected" }, { status: 400 });
+    }
+    return Response.json({ ok: true, result: { message_id: 99 } });
+  });
+  try {
+    await file(csv);
+    expect(calls.map((call) => call.path)).toEqual(["sendMessage", "sendDocument", "sendDocument", "sendMessage"]);
+    expect(calls.map((call) => call.text).filter(Boolean)).toEqual([
+      "Here it is.",
+      "I couldn't send the file. The delivery failed.",
+    ]);
+    await c.advanceTo("2099-11-04T10:05");
+    expect(uploads).toBe(2);
+    expect((await c.snapshot()).outbox.at(-1)?.status).toBe("sent");
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("an oversize file from the box gets the size reason instead of disappearing", async () => {
+  const { c, file } = await account(undefined, "file-oversize");
+  const oversized = { ...csv, data: btoa("A".repeat(1_000_001)) };
+  await file(oversized);
+  expect((await c.snapshot()).outbox.at(-1)).toMatchObject({
+    status: "sent",
+    texts: ["Here it is.", "I couldn't send the file because it is over 1 MB."],
+  });
+  expect((await c.snapshot()).outbox.at(-1)?.attachment).toBeUndefined();
+});
+
+test("a box turn that reads mail and attaches a file delivers both", async () => {
+  const box = fakeBox({ signedIn: true, volume: "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b" });
+  const c = await devChat("file-read-connection", { channel: undefined, model: null, box: box.deps, at: AT });
+  await c.say("/claude");
+  expect((await c.snapshot()).box?.state).toBe("signed_in");
+  const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
+  await runInDurableObject(stub, (agent) => {
+    agent.withDeps({
+      channels: { line, telegram, dev: c.channel },
+      readConnection: async () => ({ kind: "evidence", text: "one unread message", current: () => true }),
+    });
+  });
+  box.replies.push(
+    {
+      kind: "reply",
+      step: turn({ actions: [{ type: "read_connection", operation: "mail_search", account: "", query: "unread" }] }),
+      file: csv,
+    },
+    { kind: "reply", step: { kind: "output", value: { text: "One unread message about the appointment." } } },
+  );
+  await c.say("Anything urgent in my inbox?");
+  expect(box.parses.filter((p) => p.agent === null)).toHaveLength(1);
+  expect((await c.snapshot()).outbox.at(-1)).toMatchObject({ status: "sent", attachment: "document" });
 });
 
 test.each([{ file: csv, method: "sendDocument", field: "document" }, { file: png, method: "sendPhoto", field: "photo" }])(
@@ -105,8 +177,8 @@ test("an interrupted Telegram upload cannot run again after outbox recovery", as
       state.storage.sql.exec("UPDATE outbox SET status = 'pending', in_doubt = 1 WHERE id = ? AND status = 'sending'", id);
     });
     await c.advanceTo("2099-11-04T10:02");
-    expect(seen).toEqual([]);
-    expect((await c.snapshot()).outbox.at(-1)?.status).toBe("dropped");
+    expect(seen).toEqual(["sendMessage"]);
+    expect((await c.snapshot()).outbox.find((row) => row.id === id)?.status).toBe("dropped");
   } finally {
     fetch.mockRestore();
   }

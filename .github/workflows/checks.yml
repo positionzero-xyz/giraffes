@@ -47,6 +47,8 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
+      - name: headless browser for the render tests
+        run: node node_modules/@playwright/mcp/cli.js install-browser --with-deps --only-shell chromium
       - name: box tests
         run: |
           set -o pipefail

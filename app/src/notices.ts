@@ -147,6 +147,8 @@ export type Notices = {
   readonly undoReport: (cancelled: number, restored: number, notes: number) => string;
   readonly undoNone: string;
   readonly retryNone: string;
+  readonly stopped: string;
+  readonly nothingRunning: string;
   readonly keyPage: KeyPageText;
 };
 
@@ -421,6 +423,8 @@ If you're 20 or older and agree to this use of your data, including sensitive de
   },
   undoNone: "There's nothing to undo.",
   retryNone: "There's no recent message to retry.",
+  stopped: "Stopped.",
+  nothingRunning: "Nothing is running.",
   keyPage: {
     title: "Connect your AI",
     intro: "Your key is encrypted and kept only for your assistant. Send /key remove in the chat to delete it at any time.",
@@ -676,6 +680,8 @@ ${link}`,
   },
   undoNone: "ไม่มีอะไรให้ยกเลิกค่ะ",
   retryNone: "ไม่มีข้อความล่าสุดที่จะลองใหม่ได้ค่ะ",
+  stopped: "หยุดแล้ว",
+  nothingRunning: "ไม่มีอะไรกำลังทำงานอยู่ค่ะ",
   keyPage: {
     title: "เชื่อมต่อ AI ของคุณ",
     intro: "key ของคุณจะถูกเข้ารหัสและเก็บไว้ใช้กับผู้ช่วยของคุณเท่านั้น ส่ง /key remove ในแชตเพื่อลบได้ทุกเมื่อค่ะ",

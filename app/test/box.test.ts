@@ -698,6 +698,47 @@ describe("a turn on the person's own Claude Code session", () => {
 
   const quietReply = (): BoxReplyStep => ({ kind: "reply", step: turn({ actions: [quiet()] }) });
 
+  test("/stop aborts a hanging box turn, sends no late reply, and the next message answers normally", async () => {
+    const { box, c } = await signedIn("stop-turn");
+    box.replies.push({ kind: "hang", step: chat("Too late.") }, { kind: "reply", step: chat("After stop.") });
+
+    await c.post("slow question");
+    await vi.waitFor(() => expect(box.parses).toHaveLength(1));
+    await c.post("/stop");
+
+    await vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain("Stopped."), { timeout: 3000, interval: 10 });
+    expect(box.aborts).toContain("/agent");
+
+    await c.post("next question");
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Stopped.", "After stop."]);
+    expect(c.channel.delivered.map((d) => d.text)).not.toContain("Too late.");
+    expect(c.logs("turn").map((r) => r.outcome)).toContain("stopped");
+  });
+
+  test("/stop with nothing running says so and sends nothing to the box", async () => {
+    const { box, c } = await signedIn("stop-idle");
+
+    await c.say("/stop");
+
+    expect(await c.received()).toEqual(["Nothing is running."]);
+    expect(box.parses).toEqual([]);
+  });
+
+  test("a stopped message is not offered to /retry", async () => {
+    const { box, c } = await signedIn("stop-no-retry");
+    box.replies.push({ kind: "hang", step: chat("Too late.") });
+    await c.post("slow question");
+    await vi.waitFor(() => expect(box.parses).toHaveLength(1));
+    await c.post("/stop");
+    await vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain("Stopped."), { timeout: 3000, interval: 10 });
+
+    await c.say("/retry");
+
+    expect(await c.received()).toEqual(["Stopped.", NOTICE.retryNone]);
+  });
+
   async function planProposed(user: string) {
     const { box, c } = await signedIn(user, "2099-11-04T08:00");
     box.replies.push(

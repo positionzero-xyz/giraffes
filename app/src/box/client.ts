@@ -50,11 +50,13 @@ export type BoxErase =
   | { readonly kind: "unauthorized" }
   | { readonly kind: "pending"; readonly detail: string };
 
+type BoxAgentOptions = { readonly stop?: AbortSignal; readonly takeover?: BoxBrowserObserver };
+
 export interface BoxClient {
   health(url: string, token: BoxToken): Promise<BoxHealth>;
-  parse(url: string, token: BoxToken, req: BoxRequest): Promise<BoxReply>;
+  parse(url: string, token: BoxToken, req: BoxRequest, stop?: AbortSignal): Promise<BoxReply>;
   /** The reply's text is JSON containing the session's answer and its accepted and refused tool calls. */
-  agent(url: string, token: BoxToken, req: BoxAgentRequest, takeover?: BoxBrowserObserver): Promise<BoxReply>;
+  agent(url: string, token: BoxToken, req: BoxAgentRequest, options?: BoxAgentOptions): Promise<BoxReply>;
   browser?(url: string, token: BoxToken, id: string, op: TakeoverOperation): Promise<Response>;
   erase(url: string, token: BoxToken, request: number | BoxAt | AccountBoxErase): Promise<BoxErase>;
 }
@@ -153,21 +155,21 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
       return box === undefined ? { kind: "up", signedIn } : { kind: "up", signedIn, box };
     },
 
-    parse: (url, token, req) =>
+    parse: (url, token, req, stop) =>
       post(url, token, "parse", JSON.stringify({ model: req.model, system: req.system, user: req.user, jsonSchema: req.jsonSchema, ...atFields(req.at) }), (raw) => {
         const reply = readBridgeReply(raw);
         return reply && { reply };
-      }),
+      }, { stop }),
 
     // A box image without the one-off route answers it 404, so a one-off never runs in the person's session there.
-    agent: (url, token, { at, files = [], ...req }, takeover) =>
-      post(url, token, req.ephemeral === true ? "agent/once" : files.length > 0 ? "agent/files" : "agent", JSON.stringify({ ...req, ...(files.length > 0 ? { files: files.map(fileBlock) } : {}), ...atFields(at), ...(takeover ? { takeoverId: takeover.id } : {}) }), (raw) => {
+    agent: (url, token, { at, files = [], ...req }, options) =>
+      post(url, token, req.ephemeral === true ? "agent/once" : files.length > 0 ? "agent/files" : "agent", JSON.stringify({ ...req, ...(files.length > 0 ? { files: files.map(fileBlock) } : {}), ...atFields(at), ...(options?.takeover ? { takeoverId: options.takeover.id } : {}) }), (raw) => {
         const body = AgentBody.safeParse(raw);
         if (!body.success) return null;
-        const { usage, stop, session, ...structured } = body.data;
-        const reply = readBridgeReply({ structured, usage, stop });
+        const { usage, stop: end, session, ...structured } = body.data;
+        const reply = readBridgeReply({ structured, usage, stop: end });
         return reply && { reply, session };
-      }, takeover),
+      }, options),
 
     browser: (url, token, id, op) => fetch(`${url}/takeover`, {
       method: "POST",
@@ -210,16 +212,17 @@ export function boxClient(fetch: Fetch, timeouts: { readonly parseMs: number; re
     path: "parse" | "agent" | "agent/once" | "agent/files",
     body: string,
     read: (raw: unknown) => { readonly reply: Extract<WireResult, { kind: "reply" }>; readonly session?: SessionUsed } | null,
-    takeover?: BoxBrowserObserver,
+    { stop, takeover }: BoxAgentOptions = {},
   ): Promise<BoxReply> {
     let res: Response;
     let text: string;
+    const timeout = AbortSignal.timeout(timeouts.parseMs + (takeover ? TAKEOVER_MS + 10_000 : 0));
     try {
       res = await fetch(`${url}/${path}`, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body,
-        signal: AbortSignal.timeout(timeouts.parseMs + (takeover ? TAKEOVER_MS + 10_000 : 0)),
+        signal: stop ? AbortSignal.any([timeout, stop]) : timeout,
       });
       if (takeover && res.ok && res.headers.get("content-type") === "application/x-ndjson") res = await takeoverReply(res, takeover);
       text = await res.text();

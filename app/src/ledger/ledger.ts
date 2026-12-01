@@ -37,7 +37,7 @@ export type ModelCallStatus = (typeof MODEL_CALL_STATUSES)[number];
 export const BACKENDS = ["api", "box", "key", "included"] as const;
 export type Backend = (typeof BACKENDS)[number];
 
-export const TURN_OUTCOMES = ["acted", "quiet", "refused_budget", "lapsed", "no_access", "model_failed", "too_long", "poison", "no_model", "stale", "not_admitted"] as const;
+export const TURN_OUTCOMES = ["acted", "quiet", "refused_budget", "lapsed", "no_access", "model_failed", "too_long", "poison", "no_model", "stale", "not_admitted", "stopped"] as const;
 export type TurnOutcome = (typeof TURN_OUTCOMES)[number];
 
 export const ACTION_REJECTIONS = [

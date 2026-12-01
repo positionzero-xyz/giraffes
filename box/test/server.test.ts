@@ -300,6 +300,29 @@ describe("health and parse", () => {
     assert.ok(Date.now() - started < 3000, `the next turn waited ${Date.now() - started}ms`);
     assert.deepEqual(events().map((e) => e.split(" ").slice(0, 2).join(" ")), ["turn start", "turn start", "turn end"]);
   });
+
+  it("kills an agent turn's CLI when the caller hangs up", async () => {
+    signIn(true);
+    const agentTurn = (text: string) => ({ model: "claude-haiku-5-5", append: "You are Giraffe.", session: null, turn: text, fresh: text, tools: [] });
+    const hangUp = new AbortController();
+    const abandoned = fetch(`${base}/agent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: bearer },
+      body: JSON.stringify(agentTurn("hang")),
+      signal: hangUp.signal,
+    }).catch(() => null);
+    try {
+      await waitFor(() => events().some((event) => event.startsWith("turn start")));
+    } finally {
+      hangUp.abort();
+      await abandoned;
+    }
+
+    const started = Date.now();
+    assert.equal((await call("POST", "/parse", { auth: bearer, body: turn("next") })).status, 200);
+    assert.ok(Date.now() - started < 3000, `the next turn waited ${Date.now() - started}ms`);
+    assert.deepEqual(events().map((e) => e.split(" ").slice(0, 2).join(" ")), ["turn start", "turn start", "turn end"]);
+  });
 });
 
 describe("sign-in", () => {

@@ -470,6 +470,8 @@ export type DestroyStep = "ok" | "die" | "fail";
 
 export type BoxReplyStep =
   | { readonly kind: "reply"; readonly step: ScriptStep; readonly refusedCalls?: Readonly<NonNullable<TurnOutput["refusedCalls"]>>; readonly webOutcome?: TurnOutput["webOutcome"]; readonly file?: TurnOutput["file"] }
+  /** Stays open until the requester aborts it, or a release in `hangReleases` answers it first. */
+  | { readonly kind: "hang"; readonly step: ScriptStep }
   | { readonly kind: "signed_out" }
   | { readonly kind: "stale" }
   | { readonly kind: "refusal" }
@@ -508,6 +510,10 @@ export type FakeBox = {
     readonly at?: { readonly box: unknown; readonly epoch: unknown } | null;
   }[];
   readonly replies: BoxReplyStep[];
+  /** Request paths whose caller aborted them. */
+  readonly aborts: string[];
+  /** Running one makes its hanging box request answer with its scripted reply. */
+  readonly hangReleases: (() => void)[];
   /** The epoch each POST /erase asked for, in order. */
   readonly erases: number[];
   /** How the next erases answer; once empty, each succeeds. */
@@ -567,6 +573,8 @@ export function fakeBox(
     healthCalls: [] as string[],
     parses: [] as FakeBox["parses"][number][],
     replies: [] as BoxReplyStep[],
+    aborts: [] as string[],
+    hangReleases: [] as (() => void)[],
     erases: [] as number[],
     eraseSteps: [] as EraseStep[],
     floor: 0,
@@ -684,8 +692,19 @@ export function fakeBox(
         UNSCRIPTED_BOX_TURNS.push(read.slice(-120));
         throw new Error("the box got a turn the test didn't script");
       }
-      if (agent && session !== null && (step.kind === "reply" || step.kind === "refusal")) box.sessions.add(session);
+      if (agent && session !== null && (step.kind === "reply" || step.kind === "hang" || step.kind === "refusal")) box.sessions.add(session);
       const reported = box.ignoresSession ? {} : { session: { id: session, resumed } };
+      const replyResponse = (script: ScriptStep, extra: { refusedCalls?: unknown; webOutcome?: unknown; file?: unknown } = {}): Response => {
+        if (script.kind !== "output") throw new Error("a box reply must be an output step");
+        if (!agent) return Response.json({ structured: script.value, usage: { input_tokens: 900, output_tokens: 90 }, stop: "end" });
+        const { actions, tasks } = script.value as { actions: { type: string; text?: string }[]; tasks: Record<string, unknown>[] };
+        const text = actions.flatMap((a) => (a.type === "send" ? [a.text ?? ""] : [])).join("\n\n");
+        const calls = [
+          ...actions.filter((a) => a.type !== "send" && a.type !== "quiet").map(({ type, ...input }) => ({ name: type, input })),
+          ...tasks.map((input) => ({ name: "task", input })),
+        ];
+        return Response.json({ text, calls, ...extra, ...reported, usage: { input_tokens: 900, output_tokens: 90 }, stop: "end" });
+      };
       switch (step.kind) {
         case "signed_out":
           return Response.json({ error: "signed_out" }, { status: 409 });
@@ -695,17 +714,23 @@ export function fakeBox(
           return Response.json({ error: "claude_failed" }, { status: step.status });
         case "refusal":
           return Response.json({ text: "", calls: [], ...reported, usage: { input_tokens: 900, output_tokens: 1 }, stop: "refusal" });
-        case "reply": {
-          if (step.step.kind !== "output") throw new Error("a box reply must be an output step");
-          if (!agent) return Response.json({ structured: step.step.value, usage: { input_tokens: 900, output_tokens: 90 }, stop: "end" });
-          const { actions, tasks } = step.step.value as { actions: { type: string; text?: string }[]; tasks: Record<string, unknown>[] };
-          const text = actions.flatMap((a) => (a.type === "send" ? [a.text ?? ""] : [])).join("\n\n");
-          const calls = [
-            ...actions.filter((a) => a.type !== "send" && a.type !== "quiet").map(({ type, ...input }) => ({ name: type, input })),
-            ...tasks.map((input) => ({ name: "task", input })),
-          ];
-          return Response.json({ text, calls, refusedCalls: step.refusedCalls, webOutcome: step.webOutcome, file: step.file, ...reported, usage: { input_tokens: 900, output_tokens: 90 }, stop: "end" });
-        }
+        case "hang":
+          return new Promise<Response>((resolve, reject) => {
+            let settled = false;
+            box.hangReleases.push(() => {
+              if (settled) return;
+              settled = true;
+              resolve(replyResponse(step.step));
+            });
+            init?.signal?.addEventListener("abort", () => {
+              box.aborts.push(url.pathname);
+              if (settled) return;
+              settled = true;
+              reject(new Error("the caller aborted the hanging box request"));
+            }, { once: true });
+          });
+        case "reply":
+          return replyResponse(step.step, { refusedCalls: step.refusedCalls, webOutcome: step.webOutcome, file: step.file });
       }
     }
     return new Response("not found", { status: 404 });

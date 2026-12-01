@@ -1068,6 +1068,7 @@ export type NoModelReason =
   | { readonly kind: "model_failed" }
   | { readonly kind: "too_long" }
   | { readonly kind: "poison" }
+  | { readonly kind: "stopped" }
   | { readonly kind: "command"; readonly text: string; readonly note: string }
   | { readonly kind: "feedback"; readonly text: string }
   /** The model flagged a forget: only the fixed offer goes out, and nothing else the turn did is kept. */
@@ -1113,7 +1114,7 @@ export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit
     why.kind === "no_access" && why.waitForConnection ? { kind: "connection" }
     : why.kind === "over_cap" && why.catchUpBudget != null ? { kind: "budget", budget: why.catchUpBudget }
     : undefined;
-  const fx = keepInHistory && why.kind !== "forget_offer" ? taskEffects(view) : { commit: NO_TASKS, replies: [] };
+  const fx = keepInHistory && why.kind !== "forget_offer" && why.kind !== "stopped" ? taskEffects(view) : { commit: NO_TASKS, replies: [] };
   let outcome: TurnOutcome;
   let text: TrackedText | null = null;
   let note: string | null = null;
@@ -1148,6 +1149,9 @@ export function planWithoutModel(view: TurnView, why: NoModelReason): TurnCommit
     case "too_long":
       outcome = "too_long";
       text = textWithoutModel(view, t.tooLong);
+      break;
+    case "stopped":
+      outcome = "stopped";
       break;
     case "command":
       outcome = "no_model";

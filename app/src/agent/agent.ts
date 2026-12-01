@@ -18,7 +18,7 @@ import { NO_STANDING, planAllowsBox, planOf, trialEnd, type PaidPlan, type Plan,
 import { INVITE_FOR_MS, MANAGE_NOTE, planChanged, planChoices, planStatus, type Links } from "../billing/say";
 import { d1Billing, type BillingStore } from "../billing/store";
 import { offeredPlans, parseSubscription, stripeApi, type BillingEvent, type StripeApi, type StripeErasure } from "../billing/stripe";
-import { boxClient, type BoxAgentRequest, type BoxAt, type BoxClient, type BoxReply } from "../box/client";
+import { boxClient, type BoxAgentRequest, type BoxBrowserObserver, type BoxAt, type BoxClient, type BoxReply } from "../box/client";
 import { isRecord, TAKEOVER_JPEG_MAX, takeoverOperation, type TakeoverOperation } from "../../../box/src/takeover-wire.ts";
 import { readBody } from "../body";
 import { flyHost } from "../box/fly";
@@ -256,6 +256,13 @@ type ActiveBrowser = {
   readonly send: (op: TakeoverOperation) => Promise<Response>;
 };
 
+type RunningTurn = {
+  batch: Batch;
+  view: TurnView | null;
+  readonly abort: AbortController;
+  stopped: boolean;
+};
+
 export type AgentSnapshot = {
   readonly agent: { readonly key: AgentKey; readonly status: PersonStatus; readonly tz: TimeZone; readonly language: Language } | null;
   readonly turns: readonly TurnRow[];
@@ -292,6 +299,8 @@ export class Agent extends DurableObject<Env> {
   readonly #accountRpcWork = new Set<Promise<unknown>>();
   /** In memory on purpose: losing it on a restart costs one more try of a box that may still be wedged. */
   #skipBoxUntil = 0;
+  /** The turn this live object is working on; a restart drops it with the drain, and recovery requeues it. */
+  #runningTurn: RunningTurn | null = null;
   readonly #instance = crypto.randomUUID();
   readonly #devDeliveryTexts = new Map<OutboxId, { readonly text?: string; readonly attachment?: "image" | "document"; readonly expiresAt: EpochMs | null }>();
   #devModel: ScriptedModel | null = null;
@@ -374,10 +383,39 @@ export class Agent extends DurableObject<Env> {
     }
     const stored = this.#store.enqueue(safe, first, now, privacy);
     if (stored !== "inserted") return stored;
+    if (commandOf(m)?.kind === "stop") {
+      const work = this.#stopCommand(envelope.key).catch(() => diagnostic("stop_failed"));
+      this.ctx.waitUntil(work);
+    }
     if (privacy?.kind === "start" || privacy?.kind === "all") this.#devDeliveryTexts.clear();
     await this.#armNoLaterThan(now);
     this.ctx.waitUntil(this.alarm());
     return "queued";
+  }
+
+  /** A control reply outside the ordinary queue: the command itself still commits through the usual turn record. */
+  async #stopCommand(key: EventKey): Promise<void> {
+    const item = this.#store.claimEvent(key);
+    if (!item) return;
+    const stopped = this.#stopRunningTurn();
+    const a = this.#agent();
+    const batch: Batch = { items: [item] };
+    const view = this.#view(batch, a);
+    const text = stopped ? NOTICES[view.language].stopped : NOTICES[view.language].nothingRunning;
+    this.#commit(planWithoutModel(view, { kind: "command", text, note: text }), view, a.key, { kind: "none" });
+    await this.#deliverReady();
+  }
+
+  /** Finalise the in-flight batch before aborting it, so its late answer is dropped rather than retried. */
+  #stopRunningTurn(): boolean {
+    const running = this.#runningTurn;
+    if (!running || running.stopped) return false;
+    running.stopped = true;
+    const a = this.#agent();
+    const view = running.view ?? this.#view(running.batch, a);
+    this.#commit(planWithoutModel(view, { kind: "stopped" }), view, a.key, { kind: "none" });
+    running.abort.abort();
+    return true;
   }
 
   billingEvent(e: BillingEvent): Promise<"applied" | "duplicate" | "ignored" | "failed"> {
@@ -1478,11 +1516,23 @@ export class Agent extends DurableObject<Env> {
   }
 
   async #turn(batch: Batch, claim: Claim, catchUpPlan: Plan | null): Promise<void> {
+    const running: RunningTurn = { batch, view: null, abort: new AbortController(), stopped: false };
+    this.#runningTurn = running;
+    const guarded: Claim = { epoch: claim.epoch, live: () => claim.live() && !running.abort.signal.aborted };
+    try {
+      await this.#turnWork(batch, guarded, catchUpPlan, running);
+    } finally {
+      if (this.#runningTurn === running) this.#runningTurn = null;
+    }
+  }
+
+  async #turnWork(batch: Batch, claim: Claim, catchUpPlan: Plan | null, running: RunningTurn): Promise<void> {
     const a = this.#agent();
     const item = batch.items[0];
     const first = item.event;
     const command = commandOf(first);
     let view = this.#view(batch, a);
+    running.view = view;
     const bypass = bypassModel(view);
     if (bypass) return this.#commit(planWithoutModel(view, bypass), view, a.key, { kind: "none" });
     if (contactRequiresConsent(first) && this.#consentOutdated(view.admission, a.identity.channel)) {
@@ -1506,7 +1556,8 @@ export class Agent extends DurableObject<Env> {
     }
     if (first.kind === "choice" && first.choice.kind === "backup") return this.#backupTap(first.choice.revision, view, a.key);
     if (first.kind === "choice" && first.choice.kind === "connection_write") return this.#applyConnectionWrite(first.choice.approval, a, claim, view);
-    if (command) return this.#command(command, view, a, claim);
+    if (command?.kind === "stop") return this.#reply(view, a.key, NOTICES[view.language].nothingRunning);
+    if (command) return this.#command(command, view, a, claim, running.abort.signal);
     const plan = (batch.items[0].catchUp ? catchUpPlan : null) ?? await this.#planNow(a.key, view.now);
     if (plan.kind === "lapsed") {
       const alreadyToldToday = this.#store.toldToday("lapsed", startOfLocalDay(view.now, view.tz));
@@ -1516,7 +1567,9 @@ export class Agent extends DurableObject<Env> {
     if (sent === null) return;
     if (sent.batch !== batch) {
       batch = sent.batch;
+      running.batch = batch;
       view = this.#view(batch, a);
+      running.view = view;
     }
 
     const noticeTrigger: NoticeTrigger = intentOf(first) === "reply" ? "answer" : "background";
@@ -1543,13 +1596,13 @@ export class Agent extends DurableObject<Env> {
       ? "\n\nThere are no active mail or calendar accounts. If the person asks for their account data, tell them to open /accounts to connect or resume one."
       : "";
     const system = `${TURN_SYSTEM}\n\n${facts}${accountStatus}`;
-    const shown = await this.#historyThatFits(batch, a, view, plan, claim, noticeTrigger, { system, facts, connectionContext });
+    const shown = await this.#historyThatFits(batch, a, view, plan, claim, noticeTrigger, { system, facts, connectionContext }, running.abort.signal);
     const box = this.#boxTurn(shown, facts, connectionContext);
     const access = this.#access(noticeTrigger);
     const catchUpBudget = batch.items[0].catchUp ? access.catchUpBudget(plan, this.#deps.clock.now()) ?? "unavailable" : null;
     const files = sent.files.length > 0 ? { files: sent.files } : {};
     const call = async () => {
-      const served = await access.call({ purpose: "turn", system, prompt: renderUser(shown, connectionContext), plan, box, claim, ...files, ...(reader ? { readConnection: true as const } : {}) });
+      const served = await access.call({ purpose: "turn", system, prompt: renderUser(shown, connectionContext), plan, box, claim, stop: running.abort.signal, ...files, ...(reader ? { readConnection: true as const } : {}) });
       if (served.kind === "ok" && calendarCheckin) {
         const tomorrow = new Date(Date.parse(calendarCheckin + "T00:00:00Z") + 86_400_000).toISOString().slice(0, 10);
         const read: ConnectionRead = { type: "read_connection", operation: "calendar_events", account: "", query: `${calendarCheckin}/${tomorrow}` };
@@ -1851,7 +1904,7 @@ export class Agent extends DurableObject<Env> {
    * When turns are due to compact or the first lane would drop history or notes, one compaction step runs first.
    * If compaction is backing off or fails, each lane fits the turn to its own prompt.
    */
-  async #historyThatFits(batch: Batch, a: AgentRow, view: TurnView, plan: Plan, claim: Claim, noticeTrigger: NoticeTrigger, prompts: { system: string; facts: string; connectionContext?: string }): Promise<TurnView> {
+  async #historyThatFits(batch: Batch, a: AgentRow, view: TurnView, plan: Plan, claim: Claim, noticeTrigger: NoticeTrigger, prompts: { system: string; facts: string; connectionContext?: string }, stop?: AbortSignal): Promise<TurnView> {
     const box = this.#boxTurn(view, prompts.facts, prompts.connectionContext);
     const fit = this.#access(noticeTrigger).turnFit({
       system: prompts.system, prompt: renderUser(view, prompts.connectionContext), box, plan, readConnection: prompts.connectionContext !== undefined,
@@ -1861,7 +1914,7 @@ export class Agent extends DurableObject<Env> {
     if (fit === "whole" && !dueTurns) return view;
     const trigger = fit === "memory" ? fit : dueTurns ? "due" : "history";
     try {
-      if (!(await this.#compactStep(plan, trigger, claim, noticeTrigger))) return view;
+      if (!(await this.#compactStep(plan, trigger, claim, noticeTrigger, false, stop))) return view;
     } catch {
       diagnostic("turn_compaction_failed");
       return view;
@@ -1904,10 +1957,10 @@ export class Agent extends DurableObject<Env> {
         const a = this.#store.agent();
         return box && a && boxServes(this.#deps.box, a.key) ? box.state : null;
       },
-      parse: (req, claim) =>
-        this.#onBox(req.purpose, claim, (client, url, token, at) => client.parse(url, token, { model: req.model, system: req.system, user: req.user, jsonSchema: req.jsonSchema, at }), noticeTrigger),
-      agent: (req, claim) => this.#onBox("turn", claim, (client, url, token, at, sessionOwner) =>
-        this.#callBoxAgent(client, url, token, { ...req, sessionOwner, at }, claim, noticeTrigger), noticeTrigger),
+      parse: (req, claim, stop) =>
+        this.#onBox(req.purpose, claim, (client, url, token, at) => client.parse(url, token, { model: req.model, system: req.system, user: req.user, jsonSchema: req.jsonSchema, at }, stop), noticeTrigger),
+      agent: (req, claim, stop) => this.#onBox("turn", claim, (client, url, token, at, sessionOwner) =>
+        this.#callBoxAgent(client, url, token, { ...req, sessionOwner, at }, claim, noticeTrigger, stop), noticeTrigger),
     };
   }
 
@@ -1974,10 +2027,10 @@ export class Agent extends DurableObject<Env> {
     void res?.body?.cancel().catch(() => {});
   }
 
-  async #callBoxAgent(client: BoxClient, url: string, token: BoxToken, req: BoxAgentRequest, claim: Claim, trigger: NoticeTrigger): Promise<BoxReply> {
+  async #callBoxAgent(client: BoxClient, url: string, token: BoxToken, req: BoxAgentRequest, claim: Claim, trigger: NoticeTrigger, stop?: AbortSignal): Promise<BoxReply> {
     const browser = client.browser;
     const origin = browserOrigin(this.#deps.publicUrl, this.env.DEV_MODE === "1");
-    if (!browser || !origin || trigger !== "answer" || req.ephemeral || !req.web) return client.agent(url, token, req);
+    if (!browser || !origin || trigger !== "answer" || req.ephemeral || !req.web) return client.agent(url, token, req, { stop });
 
     const person = this.#agent();
     const id = browserSecret();
@@ -1994,34 +2047,35 @@ export class Agent extends DurableObject<Env> {
     };
     const english = person.language !== "th";
     this.#devBrowserNotice = undefined;
+    const takeover = {
+    id,
+    offer: async () => {
+      if (held.current) return;
+      const invitation = browserSecret();
+      const current: ActiveBrowser = {
+        session: new BrowserTakeover(person.key, invitation, this.#deps.clock.now()),
+        live,
+        send: (op) => browser(url, token, id, op),
+      };
+      this.#browser = held.current = current;
+      if (!await deliver(
+        english ? "I’m waiting for you to take over the browser. Open this link within 10 minutes. Send /browser stop here to end it." : "ฉันรอให้คุณช่วยใช้งานเบราว์เซอร์ เปิดลิงก์นี้ภายใน 10 นาที หากต้องการหยุด ให้ส่ง /browser stop ในแชตนี้",
+        `${origin}/browser/${this.ctx.id}#${invitation}`,
+      )) await this.#endBrowser(current);
+    },
+    ended: async (timedOut) => {
+      const current = held.current;
+      if (current) {
+        current.session.close();
+        this.#clearDevBrowserLink();
+        if (timedOut && !current.session.opened) await deliver(
+          english ? "The browser link expired before it was opened." : "ลิงก์เข้าเบราว์เซอร์หมดอายุก่อนถูกเปิด",
+        );
+      }
+    },
+    } satisfies BoxBrowserObserver;
     try {
-      return await client.agent(url, token, req, {
-        id,
-        offer: async () => {
-          if (held.current) return;
-          const invitation = browserSecret();
-          const current: ActiveBrowser = {
-            session: new BrowserTakeover(person.key, invitation, this.#deps.clock.now()),
-            live,
-            send: (op) => browser(url, token, id, op),
-          };
-          this.#browser = held.current = current;
-          if (!await deliver(
-            english ? "I’m waiting for you to take over the browser. Open this link within 10 minutes. Send /browser stop here to end it." : "ฉันรอให้คุณช่วยใช้งานเบราว์เซอร์ เปิดลิงก์นี้ภายใน 10 นาที หากต้องการหยุด ให้ส่ง /browser stop ในแชตนี้",
-            `${origin}/browser/${this.ctx.id}#${invitation}`,
-          )) await this.#endBrowser(current);
-        },
-        ended: async (timedOut) => {
-          const current = held.current;
-          if (current) {
-            current.session.close();
-            this.#clearDevBrowserLink();
-            if (timedOut && !current.session.opened) await deliver(
-              english ? "The browser link expired before it was opened." : "ลิงก์เข้าเบราว์เซอร์หมดอายุก่อนถูกเปิด",
-            );
-          }
-        },
-      });
+      return await client.agent(url, token, req, { stop, takeover });
     } finally {
       const current = held.current;
       if (current !== null && this.#browser === current) {
@@ -2095,7 +2149,7 @@ export class Agent extends DurableObject<Env> {
     this.#store.releaseBatch(keys, (now + MODEL_RETRY_BASE_MS * 2 ** (attempts - 1)) as EpochMs, [], now);
   }
 
-  async #command(command: Exclude<Command, { kind: "memory" | "memory_next" | "claude_remove" | "export" | "withheld_secret" }>, view: TurnView, a: AgentRow, claim: Claim): Promise<void> {
+  async #command(command: Exclude<Command, { kind: "memory" | "memory_next" | "claude_remove" | "export" | "withheld_secret" }>, view: TurnView, a: AgentRow, claim: Claim, stop?: AbortSignal): Promise<void> {
     const agent = a.key;
     if (this.#deps.admission === "beta" && (command.kind === "invite" || command.kind === "join")) return this.#betaCommand(command, view, agent);
     switch (command.kind) {
@@ -2140,8 +2194,10 @@ export class Agent extends DurableObject<Env> {
       }
       case "new_conversation":
         return this.#newConversation(view, agent);
+      case "stop":
+        return this.#reply(view, agent, NOTICES[view.language].nothingRunning);
       case "compact":
-        return this.#compactCommand(view, a, claim);
+        return this.#compactCommand(view, a, claim, stop);
       case "claude":
         return this.#boxCommand(view, agent);
       case "key":
@@ -2182,7 +2238,7 @@ export class Agent extends DurableObject<Env> {
     this.#commit({ ...commit, restartConversation: true }, view, agent, { kind: "none" });
   }
 
-  async #compactCommand(view: TurnView, a: AgentRow, claim: Claim): Promise<void> {
+  async #compactCommand(view: TurnView, a: AgentRow, claim: Claim, stop?: AbortSignal): Promise<void> {
     const agent = a.key;
     const t = NOTICES[view.language];
     const busy = () => {
@@ -2195,7 +2251,7 @@ export class Agent extends DurableObject<Env> {
     if (person.kind === "lapsed") return this.#reply(view, agent, busy());
 
     try {
-      if (!(await this.#compactStep(person, "asked", claim, "answer", true))) return this.#reply(view, agent, busy());
+      if (!(await this.#compactStep(person, "asked", claim, "answer", true, stop))) return this.#reply(view, agent, busy());
     } catch {
       diagnostic("turn_compaction_failed");
       return this.#reply(view, agent, busy());
@@ -3028,7 +3084,7 @@ export class Agent extends DurableObject<Env> {
   }
 
   /** One compaction page sized to the smallest budget among the person's lanes. Returns true on commit. */
-  async #compactStep(person: Plan, trigger: CompactionTrigger, claim: Claim, noticeTrigger: NoticeTrigger = "background", allTurns = false): Promise<boolean> {
+  async #compactStep(person: Plan, trigger: CompactionTrigger, claim: Claim, noticeTrigger: NoticeTrigger = "background", allTurns = false, stop?: AbortSignal): Promise<boolean> {
     if (this.#store.compactionRetryAt() > this.#deps.clock.now()) return false;
     const budget = this.#access(noticeTrigger).budget("compaction", COMPACTION_SYSTEM, person);
     if (budget === null) return false;
@@ -3036,13 +3092,13 @@ export class Agent extends DurableObject<Env> {
     if (!plan) return false;
     let served: Served<"compaction">;
     try {
-      served = await this.#access(noticeTrigger).call({ purpose: "compaction", system: COMPACTION_SYSTEM, prompt: plan.prompt, plan: person, claim });
+      served = await this.#access(noticeTrigger).call({ purpose: "compaction", system: COMPACTION_SYSTEM, prompt: plan.prompt, plan: person, claim, ...(stop ? { stop } : {}) });
     } catch (err) {
       this.#store.compactionFailed(this.#deps.clock.now());
       throw err;
     }
     const now = this.#deps.clock.now();
-    if (served.kind === "fenced") return false;
+    if (served.kind === "fenced" || !claim.live()) return false;
     if (served.kind === "ok") return this.#store.commitCompaction(compactionCommit(plan, served.value), now, claim.epoch);
     if (served.kind !== "no_access") this.#store.compactionFailed(now);
     return false;

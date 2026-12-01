@@ -830,6 +830,21 @@ export class AgentStore {
     });
   }
 
+  /** One control event taken out of order, so it need not wait behind work already in flight. */
+  claimEvent(key: EventKey): InboxItem | null {
+    return this.tx(() => {
+      const row = this.sql
+        .exec<QueuedInboxCols>(
+          "SELECT seq, event_key, kind, payload, attempts, received_at, ready_at, catch_up FROM inbox WHERE event_key = ? AND status = 'pending'",
+          key,
+        )
+        .toArray()[0];
+      if (!row) return null;
+      this.sql.exec("UPDATE inbox SET status = 'processing', attempts = attempts + 1 WHERE event_key = ?", key);
+      return this.inboxItem({ ...row, attempts: row.attempts + 1 });
+    });
+  }
+
   private nextBatch(now: EpochMs, catchUpBudget: string | null): Batch | null {
     this.expireCatchUp("pending", now);
     const plan = this.planBatchRows(now, catchUpBudget);
@@ -2050,7 +2065,7 @@ export class AgentStore {
   private lastPersonMessage(): { readonly eventKey: EventKey; readonly text: string; readonly media?: MediaRef } | null {
     const rows = this.sql
       .exec<{ event_key: EventKey; payload: string }>(
-        "SELECT event_key, payload FROM inbox WHERE kind = 'message' AND status IN ('done', 'failed') ORDER BY seq DESC",
+        "SELECT event_key, payload FROM inbox WHERE kind = 'message' AND status IN ('done', 'failed') AND outcome IS NOT 'stopped' ORDER BY seq DESC",
       )
       .toArray();
     for (const row of rows) {

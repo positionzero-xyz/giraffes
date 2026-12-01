@@ -2310,6 +2310,73 @@ describe("confirming disk deletion on automatic reclaim", () => {
     expect(await person.slot()).toBeNull();
   });
 
+  const diskDeletedBoxGone = {
+    en: "Giraffe deleted your box's disk while erasing your account, and the box has been removed. Giraffe could not verify a disk wipe.",
+    th: "Giraffe ลบดิสก์ของกล่องของคุณระหว่างการลบบัญชีนี้ และกล่องถูกนำออกแล้ว Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
+  } as const;
+
+  test.each(languages)("an older build's unconfirmed app delete gets a receipt that credits the disk and names no remover ($language)", async ({ language, channel }) => {
+    const fly = flyReclaim({ machine: "machine_1", boxFailure: "health", relistAfterAppDelete: true });
+    const person = await eraseSignedInBox(`erase-older-app-delete-${language}`, fly.deps, channel);
+    await driveRetirement(person, fly.deps, person.startedAt + hour, true);
+    expect(fly.destructive()).toEqual([machineDelete, volumeDelete, appDelete]);
+    expect(person.receipts()).toEqual([]);
+    expect(await person.slot()).not.toBeNull();
+
+    // Older builds saved this step without recording whether Fly accepted the app delete.
+    await runInDurableObject(person.stub, (_, { storage }) => {
+      const job = storage.kv.get<Erasure>(ERASE_JOB);
+      if (job?.kind !== "cleaning" || job.box.kind !== "remove-app") throw new Error("expected an app removal job");
+      const { appDeleteAccepted, ...older } = job.box;
+      expect(appDeleteAccepted).toBe(true);
+      expect(older).toEqual({
+        kind: "remove-app", box: job.box.box,
+        target: { disk: "vol_1", machine: "machine_1", disks: ["vol_1"] }, wipeSkipped: true, diskDeleteAccepted: true,
+      });
+      storage.kv.put(ERASE_JOB, { ...job, box: older } satisfies Erasure);
+    });
+
+    fly.confirmVolumeGone();
+    await driveRetirement(person, fly.deps, person.startedAt + hour + 5 * 60_000, true);
+
+    const copy = ACCOUNT_COPY[language];
+    expect(fly.destructive()).toEqual([machineDelete, volumeDelete, appDelete]);
+    expect(person.receipts()).toEqual([expect.stringContaining(`${copy.receipt}\n\n${diskDeletedBoxGone[language]}\n\n${copy.flyCopies}`)]);
+    expect(await person.slot()).toBeNull();
+  });
+
+  test.each(languages)("the erase receipt credits an accepted disk delete when the app disappears after a failed app delete ($language)", async ({ language, channel }) => {
+    const fly = flyReclaim({ machine: null, keepVolumeAfterDelete: false, appDeleteFails: true });
+    const person = await eraseSignedInBox(`erase-disk-then-app-removed-${language}`, fly.deps, channel);
+    expect(fly.destructive()).toEqual([volumeDelete, appDelete]);
+    expect(person.receipts()).toEqual([]);
+    expect(await person.slot()).not.toBeNull();
+
+    fly.requests.length = 0;
+    fly.removeAppExternally();
+    await driveRetirement(person, fly.deps, person.startedAt + 15_000, true);
+
+    const copy = ACCOUNT_COPY[language];
+    expect(fly.requests).toEqual([`GET /v1/apps/${app}`, "GET /v1/apps", volumeList]);
+    expect(person.receipts()).toEqual([expect.stringContaining(`${copy.receipt}\n\n${diskDeletedBoxGone[language]}\n\n${copy.flyCopies}`)]);
+    expect(await person.slot()).toBeNull();
+  });
+
+  test("the erase receipt credits an accepted disk delete when the app disappears before its own delete", async () => {
+    const fly = flyReclaim({ machine: null, keepVolumeAfterDelete: true });
+    const person = await eraseSignedInBox("erase-disk-accepted-app-removed", fly.deps);
+    expect(fly.destructive()).toEqual([volumeDelete]);
+    expect(await person.job()).toMatchObject({ kind: "cleaning", box: { kind: "remove-volume", diskDeleteAccepted: true } });
+
+    fly.removeAppExternally();
+    await driveRetirement(person, fly.deps, person.startedAt + hour, true);
+
+    const { receipt, flyCopies } = ACCOUNT_COPY.en;
+    expect(fly.destructive()).toEqual([volumeDelete]);
+    expect(person.receipts()).toEqual([expect.stringContaining(`${receipt}\n\n${diskDeletedBoxGone.en}\n\n${flyCopies}`)]);
+    expect(await person.slot()).toBeNull();
+  });
+
   test.each([false, true])("a dead removed box finishes erasure after one hour without claiming a wipe (restart: %s)", async (restart) => {
     const person = await eraseDeadRemovedBox("erase-dead-removed-" + restart);
     const { c, deps, startedAt, destructive, requests, boxRequests, slot } = person;

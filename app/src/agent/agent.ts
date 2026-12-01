@@ -880,7 +880,10 @@ export class Agent extends DurableObject<Env> {
         // re-select a volume that was never part of the original proof.
         if (!("target" in step) || !step.target || !step.resume) return step;
         const check = await fly?.retirementRecheck(box.name, step.target);
-        if (check && !check.ok && check.missing) return { kind: "reclaimed", host: "fly" };
+        if (check && !check.ok && check.missing) {
+          const diskOnly = eraseAccount && step.resume !== "wipe-fly" && step.diskDeleteAccepted && (step.target.disk === null || step.wipeSkipped);
+          return { kind: "reclaimed", host: "fly", ...(diskOnly && { deletedDiskOnly: true }) };
+        }
         if (!check?.ok) return step;
         if (step.resume === "wipe-fly") {
           // A disk that disappears before the box acknowledged a wipe never becomes a wiped box. It waits out
@@ -933,7 +936,9 @@ export class Agent extends DurableObject<Env> {
         const appDeleteAccepted = removed?.appDeleteAccepted ?? step.appDeleteAccepted;
         if (removed?.ok) {
           if (step.target.disk !== null && !step.wipeSkipped) return { kind: "wiped", host: "fly" };
-          if (!eraseAccount || !appDeleteAccepted) return { kind: "reclaimed", host: "fly" };
+          if (!eraseAccount) return { kind: "reclaimed", host: "fly" };
+          // Older builds never recorded an accepted app DELETE, so a box found gone is not credited to this erase.
+          if (!appDeleteAccepted) return { kind: "reclaimed", host: "fly", ...(step.diskDeleteAccepted && { deletedDiskOnly: true }) };
           if (step.diskDeleteAccepted) return { kind: "reclaimed", host: "fly", deletedWithoutWipe: true };
           if (step.diskDeleteAccepted === undefined && (step.target.disk != null || (step.target.disks?.length ?? 0) > 0)) {
             return { kind: "reclaimed", host: "fly", deletedWithUnknownDiskRemoval: true };
@@ -959,6 +964,7 @@ export class Agent extends DurableObject<Env> {
       ? box.deletedWithoutWipe ? copy.deletedUnwipedBox
         : box.deletedNoDiskLeft ? copy.deletedBoxNoDisk
         : box.deletedWithUnknownDiskRemoval ? copy.deletedBox
+        : box.deletedDiskOnly ? copy.deletedDisk
         : copy.reclaimedBox
       : null;
     this.ctx.storage.kv.put(ERASE_JOB, { ...job, attempted: true });

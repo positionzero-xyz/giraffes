@@ -831,8 +831,21 @@ const CONVERSATION_RESTART = `
 /** Positions Telegram accepted, with their provider message id when Telegram returned one. */
 const OUTBOX_SENT_PARTS = "ALTER TABLE outbox ADD COLUMN sent_parts TEXT NOT NULL DEFAULT '[]'";
 
+const OUTBOX_FILES = `
+  CREATE TABLE IF NOT EXISTS outbox_file (
+    outbox_id TEXT PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    caption TEXT,
+    bytes BLOB NOT NULL,
+    expires_at INTEGER NOT NULL,
+    upload_started INTEGER NOT NULL DEFAULT 0,
+    approved_nonce TEXT
+  );
+`;
+
 export const MIGRATIONS: readonly string[] = [
-  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES, CONVERSATION_RESTART, OUTBOX_SENT_PARTS,
+  ...MAIN_MIGRATIONS, ...CORRECTION_MIGRATIONS, CLEAR_PRIVATE_HISTORY, ADD_CONSENT_VERSION, PAGE_WATCH, REQUESTED_WATCH_NOTICES, CONVERSATION_RESTART, OUTBOX_SENT_PARTS, OUTBOX_FILES,
 ];
 
 export function migrate(storage: DurableObjectStorage): void {

@@ -7,6 +7,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-code": "2.1.316",
-    "@playwright/mcp": "0.0.86"
+    "@playwright/mcp": "0.0.86",
+    "sharp": "0.35.6"
   }
 }

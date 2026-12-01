@@ -1,3 +1,4 @@
+import type { DeliveryAttachment } from "./agent/attachment";
 declare const brand: unique symbol;
 export type Brand<T, B extends string> = T & { readonly [brand]: B };
 
@@ -202,6 +203,7 @@ export type OutboundMessage = {
   readonly markdown?: readonly (readonly TextSpan[])[];
   readonly intent: Intent;
   readonly document?: { readonly fileName: string; readonly mimeType: string; readonly payload: string };
+  readonly file?: DeliveryAttachment;
   readonly reply?: ReplyHandle;
   /** One button under the last text, labelled in the person's language. */
   readonly button?: { readonly label: string; readonly data: string };

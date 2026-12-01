@@ -3,11 +3,14 @@
 // call in the same turn. The Worker checks and applies accepted calls and records refusals.
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { readSendFile } from "./send-file.ts";
 
 type Json = Record<string, unknown>;
 type Tool = { readonly name: string; readonly description: string; readonly inputSchema: Json };
 
 const tools = JSON.parse(readFileSync(process.argv[2], "utf8")) as Tool[];
+const workspace = process.argv[3];
+let attached = false;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function typeOk(type: unknown, value: unknown): boolean {
@@ -44,7 +47,7 @@ const send = (msg: Json) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2
 // The CLI exposes error content as text in its tool result. Keep each problem intact through that encoding.
 const refused = (problems: string[]): Json => ({ content: [{ type: "text", text: JSON.stringify({ problems }) }], isError: true });
 
-function answer(method: string, params: Json): Json {
+async function answer(method: string, params: Json): Promise<Json> {
   switch (method) {
     case "initialize":
       return { protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "giraffe", version: "1" } };
@@ -53,8 +56,18 @@ function answer(method: string, params: Json): Json {
     case "tools/call": {
       const tool = tools.find((t) => t.name === params.name);
       if (!tool) return refused([`No tool named ${String(params.name)}.`]);
-      const wrong = problems(tool, isObject(params.arguments) ? params.arguments : {});
+      const args = isObject(params.arguments) ? params.arguments : {};
+      const wrong = problems(tool, args);
       if (wrong.length > 0) return refused(wrong);
+      if (tool.name === "send_file") {
+        if (!workspace || typeof args.path !== "string") return refused(["The workspace is unavailable."]);
+        if (attached) return refused(["One file can be attached per reply."]);
+        const result = await readSendFile(workspace, args.path, typeof args.caption === "string" ? args.caption : undefined);
+        if (result.kind === "refused") return refused([result.problem]);
+        if (attached) return refused(["One file can be attached per reply."]);
+        attached = true;
+        return { content: [{ type: "text", text: "File ready to send after your reply." }] };
+      }
       return { content: [{ type: "text", text: "Noted. Giraffe applies it when your reply is sent, and tells the person if code refuses it." }] };
     }
     default:
@@ -62,7 +75,7 @@ function answer(method: string, params: Json): Json {
   }
 }
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   let msg: unknown;
   try {
     msg = JSON.parse(line);
@@ -70,5 +83,5 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return;
   }
   if (!isObject(msg) || typeof msg.method !== "string" || msg.id === undefined) return;
-  send({ id: msg.id, result: answer(msg.method, isObject(msg.params) ? msg.params : {}) });
+  send({ id: msg.id, result: await answer(msg.method, isObject(msg.params) ? msg.params : {}) });
 });

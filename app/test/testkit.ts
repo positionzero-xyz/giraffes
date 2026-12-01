@@ -469,7 +469,7 @@ export type HostStep = "ok" | "die" | { readonly retryable: boolean; readonly de
 export type DestroyStep = "ok" | "die" | "fail";
 
 export type BoxReplyStep =
-  | { readonly kind: "reply"; readonly step: ScriptStep; readonly refusedCalls?: Readonly<NonNullable<TurnOutput["refusedCalls"]>>; readonly webOutcome?: TurnOutput["webOutcome"] }
+  | { readonly kind: "reply"; readonly step: ScriptStep; readonly refusedCalls?: Readonly<NonNullable<TurnOutput["refusedCalls"]>>; readonly webOutcome?: TurnOutput["webOutcome"]; readonly file?: TurnOutput["file"] }
   | { readonly kind: "signed_out" }
   | { readonly kind: "stale" }
   | { readonly kind: "refusal" }
@@ -704,7 +704,7 @@ export function fakeBox(
             ...actions.filter((a) => a.type !== "send" && a.type !== "quiet").map(({ type, ...input }) => ({ name: type, input })),
             ...tasks.map((input) => ({ name: "task", input })),
           ];
-          return Response.json({ text, calls, refusedCalls: step.refusedCalls, webOutcome: step.webOutcome, ...reported, usage: { input_tokens: 900, output_tokens: 90 }, stop: "end" });
+          return Response.json({ text, calls, refusedCalls: step.refusedCalls, webOutcome: step.webOutcome, file: step.file, ...reported, usage: { input_tokens: 900, output_tokens: 90 }, stop: "end" });
         }
       }
     }

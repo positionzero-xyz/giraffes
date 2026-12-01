@@ -5,6 +5,8 @@ import keyPage from "./access/page.html";
 import { readTicket } from "./access/key";
 import type { KeysConfig } from "./access/access";
 import { EXPORT_PATH } from "./agent/export";
+import { attachmentResponse, downloadApproval, DownloadInput, FILE_HEADERS, readAttachmentToken } from "./agent/attachment";
+import downloadPage from "./agent/download.html";
 import { withoutSecrets } from "./agent/inbound";
 import { boundedRequestBody } from "./body";
 import { PROVIDER_IDS, PROVIDERS } from "./model/providers";
@@ -65,8 +67,16 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
     const adapter = makeChannels(config)[channel];
     const received = await adapter.receive(req);
     if (received.kind === "rejected") return new Response(null, { status: received.status });
-    const queued = await Promise.all(received.envelopes.map((e) => agentStub(env, e.agent).enqueue(withoutSecrets(e))));
+    const queued = await Promise.all(received.envelopes.map((e) => {
+      const agent = agentStub(env, e.agent);
+      const approval = channel === "line" && e.event.kind === "message" ? downloadApproval(e.event.text) : null;
+      return approval ? agent.approveAttachment(approval.id, approval.nonce) : agent.enqueue(withoutSecrets(e));
+    }));
     return queued.includes("unavailable") ? new Response(null, { status: 503 }) : new Response("ok");
+  }
+
+  if (url.pathname === "/file" || url.pathname.startsWith("/file/image/")) {
+    return fileRequest(req, url, env, config.removalSecret);
   }
 
   if (req.method === "GET" && url.pathname.startsWith("/export/")) {
@@ -109,6 +119,39 @@ async function routeRequest(req: Request, env: Env): Promise<Response> {
   if (config.devMode && req.method === "POST" && url.pathname === "/dev/readmit") return readmit(req, env);
   if (config.devMode && req.method === "POST" && url.pathname === "/dev/fire") return fire(req, env);
   return new Response("not found", { status: 404 });
+}
+
+async function fileRequest(req: Request, url: URL, env: Env, secret: string | null): Promise<Response> {
+  const missing = () => new Response("not found", { status: 404, headers: FILE_HEADERS });
+  if (!secret) return missing();
+  if (req.method === "GET" && url.pathname === "/file") {
+    return new Response(downloadPage, {
+      headers: { ...FILE_HEADERS, "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'" },
+    });
+  }
+  const now = Date.now() as EpochMs;
+  if (req.method === "GET" && url.pathname.startsWith("/file/image/")) {
+    const access = await readAttachmentToken(url.pathname.slice("/file/image/".length), secret, "image", now);
+    const file = access && await env.AGENT.get(env.AGENT.idFromString(access.owner)).readAttachmentImage(access.id);
+    return file ? attachmentResponse(file, true) : missing();
+  }
+  if (req.method === "POST" && url.pathname === "/file") {
+    const body = await boundedRequestBody(req, 1024);
+    if (!body) return missing();
+    let value: unknown;
+    try {
+      value = JSON.parse(new TextDecoder().decode(body));
+    } catch {
+      return missing();
+    }
+    const input = DownloadInput.safeParse(value);
+    if (!input.success) return missing();
+    const access = await readAttachmentToken(input.data.token, secret, "download", now);
+    const file = access && await env.AGENT.get(env.AGENT.idFromString(access.owner)).downloadAttachment(access.id, input.data.nonce);
+    return file ? attachmentResponse(file, false) : missing();
+  }
+  return missing();
 }
 
 function exportPerson(encoded: string): AgentKey | null {

@@ -65,6 +65,7 @@ const Stale = z.object({ error: z.literal("stale") });
 const Session = z.object({ id: z.uuid(), resumed: z.boolean() });
 export const BoxWebOutcome = z.enum(["lookup", "actions_blocked"]).optional();
 const AgentBody = z.object({
+  file: z.unknown().optional(),
   text: z.string(),
   calls: z.array(z.unknown()),
   refusedCalls: z.unknown().optional(),

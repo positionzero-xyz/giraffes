@@ -152,6 +152,7 @@ describe("the box's own tools", () => {
     assert.equal(reply.status, 200);
     const input = JSON.parse(readFileSync(capture, "utf8").trim().split("\n")[0]);
     assert.match(input.message.content, /Chat, quick facts and reminders stay with you; hand hard work to deep and pass its answer on in your own short words\./);
+    assert.match(input.message.content, /run `render <file\.md> <file\.png>` and send the PNG with send_file/);
   });
 
   it("keeps the box's tools off for a one-off turn and where the sandbox can't start", () => {

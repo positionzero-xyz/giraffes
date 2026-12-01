@@ -111,7 +111,62 @@ async function scripted(box, label, calls, extra = {}, path = "/agent") {
   return { reply, leaked, sent, results };
 }
 
+const pngSize = (bytes) => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) });
+
 const checks = {
+  async render(box) {
+    const inputs = {
+      formula: "ดอกเบี้ยทบต้น (compound interest) คือดอกเบี้ยที่คิดจากเงินต้นรวมกับดอกเบี้ยที่ได้ก่อนหน้า เช่น ฝากเงินที่ธนาคาร 10,000 บาท\n\n$$\\text{ยอดเงิน} = P\\left(1 + \\frac{r}{n}\\right)^{nt}$$\n\nwhere $P$ is the principal, $r$ the yearly rate and ราคา$x$บาท. It costs $5 and $10.\n",
+      chart: "```chart\n" + JSON.stringify({ type: "bar", data: { labels: ["ม.ค.", "ก.พ.", "มี.ค."], datasets: [{ label: "ยอดขาย Sales (บาท)", data: [1200, 950, 1430], backgroundColor: "#3b82f6" }] } }) + "\n```\n",
+      diagram: "```mermaid\nflowchart LR\n  A[เริ่ม Start] --> B{ที่นี่ไหม?}\n  B -- ใช่ --> C[ปั้นดิน น้ำ]\n  B -- No --> D[จบ End]\n```\n",
+      table: "| สินค้า | ราคา (บาท) | หมายเหตุ |\n|---|---:|---|\n| น้ำปลา | 35 | ขวดใหญ่ 700 ml ใช้ได้นานกว่าขวดเล็กและคุ้มกว่าเมื่อคิดต่อมิลลิลิตร |\n| ข้าวหอมมะลิ | 189 | 5 kg |\n",
+    };
+    // The image has no ps, so count browser processes from /proc. A deadline that lands after the browser started proves it is killed.
+    const browsers = "$(grep -l '[c]hrome-headless-shell' /proc/[0-9]*/cmdline 2>/dev/null | wc -l)";
+    const sweep = `for ms in 150 300 450 600 750; do
+  (for i in $(seq 1 50); do echo ${browsers}; sleep 0.02; done) > seen.txt &
+  out=$(RENDER_TIMEOUT_MS=$ms render formula.md early.png 2>&1); code=$?
+  wait
+  echo "ms=$ms code=$code stopped=$(echo "$out" | grep -c 'took longer than') seen=$(sort -n seen.txt | tail -1) after=${browsers} profiles=$(ls "$TMPDIR" | grep -c playwright)"
+done`;
+    const { reply, results } = await scripted(box, "draw a formula, chart, diagram and table", [
+      ...Object.entries(inputs).map(([name, content]) => tool("Write", { file_path: `${WS}/${name}.md`, content })),
+      bash("for f in formula chart diagram table; do render $f.md $f.png || echo FAILED $f; done"),
+      bash("printf 'Broken $\\\\frac{1}{$ here\\n' > bad.md && render bad.md bad.png; echo exit=$?"),
+      bash("printf '#!/bin/sh\\necho $$ > hang.pid\\nexec sleep 300\\n' > hang.sh && chmod 755 hang.sh && RENDER_BROWSER=$PWD/hang.sh RENDER_TIMEOUT_MS=2000 render formula.md hang.png; echo exit=$?; sleep 1; kill -0 $(cat hang.pid) 2>/dev/null && echo stand-in=alive || echo stand-in=gone"),
+      bash(sweep),
+      tool("mcp__giraffe__send_file", { path: "formula.png", caption: "สูตรดอกเบี้ยทบต้น" }),
+    ]);
+    assert.equal(reply.status, 200);
+    const bashOut = results.filter((r) => r.name === "Bash").map((r) => r.text);
+    assert.equal(bashOut[0].match(/^Saved \w+\.png: \d+x\d+ pixels, \d+ KB\. Send it with send_file\.$/gm)?.length, 4, bashOut[0]);
+    assert.match(bashOut[1], /^Formula 1 \(\\frac\{1\}\{\) could not be drawn: KaTeX parse error.*\nexit=1$/ms);
+    assert.match(bashOut[2], /Rendering took longer than 2 s and was stopped\.[^]*exit=1\nstand-in=gone/);
+    const runs = [...bashOut[3].matchAll(/^ms=(\d+) code=(\d+) stopped=(\d) seen=(\d+) after=(\d+) profiles=(\d+)$/gm)].map((m) => m.slice(1).map(Number));
+    assert.equal(runs.length, 5, bashOut[3]);
+    for (const [, code, stopped, , after, profiles] of runs) {
+      assert.ok(stopped ? code === 1 : code === 0, bashOut[3]);
+      assert.deepEqual([after, profiles], [0, 0], `a browser process or profile was left: ${bashOut[3]}`);
+    }
+    assert.ok(runs.some(([, , stopped, seen]) => stopped && seen > 0), `no deadline landed after the browser started: ${bashOut[3]}`);
+    const sent = Buffer.from(reply.body.file?.data ?? "", "base64");
+    assert.equal(reply.body.file?.mimeType, "image/png");
+    assert.equal(reply.body.file?.caption, "สูตรดอกเบี้ยทบต้น");
+    assert.ok(sent.length < 1_000_000);
+    const out = process.env.EVIDENCE_DIR;
+    for (const name of Object.keys(inputs)) {
+      const local = join(out ?? box.dumps, `${name}.png`);
+      docker("cp", `${box.name}:${WS}/${name}.png`, local);
+      const bytes = readFileSync(local);
+      const { width, height } = pngSize(bytes);
+      console.log(`${name}.png: ${width}x${height} px, ${bytes.length} bytes${out ? `, saved to ${local}` : ""}`);
+      assert.ok(width >= 2 * 552 && bytes.length < 1_000_000 && width + height <= 10_000, name);
+    }
+    assert.ok(sent.equals(readFileSync(join(out ?? box.dumps, "formula.png"))), "send_file carried the rendered formula");
+    const left = processes(box).filter((l) => l.includes("chrome"));
+    assert.deepEqual(left, [], "no browser left after the turn");
+    console.log("PASS: the box rendered four pictures inside Bash's sandbox, failed plainly on bad input and on time, and sent the formula");
+  },
   async sendFile(box) {
     const chart = `const sharp = require("/opt/box/node_modules/sharp");
 const pixels = Buffer.alloc(60 * 40 * 3, 255);

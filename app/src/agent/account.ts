@@ -52,15 +52,17 @@ export type EraseBox =
     readonly target: FlyDiskRetirement;
   } & (
     | { readonly resume: "wipe-fly"; readonly wipeFailures?: number; readonly wipeFailedAt?: EpochMs }
-    | ({ readonly resume: "remove-volume" | "remove-app" } & EraseDiskRemoval)
+    | ({ readonly resume: "remove-volume" | "remove-app" } & EraseRemoval)
   )
   | { readonly kind: "locate" | "wipe-static"; readonly box: EraseBoxTarget }
   | { readonly kind: "wipe-fly"; readonly box: EraseBoxTarget; readonly target: FlyDiskRetirement; readonly verify?: boolean; readonly wipeFailures?: number; readonly wipeFailedAt?: EpochMs }
-  | ({ readonly kind: "remove-volume" | "remove-app"; readonly box: EraseBoxTarget; readonly target: FlyDiskRetirement } & EraseDiskRemoval);
+  | ({ readonly kind: "remove-volume" | "remove-app"; readonly box: EraseBoxTarget; readonly target: FlyDiskRetirement } & EraseRemoval);
 
-type EraseDiskRemoval = {
+type EraseRemoval = {
   readonly wipeSkipped?: true;
-  readonly diskDeleteAccepted?: true;
+  /** False means the disk step finished without a recorded DELETE. Old jobs could omit the flag even after acceptance. */
+  readonly diskDeleteAccepted?: boolean;
+  readonly appDeleteAccepted?: true;
 };
 
 export type EraseBilling =
@@ -74,7 +76,14 @@ type EraseLedger =
 // Older deployments must be able to finish a job that has already retired its box.
 type EraseBoxReceipt =
   | { readonly kind: "wiped"; readonly host: BoxHostKind }
-  | { readonly kind: "reclaimed"; readonly host: BoxHostKind; readonly deletedWithoutWipe?: true };
+  | {
+    readonly kind: "reclaimed";
+    readonly host: BoxHostKind;
+    readonly deletedWithoutWipe?: true;
+    readonly deletedNoDiskLeft?: true;
+    readonly deletedWithUnknownDiskRemoval?: true;
+    readonly deletedDiskOnly?: true;
+  };
 
 type ErasureIdentity = {
   readonly id: OutboxId;
@@ -124,6 +133,9 @@ export const ACCOUNT_COPY = {
     receipt: "Giraffe stopped and deleted your live Giraffe data. Cloudflare restore copies can remain for up to 30 days. Your chat and AI providers may keep copies under their own policies.",
     reclaimedBox: "Your box was removed earlier. Giraffe could not verify a disk wipe.",
     deletedUnwipedBox: "Giraffe deleted your box and its disk while erasing your account. Giraffe could not verify a disk wipe.",
+    deletedBoxNoDisk: "Giraffe deleted your box while erasing your account and found no disk left to delete. Giraffe could not verify a disk wipe.",
+    deletedBox: "Giraffe deleted your box while erasing your account. Giraffe could not verify a disk wipe.",
+    deletedDisk: "Giraffe deleted your box's disk while erasing your account, and the box has been removed. Giraffe could not verify a disk wipe.",
     flyCopies: "Fly may retain older disk copies for up to 60 days after removal.",
     subscriptionEnded: "Any Giraffe subscriptions you owned have ended.",
     stripeRecords: "If you requested a payment link, Stripe may keep checkout records and historical chat account references, even if you didn’t pay. Stripe may also keep required payment records.",
@@ -138,6 +150,9 @@ export const ACCOUNT_COPY = {
     receipt: "Giraffe หยุดทำงานและลบข้อมูลบัญชีที่ใช้งานอยู่แล้ว ข้อมูลสำหรับกู้คืนของ Cloudflare อาจคงอยู่ได้ถึง 30 วัน ผู้ให้บริการแชตและ AI อาจเก็บข้อมูลตามนโยบายของตน",
     reclaimedBox: "กล่องของคุณถูกนำออกไปก่อนหน้านี้ Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
     deletedUnwipedBox: "Giraffe ลบกล่องของคุณพร้อมดิสก์ระหว่างการลบบัญชีนี้ Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
+    deletedBoxNoDisk: "Giraffe ลบกล่องของคุณระหว่างการลบบัญชีนี้ และไม่พบดิสก์ที่เหลือให้ลบ Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
+    deletedBox: "Giraffe ลบกล่องของคุณระหว่างการลบบัญชีนี้ Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
+    deletedDisk: "Giraffe ลบดิสก์ของกล่องของคุณระหว่างการลบบัญชีนี้ และกล่องถูกนำออกแล้ว Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
     flyCopies: "Fly อาจเก็บสำเนาดิสก์เดิมไว้ถึง 60 วันหลังจากนำกล่องออก",
     subscriptionEnded: "แพ็กเกจ Giraffe แบบชำระเงินที่คุณเป็นเจ้าของสิ้นสุดแล้ว",
     stripeRecords: "หากคุณเคยขอลิงก์ชำระเงิน Stripe อาจเก็บบันทึกการเปิดหน้าชำระเงินและข้อมูลอ้างอิงบัญชีแชตเดิม แม้ว่าคุณจะไม่ได้ชำระเงิน และอาจเก็บบันทึกการชำระเงินที่จำเป็น",

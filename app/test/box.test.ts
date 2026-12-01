@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { boxClient } from "../src/box/client";
 import { flyHost, machineConfig, type FlyConfig } from "../src/box/fly";
-import { HOST_OK, staticHost, type Fetch } from "../src/box/host";
+import { HOST_OK, staticHost, type Fetch, type FlyDiskRetirement, type FlyRetirementCheck } from "../src/box/host";
 import { BOX, boxMessage, type BoxSay, type ReclaimReason } from "../src/box/machine";
 import { boxName, boxSessionOwner, boxToken, newBoxSetup, signinTicket, type BoxName, type BoxToken } from "../src/box/names";
 import { ACCOUNT_COPY, ERASE_JOB, type EraseBox, type Erasure } from "../src/agent/account";
@@ -252,7 +252,7 @@ describe("fly host", () => {
     expect(requests).not.toContain(`DELETE /v1/apps/${app}`);
     volumeLive = false;
     expect(await host.retireWipedDisk(app, found.target)).toEqual({ ok: true });
-    expect(await host.removeRetiredApp(app)).toEqual({ ok: true });
+    expect(await host.removeRetiredApp(app)).toEqual({ ok: true, appDeleteAccepted: true });
     expect(requests).toContain(`DELETE /v1/apps/${app}`);
     expect(requests).toContain("GET /v1/apps");
   });
@@ -275,7 +275,7 @@ describe("fly host", () => {
       return new Response(null, { status: 500 });
     });
 
-    expect(await host.removeRetiredApp(app)).toMatchObject({ ok: false, retryable: true, detail: "box volumes remain live" });
+    expect(await host.removeRetiredApp(app)).toMatchObject({ ok: false, retryable: true, detail: "box volumes remain live", appDeleteAccepted: true });
     expect(await host.removeRetiredApp(app)).toMatchObject({ ok: false, retryable: true, detail: "box volumes remain live" });
     volumeState = "destroyed";
     expect(await host.removeRetiredApp(app)).toEqual({ ok: true });
@@ -303,7 +303,7 @@ describe("fly host", () => {
     expect(found).toEqual({ ok: true, target: { disk: null, machine: null, disks: [] } });
     if (!found.ok) throw new Error(found.detail);
     expect(await host.retireWipedDisk(app, found.target)).toEqual({ ok: true });
-    expect(await host.removeRetiredApp(app)).toEqual({ ok: true });
+    expect(await host.removeRetiredApp(app)).toEqual({ ok: true, appDeleteAccepted: true });
     expect(deletes).toEqual([`/v1/apps/${app}`]);
   });
 
@@ -1716,13 +1716,14 @@ describe("confirming disk deletion on automatic reclaim", () => {
   }
 
   function flyReclaim({
-    machine, boxFailure, relistAfterAppDelete = false, keepVolumeAfterDelete = !relistAfterAppDelete, createApp,
+    machine, boxFailure, relistAfterAppDelete = false, keepVolumeAfterDelete = !relistAfterAppDelete, createApp, appDeleteFails = false,
   }: {
     machine: string | null;
     boxFailure?: "health" | "erase";
     relistAfterAppDelete?: boolean;
     keepVolumeAfterDelete?: boolean;
     createApp?: () => Response;
+    appDeleteFails?: boolean;
   }) {
     const requests: string[] = [];
     const boxRequests: string[] = [];
@@ -1738,6 +1739,7 @@ describe("confirming disk deletion on automatic reclaim", () => {
       if (path === "/v1/apps") return Response.json({ apps: appExists ? [{ name: app }] : [] });
       if (path === `/v1/apps/${app}`) {
         if (method === "DELETE") {
+          if (appDeleteFails) return new Response(null, { status: 500 });
           appExists = false;
           if (relistAfterAppDelete) volumeState = "created";
           return new Response(null, { status: 202 });
@@ -1777,8 +1779,10 @@ describe("confirming disk deletion on automatic reclaim", () => {
       requests, boxRequests,
       destructive: () => requests.filter((request) => request === "box wipe" || request.startsWith("DELETE")),
       confirmVolumeGone: () => { volumeState = "destroyed"; },
+      removeAppExternally: () => { appExists = false; },
       failNextVolumeList: () => { volumeListDown = true; },
       restoreBox: () => { boxFailure = undefined; },
+      restoreAppDelete: () => { appDeleteFails = false; },
     };
   }
 
@@ -2080,9 +2084,15 @@ describe("confirming disk deletion on automatic reclaim", () => {
     expect(await c.received()).toEqual([expect.stringContaining(`${copy.receipt}\n\n${disclosure}\n\n${copy.flyCopies}`)]);
   });
 
-  test("erasing a dead box keeps the earlier wording when the disk disappears before cleanup", async () => {
-    const fly = flyReclaim({ machine: "machine_1", boxFailure: "health" });
-    const person = await startReclaim("erase-dead-disk-gone", null, fly.deps, { signedIn: true });
+  const machineDelete = `DELETE /v1/apps/${app}/machines/machine_1`;
+  const noDiskLeft = {
+    en: "Giraffe deleted your box while erasing your account and found no disk left to delete. Giraffe could not verify a disk wipe.",
+    th: "Giraffe ลบกล่องของคุณระหว่างการลบบัญชีนี้ และไม่พบดิสก์ที่เหลือให้ลบ Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
+  } as const;
+  const languages = [{ language: "en", channel: undefined }, { language: "th", channel: "line" }] as const;
+
+  async function eraseSignedInBox(user: string, box: NonNullable<Parameters<typeof devChat>[1]["box"]>, channel?: "line") {
+    const person = await startReclaim(user, null, box, { signedIn: true, channel });
     const { c } = person;
     const startedAt = c.clock.now();
     await testEnv.LEDGER.prepare("INSERT INTO boxes (agent_key, name, host, created_at) VALUES (?, ?, 'fly', ?)")
@@ -2091,7 +2101,65 @@ describe("confirming disk deletion on automatic reclaim", () => {
     const confirm = c.channel.delivered.at(-1)?.button;
     if (!confirm) throw new Error("missing erasure confirmation");
     await c.tap(confirm.data);
-    await c.received();
+    const { receipt } = ACCOUNT_COPY[channel === "line" ? "th" : "en"];
+    return {
+      ...person, startedAt,
+      receipts: () => c.channel.delivered.map((message) => message.text).filter((text) => text.startsWith(receipt)),
+      slot: () => testEnv.LEDGER.prepare("SELECT name FROM boxes WHERE name = ?").bind(app).first(),
+      job: () => runInDurableObject(person.stub, (_, { storage }) => storage.kv.get<Erasure>(ERASE_JOB)),
+    };
+  }
+
+  /** The Fly host holds on a live app with no live volume; this one reports the saved disk gone instead. */
+  function reportsDiskGone(fly: ReturnType<typeof flyReclaim>) {
+    let goneReports = 0;
+    const recheck = fly.deps.host.retirementRecheck;
+    const host = {
+      ...fly.deps.host,
+      retirementRecheck: async (name: BoxName, target: FlyDiskRetirement): Promise<FlyRetirementCheck> => {
+        if (goneReports === 0) return recheck(name, target);
+        goneReports--;
+        return { ok: true, state: "gone" };
+      },
+    };
+    return {
+      deps: { ...fly.deps, host },
+      loseDisk: () => { fly.confirmVolumeGone(); goneReports = Infinity; },
+      misreportGoneOnce: () => { goneReports = 1; },
+    };
+  }
+
+  test.each(languages)("an erase that deletes an app with no disk left says it deleted the box ($language)", async ({ language, channel }) => {
+    const fly = flyReclaim({ machine: null });
+    fly.confirmVolumeGone();
+    const person = await eraseSignedInBox(`erase-no-disk-${language}`, fly.deps, channel);
+    await driveRetirement(person, fly.deps, person.startedAt + hour);
+
+    const copy = ACCOUNT_COPY[language];
+    expect({ fly: fly.destructive(), receipts: person.receipts() }).toEqual({
+      fly: [appDelete],
+      receipts: [expect.stringContaining(`${copy.receipt}\n\n${noDiskLeft[language]}\n\n${copy.flyCopies}`)],
+    });
+    expect(await person.slot()).toBeNull();
+  });
+
+  test("an erase that deletes an app and its unattached disk says it deleted both", async () => {
+    const fly = flyReclaim({ machine: null, keepVolumeAfterDelete: false });
+    const person = await eraseSignedInBox("erase-unattached-disk", fly.deps);
+    await driveRetirement(person, fly.deps, person.startedAt + hour);
+
+    const { receipt, deletedUnwipedBox, flyCopies } = ACCOUNT_COPY.en;
+    expect({ fly: fly.destructive(), receipts: person.receipts() }).toEqual({
+      fly: [volumeDelete, appDelete],
+      receipts: [expect.stringContaining(`${receipt}\n\n${deletedUnwipedBox}\n\n${flyCopies}`)],
+    });
+    expect(await person.slot()).toBeNull();
+  });
+
+  test.each(languages)("an erase whose disk disappears before cleanup says it deleted the box ($language)", async ({ language, channel }) => {
+    const fly = flyReclaim({ machine: "machine_1", boxFailure: "health" });
+    const person = await eraseSignedInBox(`erase-dead-disk-gone-${language}`, fly.deps, channel);
+    const { startedAt } = person;
 
     await driveRetirement(person, fly.deps, startedAt + hour - 1, true);
     expect(fly.destructive()).toEqual([]);
@@ -2101,10 +2169,212 @@ describe("confirming disk deletion on automatic reclaim", () => {
     });
     await driveRetirement(person, fly.deps, startedAt + hour, true);
 
-    expect(fly.destructive()).toEqual([`DELETE /v1/apps/${app}/machines/machine_1`, appDelete]);
-    const { reclaimedBox, flyCopies } = ACCOUNT_COPY.en;
-    expect(await c.received()).toEqual([expect.stringContaining(`${reclaimedBox}\n\n${flyCopies}`)]);
-    expect(await testEnv.LEDGER.prepare("SELECT name FROM boxes WHERE name = ?").bind(app).first()).toBeNull();
+    const copy = ACCOUNT_COPY[language];
+    expect({ fly: fly.destructive(), receipts: person.receipts() }).toEqual({
+      fly: [machineDelete, appDelete],
+      receipts: [expect.stringContaining(`${copy.receipt}\n\n${noDiskLeft[language]}\n\n${copy.flyCopies}`)],
+    });
+    expect(await person.slot()).toBeNull();
+  });
+
+  test("an erase whose disk is reported gone while it waits to wipe deletes the app after the hour and says so", async () => {
+    const fly = flyReclaim({ machine: "machine_1", boxFailure: "health" });
+    const { deps, loseDisk } = reportsDiskGone(fly);
+    const person = await eraseSignedInBox("erase-disk-gone-waiting", deps);
+    expect(fly.boxRequests).toEqual(["/health"]);
+    expect(fly.destructive()).toEqual([]);
+
+    loseDisk();
+    await driveRetirement(person, deps, person.startedAt + hour - 1);
+    expect({ fly: fly.destructive(), receipts: person.receipts() }).toEqual({ fly: [], receipts: [] });
+    expect(await person.slot()).not.toBeNull();
+
+    await driveRetirement(person, deps, person.startedAt + hour);
+    const { receipt, flyCopies } = ACCOUNT_COPY.en;
+    expect({ fly: fly.destructive(), receipts: person.receipts() }).toEqual({
+      fly: [machineDelete, appDelete],
+      receipts: [expect.stringContaining(`${receipt}\n\n${noDiskLeft.en}\n\n${flyCopies}`)],
+    });
+    expect(await person.slot()).toBeNull();
+  });
+
+  test("one wrong report that the disk is gone deletes nothing before the wipe grace runs out", async () => {
+    const fly = flyReclaim({ machine: "machine_1", boxFailure: "health", keepVolumeAfterDelete: false });
+    const { deps, misreportGoneOnce } = reportsDiskGone(fly);
+    const person = await eraseSignedInBox("erase-disk-misreported-gone", deps);
+    await driveRetirement(person, deps, person.startedAt + 10 * 60_000);
+    misreportGoneOnce();
+    await driveRetirement(person, deps, person.startedAt + hour - 1);
+    expect({ fly: fly.destructive(), receipts: person.receipts() }).toEqual({ fly: [], receipts: [] });
+
+    await driveRetirement(person, deps, person.startedAt + hour);
+    const { receipt, deletedUnwipedBox, flyCopies } = ACCOUNT_COPY.en;
+    expect({ fly: fly.destructive(), receipts: person.receipts() }).toEqual({
+      fly: [machineDelete, volumeDelete, appDelete],
+      receipts: [expect.stringContaining(`${receipt}\n\n${deletedUnwipedBox}\n\n${flyCopies}`)],
+    });
+  });
+
+  test("an app delete that keeps failing holds the erase without a receipt and backs off like a disk delete", async () => {
+    const fly = flyReclaim({ machine: null, appDeleteFails: true });
+    fly.confirmVolumeGone();
+    const person = await eraseSignedInBox("erase-app-delete-fails", fly.deps);
+    const { startedAt } = person;
+
+    const attempts = await driveRetirement(person, fly.deps, startedAt + 6 * hour, true);
+    expect(attempts.slice(0, 3).map((at) => (at - startedAt) / 1000)).toEqual([15, 45, 105]);
+    expect(attempts.at(-1)! - attempts.at(-2)!).toBe(hour);
+    expect(attempts.length).toBeLessThanOrEqual(12);
+    expect(person.receipts()).toEqual([]);
+    expect(await person.slot()).not.toBeNull();
+    expect(await person.job()).toMatchObject({ kind: "cleaning", box: { kind: "remove-app", target: { disk: null, disks: [] } } });
+    expect(new Set(fly.destructive())).toEqual(new Set([appDelete]));
+
+    fly.restoreAppDelete();
+    await driveRetirement(person, fly.deps, startedAt + 7 * hour, true);
+    const { receipt, flyCopies } = ACCOUNT_COPY.en;
+    expect(person.receipts()).toEqual([expect.stringContaining(`${receipt}\n\n${noDiskLeft.en}\n\n${flyCopies}`)]);
+    expect(await person.slot()).toBeNull();
+  });
+
+  test("the erase receipt says the box was removed earlier when it disappears after a failed app delete", async () => {
+    const fly = flyReclaim({ machine: null, appDeleteFails: true });
+    fly.confirmVolumeGone();
+    const person = await eraseSignedInBox("erase-app-removed-externally", fly.deps);
+    expect(fly.destructive()).toEqual([appDelete]);
+    expect(person.receipts()).toEqual([]);
+    expect(await person.slot()).not.toBeNull();
+
+    fly.requests.length = 0;
+    fly.removeAppExternally();
+    await driveRetirement(person, fly.deps, person.startedAt + 15_000, true);
+
+    expect(fly.requests).toEqual([`GET /v1/apps/${app}`, "GET /v1/apps", volumeList]);
+    expect(person.receipts()).toEqual([expect.stringContaining(ACCOUNT_COPY.en.reclaimedBox)]);
+    expect(await person.slot()).toBeNull();
+  });
+
+  test("the erase receipt credits an accepted app delete when confirmation comes on a later alarm", async () => {
+    const fly = flyReclaim({ machine: null, relistAfterAppDelete: true });
+    fly.confirmVolumeGone();
+    const person = await eraseSignedInBox("erase-app-confirmation-delayed", fly.deps);
+    expect(fly.destructive()).toEqual([appDelete]);
+    expect(person.receipts()).toEqual([]);
+    expect(await person.slot()).not.toBeNull();
+
+    fly.confirmVolumeGone();
+    await driveRetirement(person, fly.deps, person.startedAt + 15_000, true);
+
+    expect(fly.destructive()).toEqual([appDelete]);
+    expect(person.receipts()).toEqual([expect.stringContaining(noDiskLeft.en)]);
+    expect(await person.slot()).toBeNull();
+  });
+
+  test.each([
+    {
+      removal: "an accepted volume delete", channel: undefined, writes: [volumeDelete, appDelete],
+      disclosure: "Giraffe deleted your box while erasing your account. Giraffe could not verify a disk wipe.",
+    },
+    {
+      removal: "an external volume deletion", channel: "line", writes: [appDelete],
+      disclosure: "Giraffe ลบกล่องของคุณระหว่างการลบบัญชีนี้ Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
+    },
+  ] as const)("the erase receipt leaves a legacy disk's removal unattributed after $removal", async ({ removal, channel, writes, disclosure }) => {
+    const fly = flyReclaim({ machine: null, keepVolumeAfterDelete: false, appDeleteFails: true });
+    if (removal === "an external volume deletion") {
+      const retire = fly.deps.host.retireWipedDisk;
+      vi.spyOn(fly.deps.host, "retireWipedDisk").mockImplementationOnce((name, target) => {
+        fly.confirmVolumeGone();
+        return retire(name, target);
+      });
+    }
+    const person = await eraseSignedInBox("erase-legacy-disk-removal", fly.deps, channel);
+    expect(fly.destructive()).toEqual(writes);
+    expect(person.receipts()).toEqual([]);
+    expect(await person.slot()).not.toBeNull();
+
+    // The old writer stored the selected disk IDs but omitted the acceptance flag for a detached disk.
+    await runInDurableObject(person.stub, (_, { storage }) => {
+      const job = storage.kv.get<Erasure>(ERASE_JOB);
+      if (job?.kind !== "cleaning" || job.box.kind !== "remove-app") throw new Error("expected an app removal job");
+      const { box, target } = job.box;
+      expect(target).toEqual({ disk: null, machine: null, disks: ["vol_1"] });
+      storage.kv.put(ERASE_JOB, { ...job, box: { kind: "remove-app", box, target } } satisfies Erasure);
+    });
+
+    fly.restoreAppDelete();
+    await driveRetirement(person, fly.deps, person.startedAt + 15_000, true);
+
+    expect(fly.destructive()).toEqual([...writes, appDelete]);
+    expect(person.receipts()).toEqual([expect.stringContaining(disclosure)]);
+    expect(await person.slot()).toBeNull();
+  });
+
+  const diskDeletedBoxGone = {
+    en: "Giraffe deleted your box's disk while erasing your account, and the box has been removed. Giraffe could not verify a disk wipe.",
+    th: "Giraffe ลบดิสก์ของกล่องของคุณระหว่างการลบบัญชีนี้ และกล่องถูกนำออกแล้ว Giraffe ไม่สามารถยืนยันได้ว่าข้อมูลบนดิสก์ถูกลบแล้ว",
+  } as const;
+
+  test.each(languages)("an older build's unconfirmed app delete gets a receipt that credits the disk and names no remover ($language)", async ({ language, channel }) => {
+    const fly = flyReclaim({ machine: "machine_1", boxFailure: "health", relistAfterAppDelete: true });
+    const person = await eraseSignedInBox(`erase-older-app-delete-${language}`, fly.deps, channel);
+    await driveRetirement(person, fly.deps, person.startedAt + hour, true);
+    expect(fly.destructive()).toEqual([machineDelete, volumeDelete, appDelete]);
+    expect(person.receipts()).toEqual([]);
+    expect(await person.slot()).not.toBeNull();
+
+    // Older builds saved this step without recording whether Fly accepted the app delete.
+    await runInDurableObject(person.stub, (_, { storage }) => {
+      const job = storage.kv.get<Erasure>(ERASE_JOB);
+      if (job?.kind !== "cleaning" || job.box.kind !== "remove-app") throw new Error("expected an app removal job");
+      const { appDeleteAccepted, ...older } = job.box;
+      expect(appDeleteAccepted).toBe(true);
+      expect(older).toEqual({
+        kind: "remove-app", box: job.box.box,
+        target: { disk: "vol_1", machine: "machine_1", disks: ["vol_1"] }, wipeSkipped: true, diskDeleteAccepted: true,
+      });
+      storage.kv.put(ERASE_JOB, { ...job, box: older } satisfies Erasure);
+    });
+
+    fly.confirmVolumeGone();
+    await driveRetirement(person, fly.deps, person.startedAt + hour + 5 * 60_000, true);
+
+    const copy = ACCOUNT_COPY[language];
+    expect(fly.destructive()).toEqual([machineDelete, volumeDelete, appDelete]);
+    expect(person.receipts()).toEqual([expect.stringContaining(`${copy.receipt}\n\n${diskDeletedBoxGone[language]}\n\n${copy.flyCopies}`)]);
+    expect(await person.slot()).toBeNull();
+  });
+
+  test.each(languages)("the erase receipt credits an accepted disk delete when the app disappears after a failed app delete ($language)", async ({ language, channel }) => {
+    const fly = flyReclaim({ machine: null, keepVolumeAfterDelete: false, appDeleteFails: true });
+    const person = await eraseSignedInBox(`erase-disk-then-app-removed-${language}`, fly.deps, channel);
+    expect(fly.destructive()).toEqual([volumeDelete, appDelete]);
+    expect(person.receipts()).toEqual([]);
+    expect(await person.slot()).not.toBeNull();
+
+    fly.requests.length = 0;
+    fly.removeAppExternally();
+    await driveRetirement(person, fly.deps, person.startedAt + 15_000, true);
+
+    const copy = ACCOUNT_COPY[language];
+    expect(fly.requests).toEqual([`GET /v1/apps/${app}`, "GET /v1/apps", volumeList]);
+    expect(person.receipts()).toEqual([expect.stringContaining(`${copy.receipt}\n\n${diskDeletedBoxGone[language]}\n\n${copy.flyCopies}`)]);
+    expect(await person.slot()).toBeNull();
+  });
+
+  test("the erase receipt credits an accepted disk delete when the app disappears before its own delete", async () => {
+    const fly = flyReclaim({ machine: null, keepVolumeAfterDelete: true });
+    const person = await eraseSignedInBox("erase-disk-accepted-app-removed", fly.deps);
+    expect(fly.destructive()).toEqual([volumeDelete]);
+    expect(await person.job()).toMatchObject({ kind: "cleaning", box: { kind: "remove-volume", diskDeleteAccepted: true } });
+
+    fly.removeAppExternally();
+    await driveRetirement(person, fly.deps, person.startedAt + hour, true);
+
+    const { receipt, flyCopies } = ACCOUNT_COPY.en;
+    expect(fly.destructive()).toEqual([volumeDelete]);
+    expect(person.receipts()).toEqual([expect.stringContaining(`${receipt}\n\n${diskDeletedBoxGone.en}\n\n${flyCopies}`)]);
+    expect(await person.slot()).toBeNull();
   });
 
   test.each([false, true])("a dead removed box finishes erasure after one hour without claiming a wipe (restart: %s)", async (restart) => {

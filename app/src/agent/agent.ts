@@ -715,8 +715,9 @@ export class Agent extends DurableObject<Env> {
           return await this.#retryErasure(current.billing.kind === "pending" ? Math.min(delay, ACCOUNT_RETRY_MS) : delay);
         }
         const box = await this.#retireBoxStep({ ...current, eraseAccount: true });
-        const awaitingDiskConfirmation = box.kind === "remove-volume" && current.box.kind === "remove-volume";
-        if (box.kind === "relocate" || box === current.box || awaitingDiskConfirmation) {
+        const awaitingRemovalConfirmation = box.kind === current.box.kind &&
+          (box.kind === "remove-volume" || box.kind === "remove-app");
+        if (box.kind === "relocate" || box === current.box || awaitingRemovalConfirmation) {
           return await this.#holdEraseBox({ ...current, box });
         }
         current = { ...current, box };
@@ -752,12 +753,12 @@ export class Agent extends DurableObject<Env> {
     const now = this.#deps.clock.now();
     const wipeDeadline = "wipeFailedAt" in box && box.wipeFailedAt !== undefined
       ? box.wipeFailedAt + ACCOUNT_WIPE_GRACE_MS : null;
-    const removingDisk = (box.kind === "remove-volume" || box.kind === "remove-app" ||
-      (box.kind === "relocate" && box.resume !== "wipe-fly")) &&
-      (box.target?.disk != null || (box.target?.disks?.length ?? 0) > 0);
+    // An app with no disk left backs off too, so a failing app delete is not retried every minute.
+    const removing = (box.kind === "remove-volume" || box.kind === "remove-app" ||
+      (box.kind === "relocate" && box.resume !== "wipe-fly")) && box.target != null;
     let delay = box.kind === "unverified" && job.billing.kind === "done" ? ACCOUNT_RECEIPT_MS : ACCOUNT_RETRY_MS;
     const wipingStaticBox = box.kind === "wipe-static";
-    if (wipingStaticBox || wipeDeadline !== null || removingDisk) {
+    if (wipingStaticBox || wipeDeadline !== null || removing) {
       const graceLeft = wipeDeadline === null ? 0 : wipeDeadline - now;
       const waitingFor = wipingStaticBox || graceLeft > 0 ? "box-wipe" : "disk-delete";
       const attempts = job.boxRetry?.waitingFor === waitingFor ? job.boxRetry.attempts : 0;
@@ -841,6 +842,18 @@ export class Agent extends DurableObject<Env> {
     return this.#resolveAccountBox(person, reference);
   }
 
+  #failedWipe(step: Extract<EraseBox, { kind: "relocate"; resume: "wipe-fly" }>, eraseAccount?: true): EraseBox {
+    const now = this.#deps.clock.now();
+    const { box } = step;
+    const wipeFailedAt = eraseAccount ? (step.wipeFailedAt ?? now) : undefined;
+    const wipeFailures = box.neverServed === true && box.setup != null ? (step.wipeFailures ?? 0) + 1 : undefined;
+    if ((wipeFailures !== undefined && wipeFailures >= FAILED_SETUP_MAX_WIPE_ATTEMPTS) ||
+      (wipeFailedAt !== undefined && now - wipeFailedAt >= ACCOUNT_WIPE_GRACE_MS)) {
+      return { kind: "remove-volume", box, target: step.target, wipeSkipped: true };
+    }
+    return { ...step, wipeFailures, wipeFailedAt };
+  }
+
   async #retireBoxStep({ person, epoch, box: step, eraseAccount }: {
     readonly person: AgentKey; readonly epoch: ForgetEpoch; readonly box: EraseBox; readonly eraseAccount?: true;
   }): Promise<EraseBox> {
@@ -867,17 +880,20 @@ export class Agent extends DurableObject<Env> {
         // re-select a volume that was never part of the original proof.
         if (!("target" in step) || !step.target || !step.resume) return step;
         const check = await fly?.retirementRecheck(box.name, step.target);
-        if (check && !check.ok && check.missing) return { kind: "reclaimed", host: "fly" };
-        if (!check?.ok) return step;
-        if (check.state === "gone") {
-          // A disk that disappears before the box acknowledged a wipe never becomes a wiped box.
-          return step.resume === "wipe-fly"
-            ? { kind: "reclaimed", host: "fly" }
-            : { kind: "remove-app", box, target: step.target, wipeSkipped: step.wipeSkipped, diskDeleteAccepted: step.diskDeleteAccepted };
+        if (check && !check.ok && check.missing) {
+          const diskOnly = eraseAccount && step.resume !== "wipe-fly" && step.diskDeleteAccepted && (step.target.disk === null || step.wipeSkipped);
+          return { kind: "reclaimed", host: "fly", ...(diskOnly && { deletedDiskOnly: true }) };
         }
-        return step.resume === "wipe-fly"
-          ? { kind: "wipe-fly", box, target: step.target, verify: true, wipeFailures: step.wipeFailures, wipeFailedAt: step.wipeFailedAt }
-          : { kind: step.resume, box, target: step.target, wipeSkipped: step.wipeSkipped, diskDeleteAccepted: step.diskDeleteAccepted };
+        if (!check?.ok) return step;
+        if (step.resume === "wipe-fly") {
+          // A disk that disappears before the box acknowledged a wipe never becomes a wiped box. It waits out
+          // the wipe grace like a failed wipe, so one wrong "gone" reading can't delete a live disk early.
+          return check.state === "gone"
+            ? this.#failedWipe(step, eraseAccount)
+            : { kind: "wipe-fly", box, target: step.target, verify: true, wipeFailures: step.wipeFailures, wipeFailedAt: step.wipeFailedAt };
+        }
+        const { resume, ...removal } = step;
+        return { ...removal, kind: check.state === "gone" ? "remove-app" : resume };
       }
       case "wipe-static":
       case "wipe-fly": {
@@ -885,17 +901,7 @@ export class Agent extends DurableObject<Env> {
         const fallback = step.kind === "wipe-fly"
           ? { kind: "relocate", box, target: step.target, resume: "wipe-fly", wipeFailures: step.wipeFailures, wipeFailedAt: step.wipeFailedAt } satisfies EraseBox
           : step;
-        const failedWipe = (): EraseBox => {
-          if (fallback.kind !== "relocate") return fallback;
-          const now = this.#deps.clock.now();
-          const wipeFailedAt = eraseAccount ? (fallback.wipeFailedAt ?? now) : undefined;
-          const wipeFailures = box.neverServed === true && box.setup != null ? (fallback.wipeFailures ?? 0) + 1 : undefined;
-          if ((wipeFailures !== undefined && wipeFailures >= FAILED_SETUP_MAX_WIPE_ATTEMPTS) ||
-            (wipeFailedAt !== undefined && now - wipeFailedAt >= ACCOUNT_WIPE_GRACE_MS)) {
-            return { kind: "remove-volume", box, target: fallback.target, wipeSkipped: true };
-          }
-          return { ...fallback, wipeFailures, wipeFailedAt };
-        };
+        const failedWipe = (): EraseBox => fallback.kind === "relocate" ? this.#failedWipe(fallback, eraseAccount) : fallback;
         if (!box.incarnation) {
           const health = await deps.client.health(box.url, token);
           if (health.kind !== "up" || !health.box) return failedWipe();
@@ -915,27 +921,36 @@ export class Agent extends DurableObject<Env> {
       }
       case "remove-volume": {
         const retired = await fly?.retireWipedDisk(box.name, step.target);
-        const progress = eraseAccount && step.wipeSkipped && retired?.diskDeleteAccepted
+        const progress = eraseAccount && retired?.diskDeleteAccepted
           ? { ...step, diskDeleteAccepted: true } satisfies EraseBox
           : step;
-        if (retired?.ok) return { ...progress, kind: "remove-app" };
+        if (retired?.ok) {
+          return { ...progress, kind: "remove-app", ...(eraseAccount && { diskDeleteAccepted: progress.diskDeleteAccepted ?? false }) };
+        }
         return retired?.missing
           ? { ...progress, kind: "relocate", resume: "remove-volume" }
           : progress;
       }
       case "remove-app": {
         const removed = await fly?.removeRetiredApp(box.name);
+        const appDeleteAccepted = removed?.appDeleteAccepted ?? step.appDeleteAccepted;
         if (removed?.ok) {
-          if (eraseAccount && step.wipeSkipped && step.diskDeleteAccepted) {
-            return { kind: "reclaimed", host: "fly", deletedWithoutWipe: true };
+          if (step.target.disk !== null && !step.wipeSkipped) return { kind: "wiped", host: "fly" };
+          if (!eraseAccount) return { kind: "reclaimed", host: "fly" };
+          // Older builds never recorded an accepted app DELETE, so a box found gone is not credited to this erase.
+          if (!appDeleteAccepted) return { kind: "reclaimed", host: "fly", ...(step.diskDeleteAccepted && { deletedDiskOnly: true }) };
+          if (step.diskDeleteAccepted) return { kind: "reclaimed", host: "fly", deletedWithoutWipe: true };
+          if (step.diskDeleteAccepted === undefined && (step.target.disk != null || (step.target.disks?.length ?? 0) > 0)) {
+            return { kind: "reclaimed", host: "fly", deletedWithUnknownDiskRemoval: true };
           }
-          return step.target.disk === null || step.wipeSkipped
-            ? { kind: "reclaimed", host: "fly" }
-            : { kind: "wiped", host: "fly" };
+          return { kind: "reclaimed", host: "fly", deletedNoDiskLeft: true };
         }
-        return removed && !removed.ok && removed.missing
-          ? { ...step, kind: "relocate", resume: "remove-app" }
+        const progress = eraseAccount && appDeleteAccepted && !step.appDeleteAccepted
+          ? { ...step, appDeleteAccepted }
           : step;
+        return removed && !removed.ok && removed.missing
+          ? { ...progress, kind: "relocate", resume: "remove-app" }
+          : progress;
       }
     }
   }
@@ -944,13 +959,21 @@ export class Agent extends DurableObject<Env> {
     const now = this.#deps.clock.now();
     if (now >= job.expiresAt || (job.attempted && job.to.channel === "telegram")) return this.#finishErasure();
     const copy = ACCOUNT_COPY[job.language];
+    const box = job.box;
+    const boxDisclosure = box?.kind === "reclaimed"
+      ? box.deletedWithoutWipe ? copy.deletedUnwipedBox
+        : box.deletedNoDiskLeft ? copy.deletedBoxNoDisk
+        : box.deletedWithUnknownDiskRemoval ? copy.deletedBox
+        : box.deletedDiskOnly ? copy.deletedDisk
+        : copy.reclaimedBox
+      : null;
     this.ctx.storage.kv.put(ERASE_JOB, { ...job, attempted: true });
     const delivery = await this.#deliverAccountNotice({
       id: job.id, to: job.to, intent: "requested", reply: job.reply,
       texts: [[
         copy.receipt,
-        ...(job.box?.kind === "reclaimed" ? [job.box.deletedWithoutWipe ? copy.deletedUnwipedBox : copy.reclaimedBox] : []),
-        ...(job.box?.host === "fly" ? [copy.flyCopies] : []),
+        ...(boxDisclosure === null ? [] : [boxDisclosure]),
+        ...(box?.host === "fly" ? [copy.flyCopies] : []),
         ...(job.endedSubscription ? [copy.subscriptionEnded] : []),
         copy.stripeRecords,
         ...(job.stripeRetained ? [copy.stripeRetained] : []),

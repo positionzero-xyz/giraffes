@@ -397,13 +397,14 @@ export function flyHost(cfg: FlyConfig, fetch: Fetch, log: StepLog = () => {}, t
       const removedApp = await call("DELETE", `/apps/${name}`);
       if (!removedApp.ok) return removedApp;
       if (!success(removedApp.status) && removedApp.status !== 404) return fail(true, "box app retirement unverified");
+      const proof: { appDeleteAccepted?: true } = success(removedApp.status) ? { appDeleteAccepted: true } : {};
       const app = await call("GET", `/apps/${name}`);
-      if (!app.ok) return app;
-      if (app.status !== 404) return fail(true, "box app remains live");
+      if (!app.ok) return { ...app, ...proof };
+      if (app.status !== 404) return { ...fail(true, "box app remains live"), ...proof };
       const names = await appNames();
-      if (failed(names)) return fail(true, names.detail);
-      if (names.includes(name)) return fail(true, "box app remains live");
-      return verifyRetiredVolumes(name);
+      if (failed(names)) return { ...fail(true, names.detail), ...proof };
+      if (names.includes(name)) return { ...fail(true, "box app remains live"), ...proof };
+      return { ...await verifyRetiredVolumes(name), ...proof };
     },
   };
 }

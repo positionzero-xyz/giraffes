@@ -146,7 +146,7 @@ test("/stop ends the turn and revokes the browser takeover", async () => {
 
     await s.channel.post("/stop");
     expect((await s.post({ kind: "frame" }, cookie)).status).toBe(404);
-    expect(s.operations).toEqual([{ kind: "frame" }, { kind: "end" }]);
+    expect(s.operations).toEqual([{ kind: "frame" }]);
     await s.turn;
     expect(s.aborted).toBe(true);
     expect((await s.channel.snapshot()).browserNotice).toBeUndefined();

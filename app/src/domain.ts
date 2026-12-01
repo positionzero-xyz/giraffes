@@ -10,9 +10,18 @@ export type TimeZone = Brand<string, "TimeZone">;
 export type LocalDateTime = Brand<string, "LocalDateTime">;
 export type LocalDate = Brand<string, "LocalDate">;
 
-export const REPEATS = ["daily", "weekdays", "weekly"] as const;
-/** A routine: `anchor` is its first local time, which fixes the time of day and, for weekly, the weekday. */
-export type Repeat = { readonly every: (typeof REPEATS)[number]; readonly anchor: LocalDateTime };
+export const REPEATS = ["daily", "weekdays", "weekly", "monthly"] as const;
+export const REPEAT_DAYS = { min: 2, max: 30 } as const;
+export type RepeatDays = Brand<number, "RepeatDays">;
+export type MonthlyAnchor = Brand<string, "MonthlyAnchor">;
+/** The first local time fixes the cadence. A monthly anchor keeps the requested day even in a shorter month. */
+export type Repeat =
+  | { readonly every: "monthly"; readonly anchor: LocalDateTime | MonthlyAnchor }
+  | { readonly every: Exclude<(typeof REPEATS)[number], "monthly"> | RepeatDays; readonly anchor: LocalDateTime };
+
+export function isRepeatDays(value: number): value is RepeatDays {
+  return Number.isInteger(value) && value >= REPEAT_DAYS.min && value <= REPEAT_DAYS.max;
+}
 export type UtcMonth = Brand<string, "UtcMonth">;
 export type TimeOfDay = `${number}:${number}`;
 

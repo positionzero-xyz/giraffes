@@ -32,12 +32,13 @@ function problems({ name, inputSchema: schema }: Tool, args: Json): string[] {
       out.push(`unknown field ${k}`);
       continue;
     }
-    const branches = Array.isArray(p.anyOf) ? p.anyOf.filter(isObject) : [p];
-    const fits = branches.some((b) =>
-      typeOk(b.type, v) &&
-      (!Array.isArray(b.enum) || b.enum.includes(v)) &&
-      (name !== "task" || k !== "ref" || typeof b.pattern !== "string" || (typeof v === "string" && new RegExp(b.pattern).test(v))));
-    if (!fits) out.push(`${k} has the wrong type or value`);
+    const fits = (b: Json): boolean =>
+      Array.isArray(b.anyOf)
+        ? b.anyOf.filter(isObject).some(fits)
+        : typeOk(b.type, v) &&
+          (!Array.isArray(b.enum) || b.enum.includes(v)) &&
+          (name !== "task" || k !== "ref" || typeof b.pattern !== "string" || (typeof v === "string" && new RegExp(b.pattern).test(v)));
+    if (!fits(p)) out.push(`${k} has the wrong type or value`);
   }
   return out;
 }

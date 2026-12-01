@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   CHECKIN_KEY,
   LANGUAGES,
+  REPEAT_DAYS,
   REPEATS,
   TASK_KINDS,
   WAKEUP_KEY_PATTERN,
@@ -44,6 +45,7 @@ import { BoxWebOutcome, type BoxWebPolicy } from "../box/client";
 import {
   admitReminder,
   checkinWakeup,
+  describeRepeat,
   remindersOverCap,
   isLate,
   retime,
@@ -123,9 +125,9 @@ const StandardActionSchema = z.discriminatedUnion("type", [
     asked: z.boolean().describe("True only when the person explicitly asked you to remind them"),
     task: z.string().describe('The ref of the open task this wake-up follows up, or ""'),
     repeat: z
-      .enum(REPEATS)
+      .union([z.enum(REPEATS), z.number()])
       .nullish()
-      .describe("Only for a routine the person asked for: daily, weekdays (Monday to Friday) or weekly (the weekday of at). Omit for a one-off."),
+      .describe(`Requested routines only: daily, weekdays (Mon-Fri), weekly (weekday of at), monthly (use the requested day in at even if the first month is shorter; code uses month end), or an integer ${REPEAT_DAYS.min}-${REPEAT_DAYS.max} for every N days. Omit for one-offs.`),
     timeZone: z.string().nullable()
       .describe("IANA zone of at, such as Europe/London. Omit unless the person specified a zone for this reminder.")
       .transform((zone) => zone && /^[A-Za-z]/.test(zone) ? parseTimeZone(zone) : null)
@@ -347,7 +349,7 @@ function renderEvent(e: AgentEvent, view: TurnView, askForLateNotice: boolean): 
     case "wakeup": {
       const asked = e.origin === "person" ? " The person asked for this reminder." : "";
       const zone = e.timeZone ? ` ${e.timeZone}` : "";
-      const repeats = e.repeat ? ` It repeats ${e.repeat.every} at ${e.repeat.anchor.slice(11)}, and the next one is already scheduled.` : "";
+      const repeats = e.repeat ? ` It repeats ${describeRepeat(e.repeat)} at ${e.repeat.anchor.slice(11)}, and the next one is already scheduled.` : "";
       return `Your wake-up "${e.key}" fired: ${e.note}. Due ${human(e.dueAt, e.timeZone ?? tz)}${zone}.${asked}${repeats}${lateLine(e, e.timeZone ?? tz, askForLateNotice)}`;
     }
     case "checkin":
@@ -362,7 +364,7 @@ function renderPending(w: PendingWakeup, tz: TimeZone): string {
     case "reminder": {
       const asked = w.origin === "person" ? " (asked for by the person)" : "";
       const zone = w.timeZone ? ` ${w.timeZone}` : "";
-      const repeats = w.repeat ? ` · repeats ${w.repeat.every}` : "";
+      const repeats = w.repeat ? ` · repeats ${describeRepeat(w.repeat)}` : "";
       return `- ${w.key} · ${human(w.dueAt, w.timeZone ?? tz)}${zone}${repeats} · ${w.note}${asked}`;
     }
     case "checkin":
@@ -580,6 +582,7 @@ const REJECTION_NOTICE: Readonly<Record<ActionRejection, FixedNotice | null>> = 
   duplicate: "reminderDuplicate",
   too_far: "reminderTooFar",
   bad_time: "reminderBadTime",
+  bad_repeat: "reminderBadRepeat",
   bad_key: "reminderNotSet",
   tool_refused: "reminderNotSet",
   reserved_key: "checkinReserved",

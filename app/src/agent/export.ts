@@ -45,7 +45,7 @@ export function buildExport(sql: SqlStorage, agent: AgentRow, now: EpochMs): Exp
     createdAt: iso(r.created_at),
   }));
   const reminders = rows<{
-    key: string; kind: string; origin: string; note: string; due_at: number; status: string; repeat: string | null; repeat_anchor: string | null;
+    key: string; kind: string; origin: string; note: string; due_at: number; status: string; repeat: string | number | null; repeat_anchor: string | null;
     time_zone: string | null; created_at: number; closed_at: number | null;
   }>(sql, "SELECT key, kind, origin, note, due_at, status, repeat, repeat_anchor, time_zone, created_at, closed_at FROM wakeup ORDER BY id").map((r) => ({
     key: r.key,

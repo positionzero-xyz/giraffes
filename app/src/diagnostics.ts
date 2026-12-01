@@ -1,3 +1,5 @@
+import type { RejectedAnswer } from "./model/client";
+
 export type DrainPhase = "drain_turns_failed" | "drain_box_failed" | "drain_delivery_failed" | "drain_billing_alert_failed"
   | "drain_log_flush_failed" | "drain_compaction_failed" | "drain_prune_failed" | "drain_forget_failed" | "drain_watches_failed";
 
@@ -51,6 +53,10 @@ export type Diagnostic = DrainPhase
 
 export function diagnostic(code: Diagnostic, value?: number): void {
   console.warn(value === undefined ? { code } : { code, value });
+}
+
+export function modelAnswerRejected(turnId: string, rejection: RejectedAnswer): void {
+  console.warn({ code: "model_answer_rejected", turnId, reason: rejection.kind, detail: rejection.detail });
 }
 
 export function operatorAlertChatMigrated(oldChatId: string, newChatId: string): void {

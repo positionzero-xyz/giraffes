@@ -16,6 +16,7 @@ import {
   looseUser,
   readAttempt,
   REPAIR_ROOM_BYTES,
+  rejectedAnswerOf,
   runParse,
   type Attempt,
   type Connect,
@@ -24,6 +25,7 @@ import {
   type KeyFault,
   type Meter,
   type Parsed,
+  type RejectedAnswer,
   type SchemaMode,
   type WireResult,
 } from "../model/client";
@@ -112,7 +114,7 @@ export type OverCap = SpendScope | "included_ceiling";
 export type Served<P extends Purpose> =
   | { readonly kind: "ok"; readonly value: Output<P>; readonly call: CallRecord; readonly trimmed: boolean }
   /** Invalid output or a refusal, after the one repair in loose mode. */
-  | { readonly kind: "failed"; readonly call: CallRecord; readonly trimmed: boolean }
+  | { readonly kind: "failed"; readonly call: CallRecord; readonly trimmed: boolean; readonly rejection: RejectedAnswer }
   /** What the prompt keeps whole, the newest message with it, doesn't fit the route; nothing was sent. */
   | { readonly kind: "too_long" }
   /** Some lane is down for now; retry the batch later. */
@@ -441,7 +443,7 @@ export class ModelAccess {
     const sessionUsed = attempt.kind === "ok" && attempt.value.webOutcome !== undefined ? null : answer.session?.id ?? null;
     const call: CallRecord = { lane: "box", model: route.ref, costMicro: 0 as MicroUsd, box: { session: sessionUsed, sentThrough } };
     const trimmed = historyCut > 0;
-    return { kind: "served", served: attempt.kind === "ok" ? { kind: "ok", value: attempt.value, call, trimmed } : { kind: "failed", call, trimmed } };
+    return { kind: "served", served: attempt.kind === "ok" ? { kind: "ok", value: attempt.value, call, trimmed } : { kind: "failed", call, trimmed, rejection: rejectedAnswerOf(attempt) } };
   }
 
   async #box<P extends Purpose>(req: CallRequest<P>): Promise<LaneResult<P>> {
@@ -457,7 +459,7 @@ export class ModelAccess {
     this.#log(route, "box", "settled", 0 as MicroUsd, 0 as MicroUsd, attempt);
     const call: CallRecord = { lane: "box", model: route.ref, costMicro: 0 as MicroUsd };
     const trimmed = fitted.historyCut > 0;
-    return { kind: "served", served: attempt.kind === "ok" ? { kind: "ok", value: attempt.value, call, trimmed } : { kind: "failed", call, trimmed } };
+    return { kind: "served", served: attempt.kind === "ok" ? { kind: "ok", value: attempt.value, call, trimmed } : { kind: "failed", call, trimmed, rejection: rejectedAnswerOf(attempt) } };
   }
 
   async #key<P extends Purpose>(k: StoredKey, req: CallRequest<P>): Promise<LaneResult<P>> {
@@ -509,7 +511,7 @@ export class ModelAccess {
         return { kind: "served", served: { kind: "ok", value: last.value, call, trimmed } };
       case "invalid":
       case "refused_by_model":
-        return { kind: "served", served: { kind: "failed", call, trimmed } };
+        return { kind: "served", served: { kind: "failed", call, trimmed, rejection: rejectedAnswerOf(last) } };
       case "turned_away":
       case "in_doubt":
       case "rejected":

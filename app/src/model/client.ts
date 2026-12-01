@@ -390,10 +390,14 @@ export type KeyFault =
   /** Our side: no secret we hold opens it. */
   | "unreadable";
 
+export type RejectedAnswer =
+  | { readonly kind: "invalid"; readonly detail: string }
+  | { readonly kind: "refused"; readonly detail: "stop_refusal" };
+
 /** What one attempt meant. The single table from HTTP to meaning, shared by every protocol. */
 export type Attempt<T> =
   | { readonly kind: "ok"; readonly value: T; readonly usage: Usage | null; readonly reported: MicroUsd | null }
-  | { readonly kind: "invalid"; readonly text: string; readonly issues: string; readonly usage: Usage | null; readonly reported: MicroUsd | null }
+  | { readonly kind: "invalid"; readonly text: string; readonly issues: string; readonly detail: string; readonly usage: Usage | null; readonly reported: MicroUsd | null }
   | { readonly kind: "refused_by_model"; readonly usage: Usage | null; readonly reported: MicroUsd | null }
   /** 429 with a short Retry-After, or 529: it did not run. */
   | { readonly kind: "turned_away" }
@@ -403,6 +407,15 @@ export type Attempt<T> =
   | { readonly kind: "rejected" }
   /** Network, 408 or 5xx: it may have run and billed. */
   | { readonly kind: "in_doubt" };
+
+export type ReplyAttempt<T> =
+  | Extract<Attempt<T>, { kind: "ok" }>
+  | Extract<Attempt<T>, { kind: "invalid" }>
+  | Extract<Attempt<T>, { kind: "refused_by_model" }>;
+
+export function rejectedAnswerOf(attempt: { readonly kind: "invalid"; readonly detail: string } | { readonly kind: "refused_by_model" }): RejectedAnswer {
+  return attempt.kind === "invalid" ? { kind: "invalid", detail: attempt.detail } : { kind: "refused", detail: "stop_refusal" };
+}
 
 const SHORT_RETRY_MS = 60_000;
 
@@ -425,20 +438,36 @@ export function classify(r: Exclude<WireResult, { kind: "reply" }>): Attempt<nev
   return { kind: "rejected" };
 }
 
+function invalidDetail(error: z.ZodError): string {
+  const [issue] = error.issues;
+  if (!issue) return "schema";
+  const path = issue.path.map(String).join(".");
+  return (path || issue.code).slice(0, 120);
+}
+
+export function readAttempt<T>(r: Extract<WireResult, { kind: "reply" }>, schema: z.ZodType<T>): ReplyAttempt<T>;
+export function readAttempt<T>(r: WireResult, schema: z.ZodType<T>): Attempt<T>;
 export function readAttempt<T>(r: WireResult, schema: z.ZodType<T>): Attempt<T> {
   if (r.kind !== "reply") return classify(r);
   const { usage, reportedMicro: reported } = r;
   if (r.stop === "refusal") return { kind: "refused_by_model", usage, reported };
-  if (r.stop === "max_tokens") return { kind: "invalid", text: r.text, issues: "The reply was cut off at the output limit.", usage, reported };
+  if (r.stop === "max_tokens") return { kind: "invalid", text: r.text, issues: "The reply was cut off at the output limit.", detail: "max_tokens", usage, reported };
   let raw: unknown;
   try {
     raw = JSON.parse(r.text);
   } catch {
-    return { kind: "invalid", text: r.text, issues: "The reply was not valid JSON.", usage, reported };
+    return { kind: "invalid", text: r.text, issues: "The reply was not valid JSON.", detail: "not_json", usage, reported };
   }
   const parsed = schema.safeParse(raw);
   if (parsed.success) return { kind: "ok", value: parsed.data, usage, reported };
-  return { kind: "invalid", text: r.text, issues: parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("\n"), usage, reported };
+  return {
+    kind: "invalid",
+    text: r.text,
+    issues: parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("\n"),
+    detail: invalidDetail(parsed.error),
+    usage,
+    reported,
+  };
 }
 
 export type Reserved = { readonly id: string; readonly estimate: MicroUsd };

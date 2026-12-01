@@ -1,4 +1,4 @@
-import { diagnostic, operatorAlertChatMigrated, type Diagnostic, type DrainPhase } from "../diagnostics";
+import { diagnostic, modelAnswerRejected, operatorAlertChatMigrated, type Diagnostic, type DrainPhase } from "../diagnostics";
 import { DurableObject } from "cloudflare:workers";
 import { draftKey, issueTicket, seal, type KeyFields } from "../access/key";
 import { advanceOutsideWrite, prepareOutsideWrite, type NewOutsideApproval, type NewOutsideWrite, type OutsideProvider } from "../action/writes";
@@ -1564,9 +1564,9 @@ export class Agent extends DurableObject<Env> {
     const historyTrimmed = shown.historyLeftOut > 0 || ("trimmed" in served && served.trimmed);
     switch (served.kind) {
       case "connected":
-        return this.#commit(served.current() ? served.commit : served.withheld, shown, a.key, { kind: "served", costMicro: served.costMicro, historyTrimmed });
+        return this.#commit(served.current() ? served.commit : served.withheld, shown, a.key, { kind: "served", costMicro: served.costMicro, historyTrimmed, rejection: null });
       case "ok": {
-        const turnCall = { kind: "served", costMicro: served.call.costMicro, historyTrimmed } as const;
+        const turnCall = { kind: "served", costMicro: served.call.costMicro, historyTrimmed, rejection: null } as const;
         const proposed = served.value.actions.slice(0, TURN.maxActions).find((action) => action.type === "write_connection");
         if (mayUseConnections && proposed && !served.value.actions.some((action) => action.type === "forget")) {
           const connection = accounts.find(({ id }) => id === proposed.account);
@@ -1631,7 +1631,7 @@ export class Agent extends DurableObject<Env> {
         }
       }
       case "failed":
-        return this.#commit(planWithoutModel(shown, { kind: "model_failed" }), shown, a.key, { kind: "served", costMicro: served.call.costMicro, historyTrimmed });
+        return this.#commit(planWithoutModel(shown, { kind: "model_failed" }), shown, a.key, { kind: "served", costMicro: served.call.costMicro, historyTrimmed, rejection: served.rejection });
       case "too_long":
         return this.#commit(planWithoutModel(shown, { kind: "too_long" }), shown, a.key, { kind: "none" });
       case "over_cap": {
@@ -2034,7 +2034,10 @@ export class Agent extends DurableObject<Env> {
   ): void {
     const now = this.#deps.clock.now();
     const logs = logsForTurn({ agent, commit, view, call, startedAt: view.now, now });
-    this.#store.commitTurn(commit, logs.concat(extraLogs), now, box, seen, draft);
+    const committed = this.#store.commitTurn(commit, logs.concat(extraLogs), now, box, seen, draft);
+    if (committed && commit.outcome === "model_failed" && call.kind === "served" && call.rejection !== null) {
+      modelAnswerRejected(logs[0].id, call.rejection);
+    }
   }
 
   async #admission(view: TurnView, a: AgentRow): Promise<void> {

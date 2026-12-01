@@ -581,6 +581,23 @@ describe("money a provider may have billed", () => {
     expect(provider.seen.at(-1)!.body.messages).toEqual(expect.arrayContaining([expect.objectContaining({ content: expect.stringContaining("still there?") })]));
   });
 
+  test("a key turn the person stops is charged once, keeps the key in use, and the next message goes to the key", async () => {
+    const provider = fakeProvider([{ kind: "hang" }, reply("From your key.")]);
+    const c = await devChat("stopkey", { model: null, provider, at: "2099-11-04T10:00" });
+    await giveKey(c.agent);
+
+    await c.post("slow question");
+    await vi.waitFor(() => expect(provider.seen).toHaveLength(1));
+    await c.post("/stop");
+    await vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain("Stopped."), { timeout: 3000, interval: 10 });
+    await c.settle();
+    await c.say("next question");
+
+    expect(await c.received()).toEqual(["Stopped.", "From your key."]);
+    expect(c.logs("model_call").map((l) => [l.backend, l.status])).toEqual([["key", "in_doubt"], ["key", "settled"]]);
+    expect((await c.snapshot()).access.key?.health).toBe("ok");
+  });
+
   test("a body that stalls after the headers also times out as in_doubt", async () => {
     const stalled = Object.assign(
       async (_input: string, init?: RequestInit) =>

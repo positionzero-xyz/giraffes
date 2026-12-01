@@ -34,7 +34,7 @@ export function scripted(steps: readonly ScriptStep[], opts: { readonly compacti
   const calls: { purpose: CallPurpose; system: string; user: string }[] = [];
   let released = false;
 
-  async function play(step: ScriptStep, purpose: CallPurpose): Promise<WireResult> {
+  async function play(step: ScriptStep, purpose: CallPurpose, signal?: AbortSignal): Promise<WireResult> {
     switch (step.kind) {
       case "output": {
         const parsed = purpose === "probe" ? null : outputOf(purpose, true).safeParse(step.value);
@@ -46,7 +46,11 @@ export function scripted(steps: readonly ScriptStep[], opts: { readonly compacti
       case "throw":
         throw new Error("scripted exception from the model call");
       case "hold":
-        while (!released) await new Promise((r) => setTimeout(r, 1));
+        // An aborted request reads as a network failure, as a real fetch's does.
+        while (!released) {
+          if (signal?.aborted) return { kind: "network" };
+          await new Promise((r) => setTimeout(r, 1));
+        }
         return play(step.then, purpose);
     }
   }
@@ -65,7 +69,7 @@ export function scripted(steps: readonly ScriptStep[], opts: { readonly compacti
       calls.push({ purpose, system: req.system, user: req.user });
       const step = (purpose === "compaction" ? compaction : queue).shift();
       if (!step) throw new Error(`unexpected model call #${calls.length} (${purpose}): the script has no step left`);
-      return play(step, purpose);
+      return play(step, purpose, req.signal);
     },
   };
 }

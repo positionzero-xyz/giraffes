@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { devChat, holding, scripted } from "./testkit";
 
 const read = { type: "read_connection", operation: "mail_search", account: "", query: "unread" };
@@ -55,4 +55,31 @@ test("the reader cannot apply actions or return a result after revocation", asyn
   expect(await chat.received()).toEqual(["That connection is unavailable."]);
   expect(model.calls.map((call) => call.purpose)).toEqual(["turn"]);
   expect(await holding(chat.agent, "Private result")).toEqual([]);
+});
+
+test("/stop during a mail read stops the read at once, and the next message is answered", async () => {
+  const model = scripted([step(turn(read)), step(turn({ type: "send", text: "After stop." }))]);
+  const chat = await devChat("connected-stop", { model, at: "2099-11-04T10:00" });
+  const reads: { aborted: boolean }[] = [];
+  await runInDurableObject(env.AGENT.getByName(chat.agent), (agent) => agent.withDeps({
+    readConnection: ({ signal }) => {
+      const read = { aborted: false };
+      reads.push(read);
+      return new Promise((_resolve, reject) => signal.addEventListener("abort", () => {
+        read.aborted = true;
+        reject(new Error("the read was aborted"));
+      }, { once: true }));
+    },
+  }));
+
+  await chat.post("Anything urgent in my inbox?");
+  await vi.waitFor(() => expect(reads).toHaveLength(1));
+  await chat.post("/stop");
+  await vi.waitFor(() => expect(chat.channel.delivered.map((d) => d.text)).toContain("Stopped."), { timeout: 3000, interval: 10 });
+  await vi.waitFor(() => expect(reads[0]?.aborted).toBe(true), { timeout: 3000, interval: 10 });
+  await chat.settle();
+  await chat.say("Thanks");
+
+  expect(await chat.received()).toEqual(["Stopped.", "After stop."]);
+  expect(model.calls.map((call) => call.purpose)).toEqual(["turn", "turn"]);
 });

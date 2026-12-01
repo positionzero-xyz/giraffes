@@ -12,3 +12,8 @@ test("no fixed Thai notice uses ลงชื่อเข้าใช้ for sign
   expect(fixed.length).toBeGreaterThan(10);
   expect(fixed.filter(([, text]) => text.includes("ลงชื่อเข้า")).map(([key]) => key)).toEqual([]);
 });
+
+test("the Thai /stop replies end politely, like the other Thai notices", () => {
+  expect(NOTICES.th.stopped).toBe("หยุดแล้วค่ะ");
+  expect(NOTICES.th.nothingRunning).toBe("ไม่มีอะไรกำลังทำงานอยู่ค่ะ");
+});

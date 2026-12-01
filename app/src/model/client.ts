@@ -58,6 +58,7 @@ export type WireRequest = {
   readonly user: string;
   readonly schema: JsonSchema;
   readonly repair: { readonly previous: string; readonly issues: string } | null;
+  readonly signal?: AbortSignal;
 };
 
 /** One HTTP attempt, read only as far as HTTP. Never throws for an HTTP or network failure. */
@@ -118,9 +119,14 @@ function authHeaders(e: Endpoint): Record<string, string> {
   return e.auth === "x-api-key" ? { "x-api-key": e.key.reveal() } : { authorization: `Bearer ${e.key.reveal()}` };
 }
 
-async function post(fetch: Fetch, url: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<PostResult> {
+function fetchSignal(timeoutMs: number, stop?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return stop === undefined ? timeout : AbortSignal.any([timeout, stop]);
+}
+
+async function post(fetch: Fetch, url: string, headers: Record<string, string>, body: string, timeoutMs: number, stop?: AbortSignal): Promise<PostResult> {
   try {
-    const res = await fetch(url, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", ...headers }, body, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(url, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", ...headers }, body, signal: fetchSignal(timeoutMs, stop) });
     if (res.status >= 300 && res.status < 400) {
       void res.body?.cancel().catch(() => {});
       return { kind: "provider_fault", reason: "redirect" };
@@ -181,7 +187,7 @@ function anthropic(fetch: Fetch, e: Endpoint, timeouts: ProviderTimeouts): Model
         messages,
         ...(output ? { output_config: output } : {}),
       });
-      const res = await post(fetch, `${e.baseUrl}/v1/messages`, { "anthropic-version": "2023-06-01", ...authHeaders(e), ...e.headers }, body, timeouts[req.route.purpose]);
+      const res = await post(fetch, `${e.baseUrl}/v1/messages`, { "anthropic-version": "2023-06-01", ...authHeaders(e), ...e.headers }, body, timeouts[req.route.purpose], req.signal);
       if (res.kind !== "body") return res;
       const parsed = AnthropicReply.safeParse(jsonOf(res.body));
       if (!parsed.success) return UNREADABLE_REPLY;
@@ -243,7 +249,7 @@ function openai(fetch: Fetch, e: Endpoint, timeouts: ProviderTimeouts): ModelCli
         response_format: format,
         ...(req.route.effort ? { reasoning_effort: req.route.effort } : {}),
       });
-      const res = await post(fetch, `${e.baseUrl}/chat/completions`, { ...authHeaders(e), ...e.headers }, body, timeouts[req.route.purpose]);
+      const res = await post(fetch, `${e.baseUrl}/chat/completions`, { ...authHeaders(e), ...e.headers }, body, timeouts[req.route.purpose], req.signal);
       if (res.kind !== "body") return res;
       const parsed = OpenAIReply.safeParse(jsonOf(res.body));
       if (!parsed.success) return UNREADABLE_REPLY;
@@ -294,7 +300,7 @@ function bridge(fetch: Fetch, e: Endpoint, timeouts: ProviderTimeouts): ModelCli
   return {
     async send(req) {
       const body = bridgeBody({ model: req.route.model, system: req.system, user: req.user, jsonSchema: req.schema });
-      const res = await post(fetch, `${e.baseUrl}/parse`, {}, body, timeouts[req.route.purpose]);
+      const res = await post(fetch, `${e.baseUrl}/parse`, {}, body, timeouts[req.route.purpose], req.signal);
       if (res.kind === "provider_fault") return res;
       if (res.kind !== "body") return { kind: "unreachable" };
       return readBridgeReply(jsonOf(res.body)) ?? UNREADABLE_REPLY;
@@ -485,6 +491,7 @@ export type ParseRequest<T> = {
   readonly system: string;
   readonly user: string;
   readonly schema: z.ZodType<T>;
+  readonly signal?: AbortSignal;
 };
 
 /** `fenced`: `live` turned false, so the next attempt was never sent. */
@@ -513,7 +520,7 @@ export async function runParse<T>(client: ModelClient, req: ParseRequest<T>, met
     sent++;
     let wire: WireResult;
     try {
-      wire = await client.send({ route: req.route, mode: req.mode, system: req.system, user: req.user, schema, repair });
+      wire = await client.send({ route: req.route, mode: req.mode, system: req.system, user: req.user, schema, repair, ...(req.signal ? { signal: req.signal } : {}) });
     } catch (err) {
       meter.settle(reserved, req.route, { kind: "in_doubt" });
       throw err;

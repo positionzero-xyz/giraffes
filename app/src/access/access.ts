@@ -142,8 +142,8 @@ export type BoxAnswer =
 
 export interface BoxLane {
   state(): BoxState | null;
-  parse(req: { readonly purpose: CallPurpose; readonly model: string; readonly system: string; readonly user: string; readonly jsonSchema: JsonSchema }, claim: Claim): Promise<BoxAnswer>;
-  agent(req: BoxAgentRequest, claim: Claim): Promise<BoxAnswer>;
+  parse(req: { readonly purpose: CallPurpose; readonly model: string; readonly system: string; readonly user: string; readonly jsonSchema: JsonSchema }, claim: Claim, stop?: AbortSignal): Promise<BoxAnswer>;
+  agent(req: BoxAgentRequest, claim: Claim, stop?: AbortSignal): Promise<BoxAnswer>;
 }
 
 export type Clock = { now(): EpochMs };
@@ -167,6 +167,8 @@ export type CallRequest<P extends Purpose> = {
   readonly plan: Plan;
   /** Checked before each lane and before each request a lane sends. */
   readonly claim: Claim;
+  /** Set when the person can stop this call while it is in flight. */
+  readonly stop?: AbortSignal;
 } & (P extends "turn"
   ? { readonly box: BoxTurnPrompt; readonly files?: readonly TurnFile[]; readonly readConnection?: true }
   : { readonly box?: never; readonly files?: never; readonly readConnection?: never })
@@ -427,7 +429,7 @@ export class ModelAccess {
     if (turn === null || fresh === null) return { kind: "next", tooLong: true };
     const files = req.files ?? [];
     const tools = req.readConnection ? AGENT_TOOLS : AGENT_TOOLS.filter((tool) => !tool.name.endsWith("_connection"));
-    const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools, ...(box.web ? { web: box.web } : {}), ...(files.length > 0 ? { files } : {}) }, req.claim);
+    const answer = await this.deps.box.agent({ model: route.model, append, session, turn: turn.user, fresh: fresh.user, tools, ...(box.web ? { web: box.web } : {}), ...(files.length > 0 ? { files } : {}) }, req.claim, req.stop);
     if (answer.kind === "fenced") return answer;
     if (answer.kind === "no_files") return { kind: "next", unreadable: true };
     if (answer.kind === "moved_on") return { kind: "next", transient: answer.transient, told: answer.told };
@@ -451,7 +453,7 @@ export class ModelAccess {
     const route = routeFor({ kind: "box", provider: "claude" }, req.purpose);
     const fitted = this.#fit(route, "strict", req);
     if (fitted === null) return { kind: "next", tooLong: true };
-    const answer = await this.deps.box.parse({ purpose: req.purpose, model: route.model, system: req.system, user: fitted.user, jsonSchema: jsonSchemaOf(OUTPUTS[req.purpose]) }, req.claim);
+    const answer = await this.deps.box.parse({ purpose: req.purpose, model: route.model, system: req.system, user: fitted.user, jsonSchema: jsonSchemaOf(OUTPUTS[req.purpose]) }, req.claim, req.stop);
     if (answer.kind === "fenced") return answer;
     if (answer.kind === "no_files") return { kind: "next" };
     if (answer.kind === "moved_on") return { kind: "next", transient: answer.transient, told: answer.told };
@@ -479,7 +481,7 @@ export class ModelAccess {
     if (fitted === null) return { kind: "next", tooLong: true };
     const client = this.deps.connect(endpointOf(k, opened.key, await sessionOf(agent)));
     const meter = this.#meter("byok", k.capMicro, "key");
-    const out = await runParse(client, { route, mode: k.mode, system: req.system, user: fitted.user, schema: outputOf(req.purpose, req.readConnection) }, meter, req.claim.live);
+    const out = await runParse(client, { route, mode: k.mode, system: req.system, user: fitted.user, schema: outputOf(req.purpose, req.readConnection), signal: req.stop }, meter, req.claim.live);
     if (out.fenced) return FENCED;
     const last = out.last;
     if (last?.kind === "fault") return this.#rested(k, last.fault, last.retryAfterMs, last.fault === "rate", req.claim);
@@ -492,7 +494,7 @@ export class ModelAccess {
     const fitted = this.#fit(route, inc.mode, req);
     if (fitted === null) return { kind: "next", tooLong: true };
     const meter = this.#meter("included", inc.capMicro, "included");
-    const out = await runParse(this.deps.connect(inc.endpoint), { route, mode: inc.mode, system: req.system, user: fitted.user, schema: outputOf(req.purpose, req.readConnection) }, meter, req.claim.live);
+    const out = await runParse(this.deps.connect(inc.endpoint), { route, mode: inc.mode, system: req.system, user: fitted.user, schema: outputOf(req.purpose, req.readConnection), signal: req.stop }, meter, req.claim.live);
     if (out.fenced) return FENCED;
     const last = out.last;
     if (last?.kind === "fault") {

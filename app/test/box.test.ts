@@ -599,6 +599,18 @@ describe("box client", () => {
     expect(await boxClient(hang, { parseMs: 20, healthMs: 20 }).health("https://b", token)).toMatchObject({ kind: "unavailable" });
   });
 
+  test("a request the caller stops is stopped, not unavailable", async () => {
+    const hang: Fetch = (_url, init) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+    const agentReq = { model: "claude-haiku-5-5", append: "a", session: null, turn: "t", fresh: "f", tools: [] };
+    const stop = new AbortController();
+    const parsing = boxClient(hang).parse("https://b", token, req, stop.signal);
+    const answering = boxClient(hang).agent("https://b", token, agentReq, { stop: stop.signal });
+    stop.abort();
+    expect(await parsing).toEqual({ kind: "stopped" });
+    expect(await answering).toEqual({ kind: "stopped" });
+  });
+
   test("a 412 stale is stale, never signed out, and any other 412 is unavailable", async () => {
     const agentReq = { model: "claude-haiku-5-5", append: "a", session: null, turn: "t", fresh: "f", tools: [] };
     expect(await boxClient(answering(412, { error: "stale" })).parse("https://b", token, req)).toEqual({ kind: "stale" });
@@ -697,6 +709,47 @@ describe("a turn on the person's own Claude Code session", () => {
   }
 
   const quietReply = (): BoxReplyStep => ({ kind: "reply", step: turn({ actions: [quiet()] }) });
+
+  test("/stop aborts a hanging box turn, sends no late reply, and the next message answers normally", async () => {
+    const { box, c } = await signedIn("stop-turn");
+    box.replies.push({ kind: "hang", step: chat("Too late.") }, { kind: "reply", step: chat("After stop.") });
+
+    await c.post("slow question");
+    await vi.waitFor(() => expect(box.parses).toHaveLength(1));
+    await c.post("/stop");
+
+    await vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain("Stopped."), { timeout: 3000, interval: 10 });
+    expect(box.aborts).toContain("/agent");
+
+    await c.post("next question");
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Stopped.", "After stop."]);
+    expect(c.channel.delivered.map((d) => d.text)).not.toContain("Too late.");
+    expect(c.logs("turn").map((r) => r.outcome)).toContain("stopped");
+  });
+
+  test("/stop with nothing running says so and sends nothing to the box", async () => {
+    const { box, c } = await signedIn("stop-idle");
+
+    await c.say("/stop");
+
+    expect(await c.received()).toEqual(["Nothing is running."]);
+    expect(box.parses).toEqual([]);
+  });
+
+  test("a stopped message is not offered to /retry", async () => {
+    const { box, c } = await signedIn("stop-no-retry");
+    box.replies.push({ kind: "hang", step: chat("Too late.") });
+    await c.post("slow question");
+    await vi.waitFor(() => expect(box.parses).toHaveLength(1));
+    await c.post("/stop");
+    await vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain("Stopped."), { timeout: 3000, interval: 10 });
+
+    await c.say("/retry");
+
+    expect(await c.received()).toEqual(["Stopped.", NOTICE.retryNone]);
+  });
 
   async function planProposed(user: string) {
     const { box, c } = await signedIn(user, "2099-11-04T08:00");
@@ -1491,6 +1544,45 @@ describe("connecting a Claude plan", () => {
       ["box", "rejected"],
     ]);
     expect(model.calls).toHaveLength(0);
+  });
+
+  test("a box turn the person stops leaves their next message on the box, not their backup key", async () => {
+    const box = fakeBox({ signedIn: true });
+    const provider = fakeProvider([{ kind: "output", value: { actions: [{ type: "send", text: "From your key." }], tasks: [], about: "" } }]);
+    const c = await devChat("stopbk", { model: scripted([]), provider, at: "2099-11-04T10:00", box: box.deps });
+    await c.say("/claude");
+    await giveKey(c.agent, { backup: true });
+    await c.received();
+    box.replies.push({ kind: "hang", step: chat("Too late.") });
+    await c.post("slow question");
+    await vi.waitFor(() => expect(box.parses).toHaveLength(1));
+    await c.post("/stop");
+    await vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain("Stopped."), { timeout: 3000, interval: 10 });
+    expect(box.aborts).toContain("/agent");
+    await c.settle();
+
+    box.replies.push({ kind: "reply", step: chat("Back on your plan.") });
+    await c.say("next question");
+
+    expect(await c.received()).toEqual(["Stopped.", "Back on your plan."]);
+    expect(provider.seen).toHaveLength(0);
+    expect(c.logs("model_call").map((r) => [r.backend, r.status])).toEqual([["box", "settled"]]);
+  });
+
+  test("a box turn that answers leaves the next message on the box", async () => {
+    const box = fakeBox({ signedIn: true });
+    const provider = fakeProvider([{ kind: "output", value: { actions: [{ type: "send", text: "From your key." }], tasks: [], about: "" } }]);
+    const c = await devChat("ctlbk", { model: scripted([]), provider, at: "2099-11-04T10:00", box: box.deps });
+    await c.say("/claude");
+    await giveKey(c.agent, { backup: true });
+    await c.received();
+    box.replies.push({ kind: "reply", step: chat("First answer.") }, { kind: "reply", step: chat("Back on your plan.") });
+
+    await c.say("slow question");
+    await c.say("next question");
+
+    expect(await c.received()).toEqual(["First answer.", "Back on your plan."]);
+    expect(provider.seen).toHaveLength(0);
   });
 
   test("a person's own key backs up their box only after they said yes", async () => {

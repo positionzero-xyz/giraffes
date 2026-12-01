@@ -12,15 +12,27 @@ async function offer(user: string) {
   const offered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<"completed" | "timed_out">();
   const operations: TakeoverOperation[] = [];
+  let aborted = false;
   const client: BoxClient = {
     ...box.deps.client,
-    async agent(url, token, req, observer) {
-      if (observer) {
-        await observer.offer();
-        offered.resolve();
-        if (await release.promise === "timed_out") await observer.ended(true);
+    async agent(url, token, req, { stop, takeover } = {}) {
+      if (takeover) {
+        const abort = () => release.resolve("completed");
+        stop?.addEventListener("abort", abort, { once: true });
+        try {
+          await takeover.offer();
+          offered.resolve();
+          const ending = await release.promise;
+          if (stop?.aborted) {
+            aborted = true;
+            return { kind: "stopped" };
+          }
+          if (ending === "timed_out") await takeover.ended(true);
+        } finally {
+          stop?.removeEventListener("abort", abort);
+        }
       }
-      return box.deps.client.agent(url, token, req);
+      return box.deps.client.agent(url, token, req, { stop });
     },
     async browser(_url, _token, _id, op) {
       operations.push(op);
@@ -58,7 +70,7 @@ async function offer(user: string) {
     const approve = (code: string, as = user) => SELF.fetch(ORIGIN + "/webhook/dev", {
       method: "POST", body: JSON.stringify({ user: as, text: "/browser " + code, id: crypto.randomUUID() }),
     });
-    return { channel, operations, post, open, approve, token, release: () => release.resolve("completed"), timeOut: () => release.resolve("timed_out"), turn };
+    return { channel, operations, post, open, approve, token, get aborted() { return aborted; }, release: () => release.resolve("completed"), timeOut: () => release.resolve("timed_out"), turn };
   } catch (error) {
     release.resolve("completed");
     await turn;
@@ -119,6 +131,27 @@ test("turn completion revokes even an approved browser", async () => {
     await s.turn;
     expect((await s.post({ kind: "frame" }, cookie)).status).toBe(404);
     expect((await s.channel.snapshot()).browserNotice).toBeUndefined();
+  } finally {
+    s.release();
+    await s.turn;
+  }
+});
+
+test("/stop ends the turn and revokes the browser takeover", async () => {
+  const s = await offer("takeover-stop");
+  try {
+    const { code, cookie } = await s.open();
+    await s.approve(code);
+    expect((await s.post({ kind: "frame" }, cookie)).status).toBe(200);
+
+    await s.channel.post("/stop");
+    expect((await s.post({ kind: "frame" }, cookie)).status).toBe(404);
+    expect(s.operations).toEqual([{ kind: "frame" }]);
+    await s.turn;
+    expect(s.aborted).toBe(true);
+    expect((await s.channel.snapshot()).browserNotice).toBeUndefined();
+    expect((await s.channel.snapshot()).outbox.map((reply) => reply.texts[0])).toContain("Stopped.");
+    expect((await s.channel.snapshot()).outbox.map((reply) => reply.texts[0])).not.toContain("Turn complete.");
   } finally {
     s.release();
     await s.turn;

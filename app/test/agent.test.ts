@@ -588,6 +588,153 @@ describe("reminders", () => {
   });
 });
 
+describe("stopping a turn", () => {
+  const told = (c: DevChat, text: string) =>
+    vi.waitFor(() => expect(c.channel.delivered.map((d) => d.text)).toContain(text), { timeout: 3000, interval: 10 });
+  const inboxRows = (c: DevChat) =>
+    runInDurableObject(env.AGENT.get(env.AGENT.idFromName(c.agent)), (_agent, state) =>
+      state.storage.sql.exec<{ event_key: string; status: string; outcome: string | null }>("SELECT event_key, status, outcome FROM inbox ORDER BY seq").toArray());
+
+  test("/stop inside the quiet window stops a waiting plain message before it starts", async () => {
+    const model = scripted([chat("Too late.")]);
+    const c = await devChat("stopquiet", { model, at: "2099-11-04T10:00" });
+    const start = c.clock.now();
+
+    await c.post("do not answer this", { id: "quiet-stop", advanceClock: false });
+    await c.settle();
+    expect(model.calls).toHaveLength(0);
+    c.clock.set(plusMs(start, 500));
+    await c.post("/stop", { id: "quiet-stop-command" });
+    await told(c, "Stopped.");
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Stopped."]);
+    expect(model.calls).toHaveLength(0);
+    expect(await inboxRows(c)).toEqual([
+      { event_key: "dev:quiet-stop", status: "done", outcome: "stopped" },
+      { event_key: "dev:quiet-stop-command", status: "done", outcome: "no_model" },
+    ]);
+  });
+
+  test("a message sent after /stop in the quiet window is still answered", async () => {
+    const model = scripted([chat("After stop.")]);
+    const c = await devChat("stopnext", { model, at: "2099-11-04T10:00" });
+
+    await c.post("do not answer this", { id: "quiet-stop-next", advanceClock: false });
+    await c.post("/stop", { id: "quiet-stop-next-command" });
+    await told(c, "Stopped.");
+    await c.settle();
+    await c.say("what did I ask next?", { id: "after-quiet-stop" });
+
+    expect(await c.received()).toEqual(["Stopped.", "After stop."]);
+    expect(model.calls).toHaveLength(1);
+    expect(model.calls[0].user).toContain("Person: what did I ask next?");
+    model.assertDone();
+  });
+
+  test.each([
+    { label: "at 0 ms", delays: [0] },
+    { label: "at 1500 ms", delays: [1500] },
+    { label: "after several quick messages", delays: [500, 250, 0] },
+  ])("/stop during the quiet window $label cancels waiting messages without a model call", async ({ delays }) => {
+    const model = scripted([chat("First answer after stop.")]);
+    const c = await devChat("stop-waiting", { model, at: "2099-11-04T10:00" });
+    const start = c.clock.now();
+    const stopAt = start + Math.max(...delays);
+    for (const [i, delay] of delays.entries()) {
+      c.clock.set((stopAt - delay) as typeof start);
+      await c.post(`waiting message ${i + 1}`, { advanceClock: false });
+    }
+
+    c.clock.set(stopAt as typeof start);
+    await c.post("/stop");
+    c.clock.set((stopAt + 7_000) as typeof start);
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Stopped."]);
+    expect(model.calls).toHaveLength(0);
+    expect(c.logs("model_call")).toEqual([]);
+    expect(c.logs("turn").map((l) => l.outcome)).toEqual(["stopped", "no_model"]);
+    expect((await c.snapshot()).spendThisMonthMicro).toBe(0);
+
+    await c.say("new question");
+    expect(await c.received()).toEqual(["First answer after stop."]);
+    model.assertDone();
+  });
+
+  test("/stop after the reply is delivered says nothing is running", async () => {
+    const model = scripted([chat("Already answered.")]);
+    const c = await devChat("stop-after-reply", { model, at: "2099-11-04T10:00" });
+    await c.say("question");
+    expect(await c.received()).toEqual(["Already answered."]);
+
+    await c.say("/stop");
+
+    expect(await c.received()).toEqual(["Nothing is running."]);
+    expect(c.logs("turn").map((l) => l.outcome)).toEqual(["acted", "no_model"]);
+  });
+
+  test("/stop ends a held turn on our lane at once, nothing retries it, and the next message is answered", async () => {
+    const model = scripted([hold(chat("Too late.")), chat("After stop.")]);
+    const c = await devChat("stopdev", { model, at: "2099-11-04T10:00" });
+
+    await c.post("slow question");
+    await until(() => model.calls.length === 1);
+    await c.post("/stop");
+    await told(c, "Stopped.");
+    await c.settle();
+    await c.say("next question");
+
+    expect(await c.received()).toEqual(["Stopped.", "After stop."]);
+    expect(c.logs("turn").map((l) => [l.eventKind, l.outcome])).toEqual([["message", "stopped"], ["message", "no_model"], ["message", "acted"]]);
+    expect(c.logs("model_call").map((l) => [l.backend, l.status])).toEqual([["included", "in_doubt"], ["included", "settled"]]);
+    model.assertDone();
+  });
+
+  test.each([
+    ["one-off reminder", schedule("call-mom", "2099-11-04T18:00", "Remind: call mom")],
+    ["daily routine", routine("call-mom", "2099-11-04T18:00", "Remind: call mom", "daily")],
+  ])("/stop during a %s's turn says nothing is running, and the reminder still arrives", async (_, set) => {
+    const model = scripted([turn({ actions: [set, send("Set.")] }), hold(chat("Time to call mom."))]);
+    const c = await devChat("stoprem", { model, at: "2099-11-04T10:00" });
+    await c.say("remind me at 6pm to call mom");
+    expect(await c.received()).toEqual(["Set."]);
+
+    c.clock.set(local("2099-11-04T18:00"));
+    const firing = c.settle();
+    await until(() => model.calls.length === 2);
+    await c.post("/stop");
+    await told(c, "Nothing is running.");
+    model.release();
+    await firing;
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Nothing is running.", "Time to call mom."]);
+    expect(c.logs("turn").map((l) => l.outcome)).not.toContain("stopped");
+    model.assertDone();
+  });
+
+  test("/stop during the daily check-in says nothing is running, and the check-in still arrives", async () => {
+    const model = scripted([chat("Hi!"), hold(chat("Morning! Anything on today?"))]);
+    const c = await devChat("stopcheckin", { model, at: "2099-11-04T10:00" });
+    await c.say("hi");
+    expect(await c.received()).toEqual(["Hi!"]);
+
+    c.clock.set(local("2099-11-05T09:00"));
+    const firing = c.settle();
+    await until(() => model.calls.length === 2);
+    await c.post("/stop");
+    await told(c, "Nothing is running.");
+    model.release();
+    await firing;
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Nothing is running.", "Morning! Anything on today?"]);
+    expect(c.logs("turn").filter((l) => l.eventKind === "checkin").map((l) => l.outcome)).not.toContain("stopped");
+    model.assertDone();
+  });
+});
+
 describe("routines", () => {
   const reminders = async (c: Awaited<ReturnType<typeof devChat>>) =>
     (await c.snapshot()).pendingWakeups.filter((w) => w.kind === "reminder").map((w) => [w.key, wall(w.dueAt), w.kind === "reminder" ? w.repeat : null]);

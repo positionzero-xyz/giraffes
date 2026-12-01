@@ -126,6 +126,27 @@ describe("log shipping", () => {
     expect(counts).toEqual({ agents: 1, turns: 1, unasked: 1, lifecycle: 1, calls: 1, rejections: 1, onboarding: 1, tasks: 1, completions: 1 });
   });
 
+  test("a stopped turn flushes to the ledger", async () => {
+    const ledger = d1Ledger(env.LEDGER);
+    await ledger.append([
+      {
+        stream: "turn",
+        id: "p:dev:stop|dev:stopped",
+        agent: agent("stop"),
+        eventKind: "message",
+        batchSize: 1,
+        outcome: "stopped",
+        refusedForBudget: false,
+        costMicro: micro(0),
+        attempts: 1,
+        startedAt: at,
+        finishedAt: at,
+      },
+    ]);
+
+    expect(await env.LEDGER.prepare("SELECT outcome FROM turn_log WHERE id = 'p:dev:stop|dev:stopped'").first()).toEqual({ outcome: "stopped" });
+  });
+
   test("a row the ledger refuses fails the flush instead of vanishing", async () => {
     const ledger = d1Ledger(env.LEDGER);
     const refused = {

@@ -46,6 +46,7 @@ export type Diagnostic = DrainPhase
   | "stripe_portal_failed"
   | "stripe_refresh_failed"
   | "stripe_standing_unavailable"
+  | "stop_failed"
   | "telegram_callback_failed"
   | "export_failed"
   | "telegram_typing_failed"

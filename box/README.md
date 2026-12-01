@@ -11,7 +11,12 @@ person's own Claude account and answers the Worker over HTTP. The contract is
 - `src/server.ts` serves `GET /health`, `POST /parse`, `POST /agent`, `POST /erase` and the sign-in routes. `src/erase.ts`
   holds what an erase removes and keeps, and the box's record of its erases. `src/auth.ts` checks the bearer token and
   sign-in tickets. `src/signin.html` is the page a person opens from the sign-in link.
-- `src/claude.ts` runs one `claude -p` turn. `app/dev/bridge.ts` serves the same turn locally without auth.
+- `src/claude.ts` runs one `claude -p` turn. `app/dev/bridge.ts` serves the same turn locally without auth. When
+  `main.ts` finds at start that bubblewrap can start a sandbox, the person's own turns get Bash, Read, Write, Edit, Glob and
+  Grep in `$HOME/work`, and turns with the web policy also get a headless browser (Playwright MCP) walled off by bubblewrap.
+  `GET /health` reports it as `tools`. Docker's default seccomp filter stops bubblewrap, so the box turns its tools off there.
+  Fly Machines are expected to have no such filter (not yet checked on Fly). Run with `--security-opt seccomp=unconfined` to
+  get tools locally.
 - `Dockerfile` builds the image from this directory: `docker build -t giraffes-box:mvp box`. `entrypoint.sh` runs
   `lockdown.sh` as root, then drops to `agent` (uid 1001) and starts the server. `lockdown.sh` creates `/data/home` (`HOME`),
   `/data/claude` (`CLAUDE_CONFIG_DIR`) and `/data/box-state` (`BOX_STATE_DIR`) on the volume and hands them to `agent`. It
@@ -25,6 +30,10 @@ person's own Claude account and answers the Worker over HTTP. The contract is
   order before its text answer; `MOCK_DUMPS=<host-dir>` chooses that folder and keeps the raw requests for inspection.
 - `push.sh <fly-app>` builds for linux/amd64 and pushes `registry.fly.io/<fly-app>:<git short sha>`. It refuses when `box/`
   has uncommitted changes. Log docker in to `registry.fly.io` first.
+- `node test/tools-image.mjs <image> [check...]` runs the image with tools on, plants a fake sign-in, and drives `/agent` with
+  scripted tool calls: a script run, a browser page, every credential-read trick, files planted for the next turn, a session
+  message from a script, a group turn, an erase after a locked folder, and (`memory`) peak memory loading a heavy page.
+  `SECCOMP=default` keeps Docker's filter, where the box must turn its tools off.
 - `npm test` runs `test/*.test.ts` against `test/fake-claude.mjs`, and `agent.test.ts` and `erase.test.ts` against the
   pinned CLI and `mock-api.mjs` on free ports chosen per run. It needs Node 24; the CLI tests skip until `npm ci` has run here.
 
@@ -38,11 +47,19 @@ installs only the glibc binary.
 | Base image | `node:24-bookworm-slim@sha256:c86ecead…920c` (Node 24.22.2) | Docker Hub |
 | Claude Code | 2.1.316, `sha512-i3BpzyDkcCPnsa0CSkWgxGPs7WMsyqDkxkqT0SDxyEC5XMIxEmcUmluWRHG9VSeBY8Vyv+l9X34JvJ/Bj54nBQ==` | npm `@anthropic-ai/claude-code` |
 | Claude Code binary | 2.1.316, `sha512-RQDM6N285IjNKcmlPRriayNzpTkEJreAw5/vBU+V0R3qljkQ5z6/pSbzcVUAXvasoOlvub0RIma3NWvSuZA8Cg==` | npm `@anthropic-ai/claude-code-linux-x64` |
+| Playwright MCP | 0.0.86, `sha512-4SL9OSINmik3+EObCYJIxH8BkhcqqGU6CM8XIgztW015iBVR9WR6Q0xF180Ery+xuEVyyK5r6nC2bOg3zjgCoA==` | npm `@playwright/mcp` |
+| Browser | Chrome for Testing headless shell 159.0.8154.6 (Playwright build 1255) | installed by Playwright MCP 0.0.86 |
+| Sandbox | bubblewrap 0.8.0, socat 1.7.4.4 | Debian bookworm |
 
-The image is 830 MB on disk and 238 MB as a gzipped `docker save`. The Claude Code binary is 314 MB of that.
+The image is 1.73 GB on disk and 494 MB as a gzipped `docker save` (839 MB and 240 MB before the browser). The Claude Code
+binary is 314 MB of that, the headless browser 282 MB, and its system libraries and fonts most of the rest.
 
 ## Measurements
 
 The spike in commit `0446308` measured the CLI with an instant mock model on Docker Desktop (WSL2, 12 CPUs). A `claude -p`
 turn peaks at about 195 MiB whatever the prompt size, spends about 290 ms of CPU, and takes about 285 ms end to end through
 the bridge. `docker start` to listening took about 280 ms. The scripts and the Chromium numbers are in that commit.
+
+With the browser, a turn that loads `https://www.lazada.co.th/` and snapshots it peaks at 608 to 614 MiB for the whole box
+(cgroup `memory.peak`, three runs, `--memory 2g` with no swap, no OOM kill), and `https://www.agoda.com/th-th/` at 596 MiB.
+The box has 2 GB.

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { diagnostic, errorCode, type EraseArea } from "./diagnostics.ts";
 
@@ -78,13 +78,26 @@ const RETRIES = 10;
 const RETRY_DELAY = 100;
 const retrySleep = new Int32Array(new SharedArrayBuffer(4));
 
+/** Gives the owner back every folder under path, which the agent's code may have locked with chmod. */
+function unlock(path: string): void {
+  if (!lstatSync(path).isDirectory()) return;
+  chmodSync(path, 0o700);
+  for (const name of readdirSync(path)) unlock(join(path, name));
+}
+
 function remove(path: string, area: EraseArea): void {
+  let unlocked = false;
   for (let attempt = 0; ; attempt++) {
     try {
       rmSync(path, GONE);
       return;
     } catch (err) {
       const error = errorCode(err);
+      if (error === "EACCES" && !unlocked) {
+        unlocked = true;
+        unlock(path);
+        continue;
+      }
       if (!RETRYABLE.has(error) || attempt === RETRIES) {
         diagnostic({ code: "erase_delete_failed", area, error });
         throw err;

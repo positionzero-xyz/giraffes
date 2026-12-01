@@ -83,7 +83,7 @@ export type Connect = (e: Endpoint) => ModelClient;
 
 /** How long one attempt may take, headers and body together, before it counts as in doubt. */
 export type ProviderTimeouts = Readonly<Record<CallPurpose, number>>;
-export const PROVIDER_TIMEOUT_MS: ProviderTimeouts = { turn: 60_000, compaction: 60_000, planning: 25_000, probe: 20_000 };
+export const PROVIDER_TIMEOUT_MS: ProviderTimeouts = { turn: 60_000, compaction: 120_000, planning: 25_000, probe: 20_000 };
 
 export const LOOSE_INSTRUCTION = "Reply with only one JSON object that matches this JSON Schema:";
 const REPAIR_INSTRUCTION = "That reply didn't match the schema. Reply with only the corrected JSON object.";

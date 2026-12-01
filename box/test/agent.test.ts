@@ -230,9 +230,12 @@ describe("an agent turn through the real Claude Code CLI", { skip: existsSync(CL
     const project = readdirSync(projects).find((name) => existsSync(join(projects, name, `${session}.jsonl`)));
     assert.ok(project);
     const transcript = join(projects, project, `${session}.jsonl`);
-    const blocked = join(projects, "!blocked-lookup-cleanup", `${session}.jsonl`);
-    mkdirSync(blocked, { recursive: true });
-    t.after(() => rmSync(blocked, { recursive: true, force: true }));
+    const blockedProject = join(projects, "!blocked-lookup-cleanup");
+    mkdirSync(join(blockedProject, `${session}.jsonl`), { recursive: true });
+    t.after(() => {
+      rmSync(blockedProject, { recursive: true, force: true });
+      rmSync(transcript, { force: true });
+    });
 
     const outside = "Cinema listings for today only";
     writeFileSync(script, JSON.stringify({

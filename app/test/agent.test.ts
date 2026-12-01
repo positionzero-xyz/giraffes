@@ -631,6 +631,26 @@ describe("stopping a turn", () => {
     expect(c.logs("turn").map((l) => l.outcome)).not.toContain("stopped");
     model.assertDone();
   });
+
+  test("/stop during the daily check-in says nothing is running, and the check-in still arrives", async () => {
+    const model = scripted([chat("Hi!"), hold(chat("Morning! Anything on today?"))]);
+    const c = await devChat("stopcheckin", { model, at: "2099-11-04T10:00" });
+    await c.say("hi");
+    expect(await c.received()).toEqual(["Hi!"]);
+
+    c.clock.set(local("2099-11-05T09:00"));
+    const firing = c.settle();
+    await until(() => model.calls.length === 2);
+    await c.post("/stop");
+    await told(c, "Nothing is running.");
+    model.release();
+    await firing;
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Nothing is running.", "Morning! Anything on today?"]);
+    expect(c.logs("turn").filter((l) => l.eventKind === "checkin").map((l) => l.outcome)).not.toContain("stopped");
+    model.assertDone();
+  });
 });
 
 describe("routines", () => {

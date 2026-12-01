@@ -50,6 +50,7 @@ const durable = {
     chat: "texts options", secret: "reply_token reply_expires", identity: "id event_key task_id saved_snapshot telegram_message_id sent_parts",
     operational: "trigger_kind intent ready_at status admitted_day in_doubt attempts via drop_reason created_at closed_at purpose choice reply_only saved_item saved_offset privacy epoch correction_spans transient",
   },
+  outbox_file: { chat: "filename caption bytes", secret: "approved_nonce", identity: "outbox_id", operational: "mime expires_at upload_started" },
   outside_approval: { identity: "id write_id owner_key decided_by", operational: "status expires_at created_at decided_at consumed_at" },
   outside_write: { saved: "args receipt", identity: "id intent operation_id", operational: "provider action epoch status attempt in_doubt lease_until failure created_at updated_at" },
   owned_group: { identity: "group_key", operational: "version" },

@@ -90,6 +90,7 @@ import { DEFAULT_TIME_ZONE, localDate, startOfLocalDay, utcMonth } from "../poli
 import { ADMISSION, consentIn, inviteIn, planAdmission, planOpenAdmission, planReconsent, STAFF, type AdmissionAnswer, type AdmissionMode, type AdmissionStep } from "./admission";
 import { COMPACTION, compactionCommit, planCompaction, type CompactionTrigger } from "./compaction";
 import { CorrectionOverflow } from "./correct";
+import { attachmentToken, isImage, type StoredAttachment } from "./attachment";
 import { EXPORT_LIFETIME_MS, EXPORT_LINK_REMOVED, exportTokenHash, newExportToken, type ExportFile } from "./export";
 import { withoutSecrets } from "./inbound";
 import { COMPACTION_SYSTEM, TURN_SYSTEM } from "./prompt";
@@ -252,7 +253,7 @@ export class Agent extends DurableObject<Env> {
   /** In memory on purpose: losing it on a restart costs one more try of a box that may still be wedged. */
   #skipBoxUntil = 0;
   readonly #instance = crypto.randomUUID();
-  readonly #devDeliveryTexts = new Map<OutboxId, { readonly text: string; readonly expiresAt: EpochMs | null }>();
+  readonly #devDeliveryTexts = new Map<OutboxId, { readonly text?: string; readonly attachment?: "image" | "document"; readonly expiresAt: EpochMs | null }>();
   #devModel: ScriptedModel | null = null;
   #devAccountNotice: Pick<OutboundMessage, "texts" | "button"> | undefined;
 
@@ -1005,7 +1006,7 @@ export class Agent extends DurableObject<Env> {
       turns: this.#store.recentTurns(50),
       outbox: this.#store.recentOutbox(50).map((row) => {
         const delivery = this.#devDeliveryTexts.get(row.id);
-        return delivery && (delivery.expiresAt === null || now < delivery.expiresAt) ? { ...row, texts: [delivery.text] } : row;
+        return delivery && (delivery.expiresAt === null || now < delivery.expiresAt) ? { ...row, ...(delivery.text === undefined ? {} : { texts: [delivery.text] }), ...(delivery.attachment ? { attachment: delivery.attachment } : {}) } : row;
       }),
       pendingWakeups: this.#store.pendingWakeups(),
       pendingWatches: this.#store.activeWatches(now).map(({ key }) => ({ key })),
@@ -1699,6 +1700,24 @@ export class Agent extends DurableObject<Env> {
     this.#commit({ ...commit, outbound }, view, a.key, { kind: "none" });
   }
 
+  async approveAttachment(id: OutboxId, nonce: string): Promise<"stale"> {
+    if (!this.#erasure() && this.#store.claim() && this.#store.agent()?.status === "active") {
+      this.#store.approveFileDownload(id, nonce, this.#deps.clock.now());
+    }
+    return "stale";
+  }
+
+  async downloadAttachment(id: OutboxId, nonce: string): Promise<StoredAttachment | null> {
+    if (this.#erasure() || !this.#store.claim()) return null;
+    return this.#store.takeFileDownload(id, nonce, this.#deps.clock.now());
+  }
+
+  async readAttachmentImage(id: OutboxId): Promise<StoredAttachment | null> {
+    if (this.#erasure() || !this.#store.claim()) return null;
+    const file = this.#store.outboxFile(id, this.#deps.clock.now());
+    return file && isImage(file.mimeType) ? file : null;
+  }
+
   async readExport(token: string): Promise<ExportFile | null> {
     const hash = await exportTokenHash(token);
     return this.#store.readExportLink(hash, this.#deps.clock.now());
@@ -2329,19 +2348,48 @@ export class Agent extends DurableObject<Env> {
         texts = [NOTICES[a.language].exportUnavailable];
       }
     }
+    const stored = this.#store.outboxFile(row.id, this.#deps.clock.now());
+    let file: OutboundMessage["file"];
+    if (stored) {
+      if (row.to.channel === "line") {
+        const { publicUrl, removalSecret } = this.#deps;
+        if (publicUrl?.startsWith("https://") && removalSecret) {
+          const image = isImage(stored.mimeType);
+          const scope = image ? "image" : "download";
+          const token = await attachmentToken(removalSecret, this.ctx.id.toString(), row.id, stored.expiresAt, scope);
+          const url = new URL(image ? "/file/image/" + token : "/file#" + token, publicUrl).href;
+          file = image ? { kind: "image", url, caption: stored.caption }
+            : { kind: "link", url, label: a.language === "th" ? "ดาวน์โหลด " + stored.fileName : "Download " + stored.fileName, caption: stored.caption };
+        } else {
+          texts = [...texts, a.language === "th" ? "ส่งไฟล์นี้ไม่ได้ในขณะนี้" : "I couldn’t send the file right now."];
+        }
+      } else {
+        file = { kind: "upload", file: stored };
+      }
+    }
     if (!claim.live()) return;
     const delivery = await this.#deps.channels[row.to.channel].deliver({
-      ...row, texts, ...(document ? { document } : {}),
+      ...row, texts, ...(document ? { document } : {}), ...(file ? { file } : {}),
     }, now, claim.live, {
       startPart: row.sentParts.length,
       sent: (position, providerMessageId) => this.#store.markOutboxPartSent(row.id, position, providerMessageId),
+      startFile: async () => {
+        if (!claim.live() || !this.#store.startFileUpload(row.id, this.#deps.clock.now())) return false;
+        await this.ctx.storage.sync();
+        return claim.live();
+      },
+      retryFile: () => this.#store.retryFileUpload(row.id),
     });
     const after = this.#deps.clock.now();
     if (row.routine) this.#store.finishRoutineDelivery(row.id, delivery.kind === "sent" || delivery.kind === "in_doubt" ? after : null);
     switch (delivery.kind) {
       case "sent": {
-        if ((page || row.exportRequested) && claim.live() && row.to.channel === "dev" && this.env.DEV_MODE === "1") {
-          this.#devDeliveryTexts.set(row.id, { text: texts[0], expiresAt: exportExpiresAt });
+        if ((page || row.exportRequested || file?.kind === "upload") && claim.live() && row.to.channel === "dev" && this.env.DEV_MODE === "1") {
+          this.#devDeliveryTexts.set(row.id, {
+            ...(page || row.exportRequested ? { text: texts[0] } : {}),
+            ...(file?.kind === "upload" ? { attachment: isImage(file.file.mimeType) ? "image" : "document" } : {}),
+            expiresAt: exportExpiresAt,
+          });
           if (this.#devDeliveryTexts.size > 50) {
             const oldest = this.#devDeliveryTexts.keys().next();
             if (!oldest.done) this.#devDeliveryTexts.delete(oldest.value);
@@ -2353,7 +2401,7 @@ export class Agent extends DurableObject<Env> {
         });
         for (const message of delivery.providerMessages ?? []) providerMessages.set(message.position, message.id);
         const references = [...providerMessages.entries()].sort(([a], [b]) => a - b).map(([position, id]) => ({ position, id }));
-        return this.#store.markSent(row.id, delivery.via, after, unaskedLog("sent", day), page?.next, references);
+        return this.#store.markSent(row.id, delivery.via, after, unaskedLog("sent", day), page?.next, references, file?.kind === "image" || file?.kind === "link");
       }
       case "retry":
       case "in_doubt": {
@@ -2531,7 +2579,7 @@ export class Agent extends DurableObject<Env> {
     });
     const challengeTimes = [ERASE_CHALLENGE, START_CHALLENGE]
       .map((key) => this.ctx.storage.kv.get<AccountChallenge>(key)?.expiresAt ?? Infinity);
-    const next = Math.min(t ?? Infinity, this.#store.exportExpiresAt() ?? Infinity, ...challengeTimes);
+    const next = Math.min(t ?? Infinity, this.#store.exportExpiresAt() ?? Infinity, this.#store.fileExpiresAt() ?? Infinity, ...challengeTimes);
     if (next === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
   }

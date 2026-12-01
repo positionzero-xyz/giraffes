@@ -218,6 +218,7 @@ export function lineChannel(
 
     async deliver(msg: OutboundMessage, now: EpochMs, live: () => boolean = () => true): Promise<Delivery> {
       const messages = toMessages(msg);
+      if (msg.file) return push(msg, messages);
       if (msg.reply && now < msg.reply.expiresAt - REPLY_TOKEN_SAFETY_MS) {
         const replied = await reply(msg.reply.token, messages);
         if (replied !== null) {
@@ -246,11 +247,18 @@ export function lineChannel(
 const MAX_LABEL = 20;
 
 function toMessages(msg: OutboundMessage): object[] {
-  const texts = msg.texts.flatMap((text, i) => splitAtParagraphs(formatMarkdown(text, msg.markdown?.[i] ?? []).plain, MAX_TEXT)).slice(0, MAX_MESSAGES);
+  const file = msg.file;
+  const files: object[] = [];
+  if (file?.kind === "image") {
+    if (file.caption) files.push({ type: "text", text: file.caption });
+    files.push({ type: "image", originalContentUrl: file.url, previewImageUrl: file.url });
+  }
+  if (file?.kind === "link") files.push({ type: "text", text: [file.caption, file.label, file.url].filter(Boolean).join("\n") });
+  const texts = msg.texts.flatMap((text, i) => splitAtParagraphs(formatMarkdown(text, msg.markdown?.[i] ?? []).plain, MAX_TEXT)).slice(0, MAX_MESSAGES - files.length);
   const attachment = outboundAttachment(msg);
-  return texts.map((text, i) => {
-    const message = { type: "text", text };
-    if (!attachment || i !== texts.length - 1) return message;
+  const messages = [...texts.map((text) => ({ type: "text", text })), ...files];
+  return messages.map((message, i) => {
+    if (!attachment || i !== messages.length - 1) return message;
     if (attachment.kind === "button") {
       const label = clipGraphemes(attachment.button.label, MAX_LABEL);
       return { ...message, quickReply: { items: [{ type: "action", action: { type: "postback", label, data: attachment.button.data, displayText: attachment.button.label } }] } };

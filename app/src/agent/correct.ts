@@ -189,6 +189,7 @@ export function correctTracked(
 export const DELETED_ON_CORRECTION = {
   box_session: ["memory", "reply_backfill"],
   export_link: ["payload"],
+  outbox_file: ["filename", "caption", "bytes"],
   outside_write: ["args", "receipt"],
   page_watch: ["key", "url", "rule"],
 } as const;

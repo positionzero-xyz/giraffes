@@ -378,19 +378,31 @@ describe("caps", () => {
   test("a send or a note past its cap is cut to fit and logged, and its action still applies", () => {
     const commit = planTurn(
       output([
-        send(over(TURN.maxTextChars)),
+        send(over(TURN.maxTurnTextChars)),
         { type: "schedule_wakeup", key: "bins", at: "2026-11-04T23:00", note: over(TURN.maxReminderNoteBytes), asked: true, task: "" },
         { type: "remember", note: over(TURN.maxNoteChars) },
       ]),
       view(),
     );
-    expect(commit.outbound?.texts.map((t) => t.length)).toEqual([TURN.maxTextChars]);
+    expect(commit.outbound?.texts.map((t) => t.length)).toEqual([TURN.maxTurnTextChars]);
     expect(commit.wakeupsAdd.map((w) => bytesOf(w.note) <= TURN.maxReminderNoteBytes && w.note.endsWith("…"))).toEqual([true]);
     expect(commit.notes.map((n) => n.length <= TURN.maxNoteChars && n.endsWith("…"))).toEqual([true]);
     expect(commit.rejected).toEqual([
       { action: "send", reason: "too_long" },
       { action: "schedule_wakeup:bins", reason: "too_long" },
       { action: "remember", reason: "too_long" },
+    ]);
+  });
+
+  test("send texts share one total cap, so one long answer or a few short ones fit but three long ones do not", () => {
+    const long = "x".repeat(2_000);
+    const commit = planTurn(output([send(long), send(long), send(long)]), view());
+
+    expect(commit.outbound?.texts.map((text) => text.length)).toEqual([2_000, TURN.maxTurnTextChars - 2_000]);
+    expect(commit.outbound?.texts[1].endsWith("…")).toBe(true);
+    expect(commit.rejected).toEqual([
+      { action: "send", reason: "too_long" },
+      { action: "send", reason: "too_long" },
     ]);
   });
 
@@ -568,18 +580,20 @@ describe("output budgets", () => {
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
   const mostBytes = (n: number) => "ก".repeat(n);
   const longest = <T extends string>(xs: readonly T[]) => xs.reduce((a, b) => (b.length > a.length ? b : a));
-
-  test("the largest turn output code keeps whole fits the turn's output budget", () => {
+  const sendTexts = (total: number) => {
+    const base = Math.floor(total / TURN.maxSendsPerTurn);
+    const rest = total % TURN.maxSendsPerTurn;
+    return Array.from({ length: TURN.maxSendsPerTurn }, (_, i) => mostBytes(base + (i < rest ? 1 : 0)));
+  };
+  const turnOutput = (total: number) => {
     const key = "k".repeat(40);
-    const actions = [
-      { type: "send", text: mostBytes(TURN.maxTextChars) },
-      { type: "schedule_wakeup", key, at: "2099-11-04T10:00", note: mostBytes(TURN.maxReminderNoteBytes / 3), asked: false, task: key },
-      { type: "cancel_wakeup", key },
-      { type: "remember", note: mostBytes(TURN.maxNoteChars) },
-    ];
-    const biggest = actions.reduce((a, b) => (bytes(b) > bytes(a) ? b : a));
-    const output = {
-      actions: Array.from({ length: TURN.maxActions }, () => biggest),
+    return {
+      actions: [
+        ...sendTexts(total).map((text) => ({ type: "send", text })),
+        { type: "schedule_wakeup", key, at: "2099-11-04T10:00", note: mostBytes(TURN.maxReminderNoteBytes / 3), asked: false, task: key },
+        { type: "cancel_wakeup", key },
+        { type: "remember", note: mostBytes(TURN.maxNoteChars) },
+      ],
       lateNotice: mostBytes(TURN.maxLateNoticeChars),
       tasks: [
         { op: "propose", ref: key, kind: longest(TASK_KINDS), title: mostBytes(TASKS.maxTitleBytes / 3), plan: mostBytes(TASKS.maxPlanChars) },
@@ -587,9 +601,14 @@ describe("output budgets", () => {
       ],
       about: key,
     };
+  };
+
+  test("the largest turn output code keeps whole fits the turn's output budget", () => {
+    const output = turnOutput(TURN.maxTurnTextChars);
 
     expect(TurnOutputSchema.safeParse(output).success).toBe(true);
     expect(bytes(output)).toBeLessThanOrEqual(OUTPUT_TOKENS.turn);
+    expect(bytes(turnOutput(TURN.maxTurnTextChars + 1))).toBeGreaterThan(OUTPUT_TOKENS.turn);
   });
 
   test("the longest summary the compaction schema accepts fits the compaction's output budget", () => {
@@ -648,7 +667,7 @@ describe("alarm and compaction", () => {
   });
 
   test("the turn prompt asks only for what a model without tools can do", () => {
-    expect(TURN_SYSTEM).not.toMatch(/search|sources|price ranges|you found/i);
+    expect(TURN_SYSTEM).not.toMatch(/\bsearch\b|sources|price ranges|you found/i);
     expect(TURN_SYSTEM.match(/opportunistic by default/gi)).toHaveLength(1);
     expect(TURN_SYSTEM).toContain("Never invent an event, a price or an opening.");
   });

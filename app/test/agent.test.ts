@@ -441,13 +441,13 @@ describe("reminders", () => {
 
   test("a send past the length cap is cut to fit and logged, and the reminder in the same answer is set", async () => {
     const model = scripted([
-      turn({ actions: [schedule("call-mom", "2099-11-04T18:00", "Call mom"), send("x".repeat(TURN.maxTextChars + 1))] }),
+      turn({ actions: [schedule("call-mom", "2099-11-04T18:00", "Call mom"), send("x".repeat(TURN.maxTurnTextChars + 1))] }),
     ]);
     const c = await devChat("kyo", { model, at: "2099-11-04T10:00" });
 
     await c.say("remind me at 6pm to call mom, and tell me all about Kyoto");
 
-    expect((await c.received()).map((t) => t.length)).toEqual([TURN.maxTextChars]);
+    expect((await c.received()).map((t) => t.length)).toEqual([TURN.maxTurnTextChars]);
     expect((await c.snapshot()).pendingWakeups.filter((w) => w.kind === "reminder").map((w) => w.key)).toEqual(["call-mom"]);
     expect(c.logs("rejection").map((l) => l.reason)).toEqual(["too_long"]);
     model.assertDone();
@@ -1469,6 +1469,75 @@ describe("delivery", () => {
     await c.advanceTo("2099-11-04T10:01");
 
     expect(c.channel.delivered.map((d) => [d.text, d.via])).toEqual([["Hi!", "push"]]);
+  });
+
+  test("a Telegram reply formats the model's text and leaves the code-written notice literal", async () => {
+    const model = scripted([turn({ actions: [send("**Done**"), schedule("bad", "not a time", "Bad time")] })]);
+    const c = await devChat("777000223", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
+    const real = telegramChannel({ botToken: "123:abc", webhookSecret: "tg-webhook-secret" });
+    const adapter: ChannelAdapter = { receive: (req) => real.receive(req), deliver: (msg, now, live, progress) => real.deliver(msg, now, live, progress) };
+    const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
+    await runInDurableObject(stub, (agent) => agent.withDeps({ channels: { line: c.channel, telegram: adapter, dev: c.channel } }));
+    const seen: string[] = [];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      seen.push((JSON.parse(String(init?.body ?? "{}")) as { text?: string }).text ?? "");
+      return Response.json({ ok: true, result: { message_id: 1 } });
+    });
+    try {
+      await c.say("remind me badly");
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain("<b>Done</b>");
+      expect(seen[0]).toContain(NOTICE.reminderBadTime);
+      expect(seen[0]).not.toContain("**Done**");
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  test("a Telegram rate limit part way through a split row retries only the parts not yet sent", async () => {
+    const model = scripted([chat("Hi.")]);
+    const c = await devChat("777000222", { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
+    await c.say("hello");
+    expect(await c.received()).toEqual(["Hi."]);
+
+    const real = telegramChannel({ botToken: "123:abc", webhookSecret: "tg-webhook-secret" });
+    const adapter: ChannelAdapter = { receive: (req) => real.receive(req), deliver: (msg, now, live, progress) => real.deliver(msg, now, live, progress) };
+    const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
+    await runInDurableObject(stub, (agent) => agent.withDeps({ channels: { line: c.channel, telegram: adapter, dev: c.channel } }));
+
+    const first = "a".repeat(3_000);
+    const second = "b".repeat(3_000);
+    const third = "c".repeat(3_000);
+    await runInDurableObject(stub, (_agent, state) => {
+      const store = new AgentStore(state.storage);
+      const at = c.clock.now();
+      store.notifyOnce("split-429", eventKey.telegram(910001), { texts: [first, second, third], note: "split" }, at, "background");
+    });
+
+    const bodies: string[] = [];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+      bodies.push(String(body.text));
+      if (bodies.length === 2) {
+        return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 1 } }, { status: 429 });
+      }
+      return Response.json({ ok: true, result: { message_id: bodies.length } });
+    });
+    try {
+      await c.settle();
+      expect(bodies).toEqual([first, second]);
+      c.clock.set(plusMs(c.clock.now(), 1_100));
+      await c.settle();
+
+      expect(bodies).toEqual([first, second, second, third]);
+      const rows = (await c.snapshot()).outbox.filter((row) => row.texts[0] === first);
+      expect(rows.map((row) => row.status)).toEqual(["sent"]);
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 
   test.each([

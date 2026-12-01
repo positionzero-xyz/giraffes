@@ -2332,11 +2332,14 @@ export class Agent extends DurableObject<Env> {
     if (!claim.live()) return;
     const delivery = await this.#deps.channels[row.to.channel].deliver({
       ...row, texts, ...(document ? { document } : {}),
-    }, now, claim.live);
+    }, now, claim.live, {
+      startPart: row.sentParts.length,
+      sent: (position, providerMessageId) => this.#store.markOutboxPartSent(row.id, position, providerMessageId),
+    });
     const after = this.#deps.clock.now();
     if (row.routine) this.#store.finishRoutineDelivery(row.id, delivery.kind === "sent" || delivery.kind === "in_doubt" ? after : null);
     switch (delivery.kind) {
-      case "sent":
+      case "sent": {
         if ((page || row.exportRequested) && claim.live() && row.to.channel === "dev" && this.env.DEV_MODE === "1") {
           this.#devDeliveryTexts.set(row.id, { text: texts[0], expiresAt: exportExpiresAt });
           if (this.#devDeliveryTexts.size > 50) {
@@ -2344,7 +2347,14 @@ export class Agent extends DurableObject<Env> {
             if (!oldest.done) this.#devDeliveryTexts.delete(oldest.value);
           }
         }
-        return this.#store.markSent(row.id, delivery.via, after, unaskedLog("sent", day), page?.next, delivery.providerMessages ?? []);
+        const providerMessages = new Map<number, string>();
+        row.sentParts.forEach((id, position) => {
+          if (id !== null) providerMessages.set(position, id);
+        });
+        for (const message of delivery.providerMessages ?? []) providerMessages.set(message.position, message.id);
+        const references = [...providerMessages.entries()].sort(([a], [b]) => a - b).map(([position, id]) => ({ position, id }));
+        return this.#store.markSent(row.id, delivery.via, after, unaskedLog("sent", day), page?.next, references);
+      }
       case "retry":
       case "in_doubt": {
         this.#store.blockUnconfirmedQuote(row.id, after);

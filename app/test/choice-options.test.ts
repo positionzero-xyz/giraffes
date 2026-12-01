@@ -129,6 +129,7 @@ describe("choice options on Telegram", () => {
     expect(seen[0].body).toEqual({
       chat_id: TG_USER,
       text: "Done.\n\n(note)",
+      parse_mode: "HTML",
       link_preview_options: { is_disabled: true },
       reply_markup: {
         inline_keyboard: options.map((text, i) => [{ text, callback_data: `opt:${i}` }]),
@@ -211,6 +212,7 @@ describe("choice options on Telegram", () => {
     expect(seen[0].body).toEqual({
       chat_id: TG_USER,
       text: "Done.\n\n(note)",
+      parse_mode: "HTML",
       link_preview_options: { is_disabled: true },
       reply_markup: { inline_keyboard: [[{ text: "Accept plan", callback_data: "a:7.1" }]] },
     });

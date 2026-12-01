@@ -7,6 +7,7 @@ import { utcMonth } from "../policy/time";
 import { lineChannel } from "./line";
 import { SEND_MESSAGE_MAX_CHARS, telegramChannel } from "./telegram";
 import { devChannel } from "./dev";
+import { formatMarkdown } from "./markdown";
 
 export type Received =
   | { readonly kind: "accepted"; readonly envelopes: readonly InboundEnvelope[]; readonly ignored: number }
@@ -25,10 +26,17 @@ export type OperatorAlertDelivery = Delivery
   | { readonly kind: "chat_unavailable"; readonly detail: string }
   | { readonly kind: "chat_migrated"; readonly chatId: string; readonly detail: string };
 
+export type DeliveryProgress = {
+  /** Parts already accepted before this attempt; the adapter starts at this index. */
+  readonly startPart: number;
+  /** Persist one accepted part before the next one is sent. */
+  readonly sent: (position: number, providerMessageId: string | null) => void | Promise<void>;
+};
+
 export interface ChannelAdapter {
   receive(req: Request): Promise<Received>;
   /** `live`, when given, is asked right before every request after the first; the caller asks it before calling. */
-  deliver(msg: OutboundMessage, now: EpochMs, live?: () => boolean): Promise<Delivery>;
+  deliver(msg: OutboundMessage, now: EpochMs, live?: () => boolean, progress?: DeliveryProgress): Promise<Delivery>;
   deliverOperatorAlert?(msg: OutboundMessage, now: EpochMs): Promise<OperatorAlertDelivery>;
   /** A sign that a reply is being made. It is not a message, so it spends no reply token; it fades unless shown again within `everyMs`. Never throws. */
   readonly working?: { readonly everyMs: number; show(to: Identity): Promise<void> };
@@ -75,11 +83,9 @@ export async function tellOperator(channels: ChannelRegistry, to: OperatorChat, 
   return to.channel;
 }
 
-/** Chat apps show text as written, so the Markdown a model still writes is turned into plain text. */
+/** Telegram quotes and correction rewrites hold the text a person sees, with no Markdown markers. */
 export function plainText(text: string): string {
-  return text
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label: string, url: string) => (label === url ? url : `${label} (${url})`))
-    .replace(/\*\*(?=\S)([^*\n]*?\S)\*\*/g, "$1");
+  return formatMarkdown(text).plain;
 }
 
 export function disabledChannel(id: ChannelId): ChannelAdapter {

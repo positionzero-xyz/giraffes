@@ -286,6 +286,18 @@ describe("a person's own key", () => {
     ]);
   });
 
+  test("a short turn is answered when $0.012 of key cap remains, as before long replies", async () => {
+    const provider = fakeProvider([reply("Hi.")]);
+    const c = await devChat("cap-headroom", { model: null, provider, at: "2099-11-04T10:00" });
+    await giveKey(c.agent, { capMicro: 12_000 });
+
+    await c.say("hello");
+
+    expect(await c.received()).toEqual(["Hi."]);
+    expect(provider.seen).toHaveLength(1);
+    expect(c.logs("model_call").map((l) => l.status)).toEqual(["settled"]);
+  });
+
   test("someone who adds the agent over the monthly limit they set gets the cap notice then, and not again that day", async () => {
     const provider = fakeProvider();
     const c = await devChat("eff", { model: null, provider, at: "2099-11-04T10:00" });

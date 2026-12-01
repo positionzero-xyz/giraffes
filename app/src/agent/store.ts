@@ -158,6 +158,8 @@ export type OutboxRow = Omit<OutboundMessage, "texts" | "document"> & {
   readonly privacy: Privacy | null;
   readonly epoch: ForgetEpoch | null;
   readonly inDoubt: boolean;
+  /** Accepted Telegram parts by position, with Telegram's message id when it returned one. */
+  readonly sentParts: readonly (string | null)[];
   readonly triggerKind: OutboxTriggerKind;
   readonly admittedDay: LocalDate | null;
   readonly routine: boolean;
@@ -313,6 +315,8 @@ type OutboxCols = {
   saved_offset: number | null;
   privacy: Privacy | null;
   epoch: ForgetEpoch | null;
+  correction_spans: string | null;
+  sent_parts: string;
 };
 type SavedState = { snapshot: string | null; snapshot_revision: number | null; revision: number; cursor_item: number; cursor_offset: number };
 type ReservationCols = {
@@ -1343,7 +1347,7 @@ export class AgentStore {
       return next;
     };
     const spans = {
-      person: Infinity, send: TURN.maxTextChars, late: TURN.maxLateNoticeChars, plan: TASKS.maxPlanChars, erase: Infinity,
+      person: Infinity, send: TURN.maxTurnTextChars, late: TURN.maxLateNoticeChars, plan: TASKS.maxPlanChars, erase: Infinity,
     } satisfies Record<CorrectionSpan["kind"], number>;
     const rewrite = (record: boolean) => (text: string, kind: CorrectionSpan["kind"]): string => {
       if (!record) return replace(text, spans[kind]);
@@ -2189,7 +2193,7 @@ export class AgentStore {
     return this.sql
       .exec<OutboxCols>(
         `SELECT id, trigger_kind, intent, texts, reply_token, reply_expires, admitted_day, in_doubt, attempts, task_id, purpose, choice, options, reply_only,
-                saved_snapshot, saved_item, saved_offset, privacy, epoch,
+                saved_snapshot, saved_item, saved_offset, privacy, epoch, correction_spans, sent_parts,
                 EXISTS (SELECT 1 FROM export_request WHERE outbox_id = o.id) AS export_requested, (${ROUTINE_OUTBOX}) AS routine
          FROM outbox o WHERE status = 'pending' AND ready_at <= ? AND (? = 0 OR epoch = ?) ORDER BY created_at, rowid LIMIT ?`,
         now,
@@ -2200,6 +2204,10 @@ export class AgentStore {
       .toArray()
       .map((r): OutboxRow => {
         const options = r.options === null ? null : parseReplyOptions(fromJson<unknown>(r.options), TURN.maxOptionGraphemes);
+        const correctionSpans = r.correction_spans === null ? null : fromJson<CorrectionSpan[][]>(r.correction_spans);
+        const markdown = correctionSpans?.map((spans) =>
+          spans.filter((span) => span.kind === "send" || span.kind === "late" || span.kind === "plan").map(({ start, length }) => ({ start, length })),
+        );
         const base = {
           id: r.id,
           to: agent.identity,
@@ -2215,6 +2223,8 @@ export class AgentStore {
           privacy: r.privacy,
           epoch: r.epoch,
           inDoubt: r.in_doubt === 1,
+          sentParts: fromJson<(string | null)[]>(r.sent_parts),
+          ...(markdown?.some((spans) => spans.length > 0) ? { markdown } : {}),
           ...button(r.choice, agent.language, epoch),
           ...(options ? { options, optionEpoch: epoch } : {}),
           ...(r.in_doubt === 0 && r.reply_token !== null && r.reply_expires !== null
@@ -2258,6 +2268,17 @@ export class AgentStore {
   finishRoutineDelivery(id: OutboxId, countedAt: EpochMs | null): void {
     if (countedAt === null) this.sql.exec("DELETE FROM routine_delivery WHERE sending_id = ?", id);
     else this.sql.exec("UPDATE routine_delivery SET at = ?, sending_id = NULL WHERE sending_id = ?", countedAt, id);
+  }
+
+  markOutboxPartSent(id: OutboxId, position: number, providerMessageId: string | null): void {
+    this.tx(() => {
+      const row = this.sql.exec<{ sent_parts: string }>("SELECT sent_parts FROM outbox WHERE id = ? AND status = 'sending'", id).toArray()[0];
+      if (!row) return;
+      const parts = [...fromJson<(string | null)[]>(row.sent_parts)];
+      while (parts.length < position) parts.push(null);
+      parts[position] = providerMessageId;
+      this.sql.exec("UPDATE outbox SET sent_parts = ? WHERE id = ? AND status = 'sending'", JSON.stringify(parts), id);
+    });
   }
 
   markSent(
@@ -3136,7 +3157,7 @@ export class AgentStore {
     this.sql.exec("UPDATE memory SET summary = '', through_turn_seq = 0, conversation_after_turn_seq = 0, compaction_failures = 0, compaction_retry_at = 0");
     this.sql.exec("DELETE FROM inbox WHERE kind IN ('wakeup', 'checkin')");
     this.sql.exec("UPDATE inbox SET payload = '{}' WHERE status IN ('done', 'failed')");
-    this.sql.exec("UPDATE outbox SET texts = '[]', correction_spans = NULL, choice = NULL, options = NULL, reply_token = NULL, reply_expires = NULL, telegram_message_id = NULL, event_key = 'forgotten' WHERE status IN ('sent', 'dropped')");
+    this.sql.exec("UPDATE outbox SET texts = '[]', correction_spans = NULL, choice = NULL, options = NULL, reply_token = NULL, reply_expires = NULL, telegram_message_id = NULL, sent_parts = '[]', event_key = 'forgotten' WHERE status IN ('sent', 'dropped')");
     this.sql.exec("DELETE FROM line_message WHERE outbox_id IN (SELECT id FROM outbox WHERE status IN ('sent', 'dropped'))");
     this.sql.exec("DELETE FROM wakeup WHERE origin != 'person'");
     this.sql.exec("DELETE FROM proposal");

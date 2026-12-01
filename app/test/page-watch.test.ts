@@ -211,7 +211,9 @@ test("a pending alert saved by the old version delivers after the upgrade", asyn
   await runInDurableObject(stub, (_agent, state) => {
     const sql = state.storage.sql;
     sql.exec("UPDATE outbox SET intent = 'unasked', trigger_kind = 'wakeup', purpose = 'unlinked' WHERE event_key GLOB 'watch:*'");
-    sql.exec("UPDATE meta SET v = ? WHERE k = 'schema_version'", String(MIGRATIONS.length - 2));
+    const beforeRequestedWatchNotices = MIGRATIONS.findIndex((m) => m.includes("event_key GLOB 'watch:*' AND intent = 'unasked'"));
+    expect(beforeRequestedWatchNotices).toBeGreaterThan(0);
+    sql.exec("UPDATE meta SET v = ? WHERE k = 'schema_version'", String(beforeRequestedWatchNotices));
     migrate(state.storage);
   });
   await chat.advanceTo("2099-11-05T08:00");

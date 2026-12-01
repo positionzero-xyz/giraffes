@@ -395,6 +395,49 @@ describe("Telegram webhook", () => {
     });
   });
 
+  test("a newly added emoji reaction becomes a reaction event; removals and other kinds are ignored", async () => {
+    const reaction = (update_id: number, old_reaction: readonly object[], new_reaction: readonly object[]) => ({
+      update_id,
+      message_reaction: { message_id: 91, date: DATE, chat: privateChat, user: from, old_reaction, new_reaction },
+    });
+
+    expect(await telegram().receive(tgWebhook(reaction(24, [], [{ type: "emoji", emoji: "👍" }])))).toEqual({
+      kind: "accepted",
+      ignored: 0,
+      envelopes: [envelope("tg:24", { kind: "reaction", emoji: "👍", messageId: "91" })],
+    });
+
+    const ignored: readonly (readonly [number, readonly object[], readonly object[]])[] = [
+      [25, [{ type: "emoji", emoji: "👍" }], []],
+      [26, [], [{ type: "custom_emoji", custom_emoji_id: "x" }]],
+      [27, [], [{ type: "paid" }]],
+    ];
+    for (const [id, oldReaction, newReaction] of ignored) {
+      expect(await telegram().receive(tgWebhook(reaction(id, oldReaction, newReaction)))).toEqual({ kind: "accepted", envelopes: [], ignored: 1 });
+    }
+  });
+
+  test("a reaction from a group chat is ignored while the same private reaction is accepted", async () => {
+    const reaction = (chat: object, update_id: number) => ({
+      update_id,
+      message_reaction: {
+        message_id: 91,
+        date: DATE,
+        chat,
+        user: from,
+        old_reaction: [],
+        new_reaction: [{ type: "emoji", emoji: "👍" }],
+      },
+    });
+
+    expect(await telegram().receive(tgWebhook(reaction({ id: -100, type: "group" }, 28)))).toEqual({ kind: "accepted", envelopes: [], ignored: 1 });
+    expect(await telegram().receive(tgWebhook(reaction(privateChat, 29)))).toEqual({
+      kind: "accepted",
+      ignored: 0,
+      envelopes: [envelope("tg:29", { kind: "reaction", emoji: "👍", messageId: "91" })],
+    });
+  });
+
   test("an edited private message becomes a correction dated to the original message", async () => {
     const update = {
       update_id: 21,

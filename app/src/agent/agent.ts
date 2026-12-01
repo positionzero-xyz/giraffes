@@ -2542,7 +2542,7 @@ const DROPPED: Readonly<Record<Extract<UnaskedVerdict, { verdict: "drop" }>["rea
 const usd = (micro: MicroUsd): string => (micro / 1_000_000).toFixed(2);
 
 function contactRequiresConsent(event: AgentEvent): boolean {
-  return event.kind === "message" || event.kind === "choice" || (event.kind === "lifecycle" && event.change === "follow");
+  return event.kind === "message" || event.kind === "reaction" || event.kind === "choice" || (event.kind === "lifecycle" && event.change === "follow");
 }
 
 function longDate(t: EpochMs, tz: TimeZone, lang: Language): string {

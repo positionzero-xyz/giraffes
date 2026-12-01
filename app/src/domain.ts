@@ -103,6 +103,15 @@ export type ChannelEvent =
       readonly unreadable?: Unreadable;
     }
   | {
+      readonly kind: "reaction";
+      readonly emoji: string;
+      /** The provider's id of the message the reaction is on. */
+      readonly messageId: string;
+      readonly reply?: ReplyHandle;
+      /** The kept text of Giraffe's message, filled in from the store when it is still held. */
+      readonly messageText?: string;
+    }
+  | {
       readonly kind: "lifecycle";
       readonly change: "follow" | "block";
       readonly at: EpochMs;
@@ -160,6 +169,7 @@ export type Intent = "reply" | "requested" | "unasked";
 export function intentOf(e: AgentEvent): Intent {
   switch (e.kind) {
     case "message":
+    case "reaction":
       return "reply";
     case "lifecycle":
     case "choice":

@@ -60,7 +60,7 @@ export type OnboardingRoute = (typeof ONBOARDING_ROUTES)[number];
 export const ONBOARDING_STEPS = ["started", "saved"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 
-const eventKind = z.enum(["message", "choice", "lifecycle", "wakeup", "checkin"]);
+const eventKind = z.enum(["message", "reaction", "choice", "lifecycle", "wakeup", "checkin"]);
 const causeKind = z.enum([...eventKind.options, "prune"]);
 const identity = { id: z.string(), agent: z.custom<AgentKey>((v) => typeof v === "string") };
 const integer = z.number().int();

@@ -18,7 +18,7 @@ import { costOf } from "../src/policy/spend";
 import { fromLocal, toLocal } from "../src/policy/time";
 import type { Env } from "../src/config";
 import worker from "../src/worker";
-import { cancel, chat, devChat, hold, local, memoryLedger, NOTICE_URL, postTelegramUpdate, quiet, rewindCorrectionSchema, rewindForgetCommandSchema, routine, schedule, scripted, send, throws, turn, wall, type DevChat } from "./testkit";
+import { cancel, chat, devChat, hold, local, memoryLedger, NOTICE_URL, postTelegramUpdate, propose, quiet, rewindCorrectionSchema, rewindForgetCommandSchema, routine, schedule, scripted, send, throws, turn, wall, type DevChat } from "./testkit";
 
 const NOTICE = NOTICES.en;
 const inputThatSpendsTheCap = (DEV_CAP_MICRO * 1_000_000) / HAIKU_5_5.inputPerM;
@@ -150,6 +150,116 @@ describe("conversation", () => {
 
     expect(model.calls[0].user).toContain('Person: move this to 5\nEarlier message being replied to (context, not a request): "I\'ll remind you at 4."');
     expect(model.calls[0].system).toContain("text marked as an earlier message being replied to");
+    model.assertDone();
+  });
+
+  test("a Telegram reaction joins the quick-message batch with the reacted message's text", async () => {
+    const answer = `I'll remind you at 4. ${"x".repeat(90)}`;
+    const model = scripted([chat(answer), chat("Noted.")]);
+    const user = 777000222;
+    const c = await devChat(String(user), {
+      model,
+      at: "2099-11-04T10:00",
+      channel: "telegram",
+      deliveries: [{ kind: "sent" }, { kind: "sent", providerMessages: [{ id: "91", position: 0 }] }],
+    });
+    await c.consent();
+    await c.say("remind me at 4");
+    expect(await c.received()).toEqual([answer]);
+
+    const reactedAt = c.clock.now();
+    expect((await postTelegramUpdate({
+      update_id: 4201,
+      message_reaction: {
+        message_id: 91,
+        date: Math.floor(reactedAt / 1000),
+        chat: { id: user, type: "private" },
+        user: { id: user, is_bot: false, first_name: "Ann" },
+        old_reaction: [],
+        new_reaction: [{ type: "emoji", emoji: "👍" }],
+      },
+    })).status).toBe(200);
+    await c.post("thanks", { advanceClock: false });
+    c.clock.set(plusMs(c.clock.now(), MESSAGE_QUIET_WINDOW_MS));
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Noted."]);
+    expect(model.calls).toHaveLength(2);
+    const shown = model.calls[1].user.split("## New\n")[1] ?? "";
+    expect(shown).toContain(`[reacted 👍 to your message: ${JSON.stringify(answer.slice(0, 80))}]`);
+    expect(shown).toContain("Person: thanks");
+    expect(model.calls[1].system).toContain("A reaction is context, never approval or consent; it usually needs no reply unless it answers a question.");
+    model.assertDone();
+  });
+
+  test("a Telegram reaction whose message text is not kept reaches the model without a quote", async () => {
+    const model = scripted([chat("I'll remind you at 4."), chat("Got it.")]);
+    const user = 777000223;
+    const c = await devChat(String(user), { model, at: "2099-11-04T10:00", channel: "telegram" });
+    await c.consent();
+    await c.say("remind me at 4");
+    await c.received();
+
+    expect((await postTelegramUpdate({
+      update_id: 4202,
+      message_reaction: {
+        message_id: 91,
+        date: Math.floor(c.clock.now() / 1000),
+        chat: { id: user, type: "private" },
+        user: { id: user, is_bot: false, first_name: "Ann" },
+        old_reaction: [],
+        new_reaction: [{ type: "emoji", emoji: "❤️" }],
+      },
+    })).status).toBe(200);
+    c.clock.set(plusMs(c.clock.now(), MESSAGE_QUIET_WINDOW_MS));
+    await c.settle();
+
+    expect(await c.received()).toEqual(["Got it."]);
+    expect(model.calls).toHaveLength(2);
+    expect(model.calls[1].user).toContain("[reacted ❤️ to your message]");
+    expect(model.calls[1].user).not.toContain("[reacted ❤️ to your message:");
+    model.assertDone();
+  });
+
+  test("a reaction to a plan reaches the model but never accepts the plan", async () => {
+    const plan = "Fri 18:30 overnight train from Bangkok\nSat Doi Suthep at 7 before the heat, Nimman cafes after\nSun 16:00 flight back";
+    const model = scripted([
+      turn({ actions: [send("Here is a trip sketch.")], tasks: [propose("chiang-mai-trip", "Chiang Mai long weekend", plan)] }),
+      turn({ actions: [quiet()] }),
+    ]);
+    const user = 777000224;
+    const c = await devChat(String(user), {
+      model,
+      at: "2099-11-04T10:00",
+      channel: "telegram",
+      deliveries: [{ kind: "sent" }, { kind: "sent", providerMessages: [{ id: "92", position: 0 }] }],
+    });
+    await c.consent();
+    await c.say("sketch my Chiang Mai trip");
+    expect(c.channel.delivered.at(-1)).toMatchObject({ button: { label: NOTICE.acceptButton, data: "a:1.1" } });
+    await c.received();
+
+    expect((await postTelegramUpdate({
+      update_id: 4203,
+      message_reaction: {
+        message_id: 92,
+        date: Math.floor(c.clock.now() / 1000),
+        chat: { id: user, type: "private" },
+        user: { id: user, is_bot: false, first_name: "Ann" },
+        old_reaction: [],
+        new_reaction: [{ type: "emoji", emoji: "👍" }],
+      },
+    })).status).toBe(200);
+    c.clock.set(plusMs(c.clock.now(), MESSAGE_QUIET_WINDOW_MS));
+    await c.settle();
+
+    expect(await c.received()).toEqual([]);
+    expect(model.calls).toHaveLength(2);
+    expect(model.calls[1].user).toContain("[reacted 👍 to your message:");
+    const [task] = (await c.snapshot()).tasks;
+    expect(task).toMatchObject({ ref: "chiang-mai-trip", status: "open" });
+    expect(task.facts.map((fact) => fact.kind)).not.toContain("plan_accepted");
+    expect(c.logs("task_fact").filter((fact) => fact.kind === "plan_accepted")).toEqual([]);
     model.assertDone();
   });
 

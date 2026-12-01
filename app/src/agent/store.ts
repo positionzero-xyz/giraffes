@@ -687,6 +687,15 @@ export class AgentStore {
     ).toArray().length > 0;
   }
 
+  private telegramMessageText(id: string): { readonly found: boolean; readonly text?: string } {
+    const sent = this.sql.exec<{ texts: string; created_at: EpochMs }>(
+      "SELECT texts, created_at FROM outbox WHERE telegram_message_id = ? AND status = 'sent' AND transient = 0 ORDER BY created_at DESC LIMIT 1", id,
+    ).toArray()[0];
+    if (!sent || this.privateQuote(id, sent.created_at)) return { found: false };
+    const text = plainText(fromJson<string[]>(sent.texts).join("\n\n"));
+    return { found: true, ...(text === "" ? {} : { text }) };
+  }
+
   private incomingQuote(quote: Extract<MessageQuote, { kind: "text" }>, forget: ForgetState, now: EpochMs): MessageQuote | undefined {
     if (!quoteAfterForget(quote.at, forget) || this.privateQuote(quote.id, quote.at)) return undefined;
     if (quote.at <= now && this.sql.exec(
@@ -696,13 +705,8 @@ export class AgentStore {
     if (cutoff === null) return quote;
 
     if (quote.id !== undefined) {
-      const sent = this.sql.exec<{ texts: string }>(
-        "SELECT texts FROM outbox WHERE telegram_message_id = ? AND status = 'sent' AND transient = 0 ORDER BY created_at DESC LIMIT 1", quote.id,
-      ).toArray()[0];
-      if (sent) {
-        const text = plainText(fromJson<string[]>(sent.texts).join("\n\n"));
-        return text ? { ...quote, text } : undefined;
-      }
+      const sent = this.telegramMessageText(quote.id);
+      if (sent.found) return sent.text === undefined ? undefined : { ...quote, text: sent.text };
     }
     if (quote.at > cutoff) return quote;
     const rewrite = this.sql.exec<{ text: string }>(
@@ -846,8 +850,9 @@ export class AgentStore {
       : [];
     if (!head) return earlier.length > 0 ? { kind: "claim", rows: earlier, catchUp: true } : { kind: "none" };
     const joins = (r: QueuedInboxCols) => {
-      if (r.kind !== "message" || r.ready_at > now) return false;
+      if ((r.kind !== "message" && r.kind !== "reaction") || r.ready_at > now) return false;
       const event = fromJson<AgentEvent>(r.payload);
+      if (event.kind === "reaction") return true;
       // Something no lane reads is answered alone, by code.
       return event.kind === "message" && (event.text !== "" || event.media !== undefined) && event.unreadable === undefined &&
         commandOf(event) === null && !event.text.trimStart().startsWith("/");
@@ -879,6 +884,10 @@ export class AgentStore {
   private inboxItem(r: InboxCols): InboxItem {
     const item = toInboxItem(r);
     const e = item.event;
+    if (e.kind === "reaction") {
+      const { text } = this.telegramMessageText(e.messageId);
+      return text === undefined ? item : { ...item, event: { ...e, messageText: text } };
+    }
     if (e.kind !== "message" || e.quote === undefined) return item;
     const quote = e.quote.kind === "text" ? e.quote : this.lineMessageQuote(e.quote.id);
     return { ...item, event: { ...e, quote: quote && quoteAfterForget(quote.at, this.forget()) ? quote : undefined } };
@@ -909,7 +918,7 @@ export class AgentStore {
 
   toldToday(outcome: "refused_budget" | "lapsed" | "no_access", dayStart: EpochMs): boolean {
     return (
-      this.sql.exec("SELECT 1 FROM inbox WHERE outcome = ? AND finished_at >= ? AND kind IN ('message', 'lifecycle') LIMIT 1", outcome, dayStart).toArray()
+      this.sql.exec("SELECT 1 FROM inbox WHERE outcome = ? AND finished_at >= ? AND kind IN ('message', 'lifecycle', 'reaction') LIMIT 1", outcome, dayStart).toArray()
         .length > 0
     );
   }
@@ -1432,7 +1441,7 @@ export class AgentStore {
       id: string; texts: string; transient: number; correction_spans: string | null; event_key: string; status: OutboxView["status"];
     }>(
       `SELECT id, texts, transient, correction_spans, event_key, status FROM outbox
-       WHERE correction_spans IS NOT NULL OR (privacy IS NULL AND trigger_kind IN ('message', 'choice', 'wakeup', 'checkin', 'lifecycle'))`,
+       WHERE correction_spans IS NOT NULL OR (privacy IS NULL AND trigger_kind IN ('message', 'reaction', 'choice', 'wakeup', 'checkin', 'lifecycle'))`,
     )) {
       const original = fromJson<string[]>(row.texts);
       const parts = row.correction_spans === null ? null : fromJson<CorrectionSpan[][]>(row.correction_spans);
@@ -1901,7 +1910,7 @@ export class AgentStore {
   /** A message, follow or block not yet handled; it may cancel or move a wake-up, or change whether one fires. */
   channelEventWaiting(): boolean {
     return (
-      this.sql.exec("SELECT 1 FROM inbox WHERE status IN ('pending', 'processing') AND kind IN ('message', 'lifecycle') LIMIT 1").toArray()
+      this.sql.exec("SELECT 1 FROM inbox WHERE status IN ('pending', 'processing') AND kind IN ('message', 'lifecycle', 'reaction') LIMIT 1").toArray()
         .length > 0
     );
   }
@@ -2153,8 +2162,9 @@ export class AgentStore {
   private clearInboxText(keys: readonly EventKey[]): void {
     this.sql.exec(
       `UPDATE inbox SET payload = CASE kind WHEN 'message' THEN json_remove(json_set(payload, '$.text', ''), '$.quote', '$.media')
+                                             WHEN 'reaction' THEN json_set(payload, '$.emoji', '', '$.messageId', '')
                                              ELSE json_remove(payload, '$.code') END
-       WHERE kind IN ('message', 'lifecycle') AND event_key IN (SELECT value FROM json_each(?))`,
+       WHERE kind IN ('message', 'lifecycle', 'reaction') AND event_key IN (SELECT value FROM json_each(?))`,
       JSON.stringify(keys),
     );
   }

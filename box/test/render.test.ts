@@ -1,30 +1,18 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { pageFor } from "../src/render.ts";
+import { findBrowser } from "./browser-bin.ts";
 
 const RENDER = fileURLToPath(new URL("../src/render.ts", import.meta.url));
 // The page column is 600 CSS px less 24 px padding each side; at scale 2 full-width content is at least this wide.
 const FULL_WIDTH_PX = 2 * 552;
-
-function findBrowser(): string | undefined {
-  if (process.env.RENDER_BROWSER) return process.env.RENDER_BROWSER;
-  if (existsSync("/usr/local/bin/chrome-headless-shell")) return "/usr/local/bin/chrome-headless-shell";
-  const root = process.env.PLAYWRIGHT_BROWSERS_PATH ?? (process.platform === "win32" ? join(process.env.LOCALAPPDATA ?? "", "ms-playwright") : join(homedir(), ".cache", "ms-playwright"));
-  for (const build of existsSync(root) ? readdirSync(root).filter((d) => d.startsWith("chromium_headless_shell-")) : []) {
-    for (const dir of readdirSync(join(root, build))) {
-      const bin = join(root, build, dir, process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell");
-      if (existsSync(bin)) return bin;
-    }
-  }
-  return undefined;
-}
 
 const browser = findBrowser();
 // Skipped per test, not per suite, so a run without a browser shows up in the skipped count CI checks.

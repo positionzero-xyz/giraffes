@@ -170,14 +170,12 @@ describe("the box's own tools", () => {
     assert.equal(browser?.command, "bwrap");
     const end = browser.args.indexOf("--");
     const wall = browser.args.slice(0, end);
-    for (const run of [["--tmpfs", "/data/claude"], ["--tmpfs", "/data/me"], ["--bind", "/data/me/work", "/data/me/work"], ["--proc", "/proc"], ["--unshare-pid"], ["--clearenv"]]) {
+    // The browser profile and page snapshots go to the wall's own /tmp, so a later turn can't read page text out of the workspace.
+    for (const run of [["--tmpfs", "/tmp"], ["--tmpfs", "/data/claude"], ["--tmpfs", "/data/me"], ["--bind", "/data/me/work", "/data/me/work"], ["--proc", "/proc"], ["--unshare-pid"], ["--clearenv"]]) {
       assert.ok(hasRun(wall, run), `wall lacks ${run.join(" ")}: ${wall.join(" ")}`);
     }
     // The workspace is bound back in after home is hidden, or the hiding would cover it.
     assert.ok(wall.indexOf("/data/me") < wall.lastIndexOf("/data/me/work"));
-    assert.ok(hasRun(browser.args.slice(end), ["--isolated"]), "no profile kept between turns");
-    // Page snapshots go to the wall's own /tmp, so a later turn can't read page text out of the workspace.
-    assert.ok(hasRun(browser.args.slice(end), ["--output-dir", "/tmp"]));
     const allowed = listOf(args, "--allowedTools");
     assert.ok(allowed.includes("mcp__browser__browser_snapshot"));
     for (const name of ["browser_run_code_unsafe", "browser_evaluate", "browser_file_upload", "browser_tabs", "browser_navigate"]) {

@@ -14,6 +14,9 @@ person's own Claude account and answers the Worker over HTTP. The contract is
 - `src/claude.ts` runs one `claude -p` turn. `app/dev/bridge.ts` serves the same turn locally without auth. When
   `main.ts` finds at start that bubblewrap can start a sandbox, the person's own turns get Bash, Read, Write, Edit, Glob and
   Grep in `$HOME/work`, and turns with the web policy also get a headless browser (Playwright MCP) walled off by bubblewrap.
+  `src/browser-guard.ts` is a SOCKS5 proxy inside the browser's server that every connection the browser opens goes through.
+  It resolves each host once, refuses it unless every answer is a public address, and connects only to those answers, so a
+  redirect, a sub-request, WebRTC or a name that resolves to loopback or a private network can't lead back into the box.
   `GET /health` reports it as `tools`. Docker's default seccomp filter stops bubblewrap, so the box turns its tools off there.
   Fly Machines are expected to have no such filter (not yet checked on Fly). Run with `--security-opt seccomp=unconfined` to
   get tools locally.
@@ -38,9 +41,12 @@ person's own Claude account and answers the Worker over HTTP. The contract is
 - `push.sh <fly-app>` builds for linux/amd64 and pushes `registry.fly.io/<fly-app>:<git short sha>`. It refuses when `box/`
   has uncommitted changes. Log docker in to `registry.fly.io` first.
 - `node test/tools-image.mjs <image> [check...]` runs the image with tools on, plants a fake sign-in, and drives `/agent` with
-  scripted tool calls: a script run, a browser page, every credential-read trick, files planted for the next turn, a session
-  message from a script, a group turn, an erase after a locked folder, rendered pictures sent with `send_file` (`render`, which
-  saves them to `EVIDENCE_DIR` when set), and (`memory`) peak memory loading a heavy page.
+  scripted tool calls: a script run, a browser page, a public page on its own Docker network whose redirects, names,
+  sub-requests and WebRTC all lead back to loopback (`browserPrivate`), a cookie that must not outlive its turn
+  (`browserFresh`), a person taking over the browser and handing it back (`browserTakeover`), every credential-read trick,
+  files planted for the next turn, a session message from a script, a group turn, an erase after a locked folder, rendered
+  pictures sent with `send_file` (`render`, which saves them to `EVIDENCE_DIR` when set), and (`memory`) peak memory loading
+  a heavy page.
   `SECCOMP=default` keeps Docker's filter, where the box must turn its tools off.
 - `npm test` runs `test/*.test.ts` against `test/fake-claude.mjs`, and `agent.test.ts` and `erase.test.ts` against the
   pinned CLI and `mock-api.mjs` on free ports chosen per run. It needs Node 24; the CLI tests skip until `npm ci` has run here.

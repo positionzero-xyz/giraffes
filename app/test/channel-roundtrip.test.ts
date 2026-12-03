@@ -43,6 +43,7 @@ test.each([
   const reminder = "time to call Miso";
   const model = scripted([turn({ actions: [schedule("call-miso", due, "call Miso"), send(reply)] }), chat(reminder)]);
   const c = await devChat(user, { at, model, channel });
+  await c.consent();
   const stub = env.AGENT.get(env.AGENT.idFromName(c.agent));
   await runInDurableObject(stub, (agent) => agent.withDeps({
     channels: { line: lineChannel(lineSecrets), telegram: telegramChannel(telegramSecrets), dev: c.channel },
@@ -85,7 +86,7 @@ test.each([
       { path: "sendMessage", body: expect.objectContaining({ chat_id: user, text: reply }) },
       { path: "sendMessage", body: expect.objectContaining({ chat_id: user, text: reminder }) },
     ]);
-    expect((await c.snapshot()).outbox.filter((row) => row.status === "sent").map((row) => row.intent)).toEqual(["reply", "requested"]);
+    expect((await c.snapshot()).outbox.filter((row) => row.status === "sent").map((row) => row.intent)).toEqual(["reply", "reply", "requested"]);
     model.assertDone();
   } finally {
     provider.mockRestore();

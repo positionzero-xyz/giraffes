@@ -324,9 +324,9 @@ export function flyHost(cfg: FlyConfig, fetch: Fetch, log: StepLog = () => {}, t
       }
       const live = volumes.filter((v) => !GONE_VOLUME.has(v.state));
       const saved = target.disk ? [target.disk] : target.disks ?? [];
-      // Ownership above proved the app still exists, so an empty volume list means its data is
-      // gone, not that the app is absent. Keep the reservation and let app evidence decide.
-      if (live.length === 0) return fail(true, "app remains without a live volume");
+      // Ownership above proved the app is ours and still exists, so no live volume means its disks
+      // are gone, not that the app is. The caller decides how long to wait before removing the app.
+      if (live.length === 0) return { ok: true, state: "gone" };
       if (!target.disk && saved.length > 1) return fail(true, "retirement target includes several unproven disks");
       for (const v of live) {
         if (!saved.includes(v.id)) return fail(true, "a different live volume appeared");

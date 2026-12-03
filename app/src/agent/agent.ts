@@ -973,8 +973,10 @@ export class Agent extends DurableObject<Env> {
             ? this.#failedWipe(step, eraseAccount)
             : { kind: "wipe-fly", box, target: step.target, verify: true, wipeFailures: step.wipeFailures, wipeFailedAt: step.wipeFailedAt };
         }
+        // A "gone" reading resumes the saved step too: disk removal skips disks already gone and still deletes the
+        // saved machine, and one wrong reading can't skip a live disk and leave the job waiting at the app step.
         const { resume, ...removal } = step;
-        return { ...removal, kind: check.state === "gone" ? "remove-app" : resume };
+        return { ...removal, kind: resume };
       }
       case "wipe-static":
       case "wipe-fly": {

@@ -1,5 +1,7 @@
 # Giraffe
 
+Read [`PRODUCT.md`](PRODUCT.md) first. Any person or coding agent reads it before changing anything a user sees.
+
 A personal AI assistant you text. Each person gets one always-on assistant that remembers what they tell it, turns plain words into reminders and routines, and messages first when one is due. People bring their own AI: their own Claude plan, run in an unmodified Claude Code on a small per-person machine ("box"), or their own API key.
 
 Status: closed beta in preparation (November 2026). This file says what works today and how it was checked. It changes as the beta lands.

@@ -127,8 +127,8 @@ test("retirement volume-list 404 stays at two reads per due alarm", async () => 
   expect(reads).toBe(2);
   person.chat.clock.set(nextAt as EpochMs);
   await person.chat.settle();
-  // One empty list with a live app now holds before a second list call.
-  expect(reads).toBe(3);
+  // An empty list with a live app means its disks are gone, so the disk step reads once more and the 404 holds it.
+  expect(reads).toBe(4);
 });
 
 test("a resume from the prior revision target cannot promote its unwiped extra to known", async () => {

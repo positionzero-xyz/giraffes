@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { KeySecrets } from "../access/key";
-import type { AgentKey, EpochMs } from "../domain";
+import type { AgentKey, EpochMs, Language } from "../domain";
 import { OAuthKind, OAuthProvider } from "./oauth";
 
 const hostname = z.string().trim().toLowerCase().max(253).regex(/^(?:localhost|(?=.+\.[a-z][a-z0-9-]*$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*)$/);
@@ -50,6 +50,40 @@ export const ConnectionForm = z.strictObject({
 export type ConnectionForm = z.infer<typeof ConnectionForm>;
 export const ConnectionChange = z.enum(["pause", "resume", "revoke"]);
 export const CONNECTED_CHECKINS = "connectedCalendarCheckins";
+
+/** Switching mail and calendar off stops connecting, reading and sending, never removing an account someone already gave us. */
+export function connectionChangeAllowed(switchOn: boolean, change: z.infer<typeof ConnectionChange>): boolean {
+  return switchOn || change === "revoke";
+}
+
+const MAIL_OFF = {
+  en: {
+    off: "Mail and calendar are off right now. You can still disconnect an account you connected.",
+    list: "To remove one, send its line:",
+    page: "Or use this page:",
+    see: "Send /accounts to see them.",
+    note: "Said mail and calendar are off and shared how to disconnect.",
+  },
+  th: {
+    off: "ตอนนี้อีเมลและปฏิทินปิดอยู่ค่ะ แต่ยังยกเลิกการเชื่อมต่อบัญชีที่เชื่อมไว้ได้",
+    list: "ส่งบรรทัดของบัญชีที่ต้องการยกเลิกได้เลยค่ะ",
+    page: "หรือยกเลิกที่หน้านี้ค่ะ",
+    see: "ส่ง /accounts เพื่อดูรายการค่ะ",
+    note: "แจ้งว่าอีเมลและปฏิทินปิดอยู่ และบอกวิธียกเลิกการเชื่อมต่อแล้วค่ะ",
+  },
+} as const;
+
+export function mailOffLine(language: Language): string {
+  return `${MAIL_OFF[language].off} ${MAIL_OFF[language].see}`;
+}
+
+/** The /accounts answer while mail and calendar are off: every stored account with the command that removes it. */
+export function mailOffAccounts(accounts: readonly Connection[], link: string | null, language: Language): { readonly text: string; readonly note: string } {
+  const copy = MAIL_OFF[language];
+  const lines = [`${copy.off} ${copy.list}`, ...accounts.map(({ id, label }) => `${label}: /accounts revoke ${id}`)];
+  if (link !== null) lines.push(copy.page, link);
+  return { text: lines.join("\n"), note: copy.note };
+}
 
 export type Connection = {
   readonly id: string;

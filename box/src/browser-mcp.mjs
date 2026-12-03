@@ -3,6 +3,7 @@ import { chromium } from "playwright";
 import { StdioServerTransport } from "playwright-core/lib/utilsBundle";
 import { createConnection as connectSocket } from "node:net";
 import { createInterface } from "node:readline";
+import { guardedLaunch, startBrowserGuard } from "./browser-guard.ts";
 import { isRecord, takeoverOperation } from "./takeover-wire.ts";
 import { allowsBrowserUrl } from "./web.ts";
 
@@ -12,7 +13,8 @@ const TAKEOVER_TOOL = {
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
 
-const [path, executablePath] = process.argv.slice(2);
+const [executablePath, path] = process.argv.slice(2);
+const guard = await startBrowserGuard();
 let browser;
 let context;
 const mcp = await createConnection({
@@ -21,7 +23,7 @@ const mcp = await createConnection({
   ignoreRoots: true,
   webmcp: false,
 }, async () => {
-  if (!browser?.isConnected()) browser = await chromium.launch({ executablePath, headless: true });
+  if (!browser?.isConnected()) browser = await chromium.launch({ executablePath, headless: true, ...guardedLaunch(guard) });
   context = await browser.newContext({ viewport: { width: 880, height: 720 }, acceptDownloads: false, serviceWorkers: "block" });
   return context;
 });
@@ -138,4 +140,4 @@ class TakeoverTransport extends StdioServerTransport {
 }
 
 process.stdin.once("end", () => void browser?.close().catch(() => {}));
-await mcp.connect(new TakeoverTransport());
+await mcp.connect(path ? new TakeoverTransport() : new StdioServerTransport());

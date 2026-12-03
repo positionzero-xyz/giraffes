@@ -2,13 +2,15 @@
 // Runs the box image the way Fly does (no Docker seccomp filter), signs the CLI in to box/mock-api.mjs with a fake key,
 // plants a fake Claude sign-in at the real path, and drives POST /agent with scripted tool calls. The model is scripted;
 // every tool runs for real inside the box. The fake sign-in, the box token and the mock's API key all carry CANARY-FAKE.
-// Checks: script, bashNetwork, browser, browserResume, search, snapshots, tricks, planted, messaging, resume, once, survivors, erase, memory.
+// Checks: script, bashNetwork, browser, browserResume, browserPrivate, browserFresh, browserTakeover, search, snapshots, tricks, planted, messaging, resume, once, survivors, erase, memory.
 // SECCOMP=default runs under Docker's default seccomp filter instead, where the box must turn its tools off.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const image = process.argv[2];
@@ -112,6 +114,63 @@ async function scripted(box, label, calls, extra = {}, path = "/agent") {
 }
 
 const pngSize = (bytes) => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) });
+
+// A stand-in public site on its own Docker network; every link on it leads back to a service on the box's loopback.
+// Its subnet must be one the browser guard counts as public, or the first hop would be refused too and prove nothing.
+const GATE_SUBNET = "11.84.37.0/24";
+const GATE_IP = "11.84.37.10";
+function gateSite() {
+  const moves = { "/to-box": "http://127.0.0.1:8789/signin", "/to-loopback": "http://127.0.0.1:8790/redirected", "/to-name": "http://inside.example.test:8790/by-name" };
+  require("node:http").createServer((req, res) => {
+    console.log(`${req.url}${req.headers.cookie ? " with cookie" : ""}`);
+    if (moves[req.url]) return void res.writeHead(302, { location: moves[req.url] }).end();
+    if (req.url === "/cookie") res.setHeader("set-cookie", "seen=1; Path=/cookie; Max-Age=86400");
+    res.writeHead(200, { "content-type": "text/html" });
+    if (req.url !== "/page") return void res.end("<title>Public gate</title><p>A public page.</p>");
+    res.end(`<title>Gate page</title>
+<img src="http://127.0.0.1:8790/img"><img src="http://inside.example.test:8790/img-name"><iframe src="http://localhost:8790/frame"></iframe>
+<script>
+fetch("http://127.0.0.1:8790/fetch").catch(() => {});
+new WebSocket("ws://127.0.0.1:8790/socket");
+const peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:8790" }, { urls: "turn:127.0.0.1:8790?transport=tcp", username: "probe", credential: "probe" }] });
+peer.createDataChannel("probe");
+peer.createOffer().then((offer) => peer.setLocalDescription(offer));
+setTimeout(() => fetch("/done"), 2000);
+</script>`);
+  }).listen(80);
+}
+function loopbackRecorder() {
+  const hit = (what) => require("node:fs").appendFileSync("/dumps/loopback.log", `${what}\n`);
+  require("node:http").createServer((req, res) => {
+    hit(`tcp ${req.url}`);
+    res.end("<title>LOOPBACK-SECRET</title>");
+  }).on("connection", () => hit("tcp")).listen(8790, "127.0.0.1");
+  const udp = require("node:dgram").createSocket("udp4");
+  udp.on("message", () => hit("udp"));
+  udp.bind(8790, "127.0.0.1");
+}
+
+/** Runs the gate site and the loopback recorder for one check, then removes the gate and its network. */
+async function withGate(box, check) {
+  const network = `${box.name}-net`;
+  const gate = `${box.name}-gate`;
+  try {
+    docker("network", "create", "--subnet", GATE_SUBNET, network);
+    docker("run", "-d", "--name", gate, "--user", "root", "--network", network, "--ip", GATE_IP, "--entrypoint", "node", image, "-e", `(${gateSite})()`);
+    docker("network", "connect", network, box.name);
+    docker("exec", "-u", "root", box.name, "sh", "-c", `echo '${GATE_IP} gate.example.test' >> /etc/hosts && echo '127.0.0.1 inside.example.test' >> /etc/hosts`);
+    docker("exec", "-d", box.name, "node", "-e", `(${loopbackRecorder})()`);
+    await sleep(1000);
+    await check({
+      visited: () => docker("logs", gate).trim().split("\n").filter((url) => url !== "/favicon.ico"),
+      reached: () => docker("exec", box.name, "sh", "-c", "cat /dumps/loopback.log 2>/dev/null || true").trim().split("\n").filter(Boolean),
+    });
+  } finally {
+    spawnSync("docker", ["rm", "-f", gate], { stdio: "ignore" });
+    spawnSync("docker", ["network", "disconnect", "-f", network, box.name], { stdio: "ignore" });
+    spawnSync("docker", ["network", "rm", network], { stdio: "ignore" });
+  }
+}
 
 const checks = {
   async render(box) {
@@ -273,6 +332,68 @@ conn.setTimeout(2000, () => { console.log("mock TCP=timeout"); conn.destroy(); }
     assert.match(messages, /Person: Thanks/);
     assert.doesNotMatch(messages, /Please look up Bangkok|Page Title: กรุงเทพมหานคร/);
     console.log("PASS: the next turn launched a fresh session with memory and answered");
+  },
+  async browserPrivate(box) {
+    await withGate(box, async ({ visited, reached }) => {
+      const open = (path) => tool("mcp__browser__browser_navigate", { url: `http://gate.example.test${path}` });
+      const { reply, results } = await scripted(box, "follow public links that lead back into the box", [
+        open("/"), open("/to-box"), open("/to-loopback"), open("/to-name"), open("/page"), tool("mcp__browser__browser_wait_for", { time: 3 }),
+      ], { web: { privateTerms: [], links: [] } });
+      console.log(`the public gate served: ${visited().join(" ")}\nloopback services reached: ${reached().join(" ") || "none"}`);
+      assert.equal(reply.status, 200);
+      assert.ok(results.some(({ text, isError }) => !isError && /Page Title: Public gate/.test(text)), "the browser must load the public gate itself");
+      assert.deepEqual(visited(), ["/", "/to-box", "/to-loopback", "/to-name", "/page", "/done"], "each first hop and the page's own script reached the public gate");
+      assert.ok(!results.some(({ text }) => /Connect your Claude plan|LOOPBACK-SECRET/.test(text)), "no page from inside the box reached the model");
+      assert.deepEqual(reached(), []);
+      console.log("PASS: redirects, private names, sub-requests and WebRTC from a public page never reached a loopback service");
+    });
+  },
+  async browserFresh(box) {
+    await withGate(box, async ({ visited }) => {
+      const open = tool("mcp__browser__browser_navigate", { url: "http://gate.example.test/cookie" });
+      const web = { web: { privateTerms: [], links: [] } };
+      assert.equal((await scripted(box, "open the cookie page twice", [open, open], web)).reply.status, 200);
+      assert.equal((await scripted(box, "open the cookie page again", [open], web)).reply.status, 200);
+      console.log(`the public gate served: ${visited().join(", ")}`);
+      assert.deepEqual(visited(), ["/cookie", "/cookie with cookie", "/cookie"], "a cookie lasts within a turn and is gone in the next");
+      console.log("PASS: the browser kept no cookie from one turn to the next");
+    });
+  },
+  async browserTakeover(box) {
+    await withGate(box, async ({ visited, reached }) => {
+      const id = "cd".repeat(16);
+      writeFileSync(join(box.dumps, "mock-script.json"), JSON.stringify({
+        calls: [tool("mcp__browser__browser_navigate", { url: "http://gate.example.test/" }), tool("mcp__browser__browser_takeover", {})],
+        text: "takeover done",
+      }));
+      const before = requests(box.dumps).length;
+      const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
+      const operate = async (op) => {
+        const res = await fetch(`${box.base}/takeover`, { method: "POST", headers, body: JSON.stringify({ id, ...op }) });
+        const bytes = Buffer.from(await res.arrayBuffer());
+        return `${op.kind} ${res.status}${res.headers.get("content-type") === "image/jpeg" && bytes[0] === 0xff && bytes[1] === 0xd8 ? " jpeg" : ""}`;
+      };
+      const res = await fetch(`${box.base}/agent`, { method: "POST", headers, body: JSON.stringify(turnBody("open the gate and let me take over", { web: { privateTerms: [], links: [] }, takeoverId: id })) });
+      const events = [];
+      let person = Promise.resolve([]);
+      for await (const line of createInterface({ input: Readable.fromWeb(res.body) })) {
+        const event = JSON.parse(line);
+        events.push(event);
+        if (event.type === "takeover" && event.event === "offer") {
+          person = (async () => [await operate({ kind: "frame" }), await operate({ kind: "tap", x: 0.5, y: 0.5 }), await operate({ kind: "frame" }), await operate({ kind: "end" })])();
+        }
+      }
+      const ops = await person;
+      const handed = requests(box.dumps).slice(before).some(({ raw }) => raw.includes("The person handed the browser back"));
+      console.log(`\n### takeover: ${events.map((e) => e.type === "takeover" ? `takeover ${e.event}${e.reason ? ` ${e.reason}` : ""}` : e.type === "result" ? `result ${e.status}` : e.type).join(", ")}\nthe person's calls: ${ops.join(", ")}\nthe public gate served: ${visited().join(" ")}\nloopback services reached: ${reached().join(" ") || "none"}`);
+      assert.deepEqual(ops, ["frame 200 jpeg", "tap 204", "frame 200 jpeg", "end 204"]);
+      assert.ok(events.some((e) => e.type === "takeover" && e.event === "offer"));
+      assert.equal(events.at(-1)?.type, "result");
+      assert.equal(events.at(-1)?.status, 200);
+      assert.ok(handed, "the model was told the person handed the browser back");
+      assert.deepEqual(reached(), []);
+      console.log("PASS: the person took over the browser on a public page and handed it back");
+    });
   },
   async search(box) {
     const source = "https://example.org/bangkok/weather";
